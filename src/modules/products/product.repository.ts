@@ -2,6 +2,8 @@ import { rangeOf, unwrap } from '../../common/http/http';
 import type { ProductVariant, SaleType } from '../../database';
 import { db } from '../../database/supabase.service';
 
+import { applyClearance, storefrontClearance } from './clearance';
+
 import type { ProductListQuery, ProductUpsert } from './dtos/product.dto';
 import type {
   ProductDetail,
@@ -12,7 +14,7 @@ import type {
 const LIST_COLUMNS = `id, slug, name, short_description, kind, status, rating_avg, rating_count, sold_count, is_featured, created_at,
   category:categories(slug, name),
   images:product_images(storage_path, alt, width, height, sort),
-  variants:product_variants(sale_price_satang, original_price_satang, active, sale_type)`;
+  variants:product_variants(id, sale_price_satang, original_price_satang, active, sale_type)`;
 
 type Row = Omit<
   ProductListItem,
@@ -20,6 +22,7 @@ type Row = Omit<
 > & {
   images: (ProductImage & { sort: number })[];
   variants: {
+    id: string;
     sale_price_satang: number;
     original_price_satang: number | null;
     active: boolean;
@@ -27,7 +30,10 @@ type Row = Omit<
   }[];
 };
 
-function toListItem(row: Row): ProductListItem {
+type Clearance = Awaited<ReturnType<typeof storefrontClearance>>;
+
+/** แถวจากฐานข้อมูล → การ์ดสินค้า (ราคาเริ่มต้นใช้ราคาหลังลดค้างสต๊อกแล้ว ← clearance.ts) */
+function toListItem(row: Row, cl: Clearance): ProductListItem {
   const {
     images,
     variants,
@@ -38,6 +44,7 @@ function toListItem(row: Row): ProductListItem {
   };
   const active = variants
     .filter((v) => v.active)
+    .map((v) => applyClearance(v, cl.live))
     .sort((a, b) => a.sale_price_satang - b.sale_price_satang);
   const cheapest = active[0];
   const image = [...images].sort((a, b) => a.sort - b.sort)[0];
@@ -58,6 +65,7 @@ function toListItem(row: Row): ProductListItem {
       : active.some((v) => v.sale_type === 'made_to_order')
         ? 'made_to_order'
         : null,
+    clearance_badge: active.some((v) => v.clearance) ? cl.settings.badge : null,
   };
 }
 
@@ -101,9 +109,14 @@ export const productRepository = {
         { config: 'simple' },
       );
 
-    const { data, error, count } = await req;
+    const [{ data, error, count }, cl] = await Promise.all([
+      req,
+      storefrontClearance(),
+    ]);
     if (error) throw error;
-    let items = ((data ?? []) as unknown as Row[]).map(toListItem);
+    let items = ((data ?? []) as unknown as Row[]).map((r) =>
+      toListItem(r, cl),
+    );
     if (query.onSale)
       items = items.filter(
         (i) =>
@@ -120,6 +133,25 @@ export const productRepository = {
         (a, b) => (b.from_price_satang ?? 0) - (a.from_price_satang ?? 0),
       );
     return { items, total: count ?? items.length };
+  },
+
+  /** ดึงการ์ดสินค้าตามรายการ id (เรียงตามลำดับที่ส่งมา) ← Section ของค้างสต๊อก (product.service.ts) */
+  async byIds(ids: string[]): Promise<ProductListItem[]> {
+    if (!ids.length) return [];
+    const [{ data, error }, cl] = await Promise.all([
+      db()
+        .from('products')
+        .select(`${LIST_COLUMNS}, cat:categories!inner(slug, active)`)
+        .in('id', ids)
+        .eq('status', 'active')
+        .eq('cat.active', true),
+      storefrontClearance(),
+    ]);
+    if (error) throw error;
+    const items = ((data ?? []) as unknown as Row[]).map((r) =>
+      toListItem(r, cl),
+    );
+    return items.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
   },
 
   async getBySlug(slug: string): Promise<ProductDetail | null> {
@@ -153,9 +185,10 @@ export const productRepository = {
         active: boolean;
       }[];
     };
-    const { data: stock } = await db().rpc('public_variant_stock', {
-      p_product: row.id,
-    });
+    const [{ data: stock }, cl] = await Promise.all([
+      db().rpc('public_variant_stock', { p_product: row.id }),
+      storefrontClearance(),
+    ]);
     const available = new Map(
       ((stock ?? []) as { variant_id: string; available: number | null }[]).map(
         (s) => [s.variant_id, s.available],
@@ -170,7 +203,12 @@ export const productRepository = {
       variants: row.variants
         .filter((v) => v.active)
         .sort((a, b) => a.sort - b.sort)
-        .map((v) => ({ ...v, available: available.get(v.id) ?? null })),
+        // ราคาลดของค้างสต๊อก (ถ้ามี) ← clearance.ts
+        .map((v) => ({
+          ...applyClearance(v, cl.live),
+          available: available.get(v.id) ?? null,
+        })),
+      clearance_badge: cl.settings.badge,
       addons: row.addons
         .filter((a) => a.active)
         .map(({ active: _a, ...a }) => a),

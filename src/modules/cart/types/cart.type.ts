@@ -9,6 +9,8 @@ export interface CartLine {
     original_price_satang: number | null;
     duration_days: number | null;
     active: boolean;
+    /** ราคาลดของค้างสต๊อก (ใส่ใน cart.service ← products/clearance.ts) */
+    clearance?: boolean;
     product: {
       slug: string;
       name: string;

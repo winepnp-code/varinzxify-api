@@ -63,6 +63,17 @@ export const settingSchemas = {
     route_progress: z.boolean().default(true),
     overlay_blur: z.boolean().default(true),
   }),
+  // ดันสินค้าค้างสต๊อก: แอดมินตั้งที่ /admin/settings/stock_push
+  // → ฐานข้อมูลอ่านใน clearance_list() (migrations/20261213000100_clearance.sql) ใช้คิดราคา/แจ้งเตือน
+  stock_push: z.object({
+    enabled: z.boolean().default(true), // เปิดดันหน้าร้าน (ปิด = แจ้งเตือนหลังบ้านอย่างเดียว)
+    min_units: z.number().int().min(1).max(10_000).default(5), // ค้างกี่ชิ้นขึ้นไปถึงนับ
+    discount_percent: z.number().int().min(0).max(90).default(10), // ลดอัตโนมัติ (0 = ไม่ลด)
+    title: z.string().trim().min(1).max(60).default('ของพร้อมส่ง จัดเต็ม'),
+    subtitle: z.string().trim().max(120).default('พร้อมส่งทันที ราคาพิเศษช่วงนี้'),
+    badge: z.string().trim().min(1).max(24).default('พร้อมส่งทันที'),
+    max_items: z.number().int().min(4).max(24).default(8),
+  }),
   store: z.object({
     name: z.string().min(1).max(60),
     tagline: z.string().max(120),

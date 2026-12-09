@@ -49,6 +49,7 @@ export const SETTING_KEYS = [
   'home_text',
   'effects',
   'ui',
+  'stock_push',
   'maintenance',
   'slip_verify',
   'tax',
@@ -86,5 +87,6 @@ export const HOME_SECTIONS = [
   'live_ticker',
   'shop_stats',
   'activity_timeline',
+  'clearance',
 ] as const;
 export type HomeSectionKey = (typeof HOME_SECTIONS)[number];

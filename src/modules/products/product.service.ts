@@ -8,10 +8,27 @@ import {
   type ProductUpsert,
   productUpsert,
 } from './dtos/product.dto';
+import { storefrontClearance } from './clearance';
 import { productPermissions } from './product.permissions';
 import { productRepository } from './product.repository';
 
 const TTL = 60;
+
+/**
+ * Section "ของพร้อมส่ง จัดเต็ม": สินค้าที่ค้างสต๊อกมากสุดขึ้นก่อน (นับรวมทุกแพ็กเกจ)
+ * ข้อมูล ← clearance.ts ← ฐานข้อมูล clearance_list() · ปิดระบบในหลังบ้าน = ว่าง (Section ซ่อนเอง)
+ */
+async function clearanceShelf() {
+  const { live, settings } = await storefrontClearance();
+  const stuck = new Map<string, number>();
+  for (const r of live.values())
+    stuck.set(r.product_id, (stuck.get(r.product_id) ?? 0) + r.stuck_units);
+  const ids = [...stuck.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, settings.max_items)
+    .map(([id]) => id);
+  return productRepository.byIds(ids);
+}
 
 export const productService = {
   async list(input: Partial<Record<keyof ProductListQuery, unknown>>) {
@@ -35,25 +52,28 @@ export const productService = {
   /** สินค้าสำหรับ Section หน้าแรก */
   homeShelves() {
     return cached('catalog:v1:home-shelves', TTL, async () => {
-      const [featured, bestSellers, newArrivals, onSale] = await Promise.all([
-        productRepository.list(
-          productListQuery.parse({ featured: true, pageSize: 8 }),
-        ),
-        productRepository.list(
-          productListQuery.parse({ sort: 'popular', pageSize: 8 }),
-        ),
-        productRepository.list(
-          productListQuery.parse({ sort: 'newest', pageSize: 8 }),
-        ),
-        productRepository.list(
-          productListQuery.parse({ onSale: true, pageSize: 24 }),
-        ),
-      ]);
+      const [featured, bestSellers, newArrivals, onSale, clearance] =
+        await Promise.all([
+          productRepository.list(
+            productListQuery.parse({ featured: true, pageSize: 8 }),
+          ),
+          productRepository.list(
+            productListQuery.parse({ sort: 'popular', pageSize: 8 }),
+          ),
+          productRepository.list(
+            productListQuery.parse({ sort: 'newest', pageSize: 8 }),
+          ),
+          productRepository.list(
+            productListQuery.parse({ onSale: true, pageSize: 24 }),
+          ),
+          clearanceShelf(),
+        ]);
       return {
         featured: featured.items,
         bestSellers: bestSellers.items,
         newArrivals: newArrivals.items,
         specialOffers: onSale.items.slice(0, 8),
+        clearance,
       };
     });
   },

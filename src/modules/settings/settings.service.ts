@@ -122,6 +122,8 @@ export const settingsService = {
       );
     }
     await invalidate('cms:v1:*');
+    // ค่าดันค้างสต๊อกเปลี่ยน → ราคา/ป้ายในแคชสินค้าต้องคิดใหม่ (products/clearance.ts)
+    if (key === 'stock_push') await invalidate('catalog:v1:*');
     return parsed;
   },
 

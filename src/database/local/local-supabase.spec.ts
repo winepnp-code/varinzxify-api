@@ -976,8 +976,10 @@ describe('local supabase', () => {
     const sec = (list: Section[], key: string) =>
       list.find((x) => x.key === key)!;
     const counts = async () =>
-      (await call('GET', '/admin/worklist/counts', adminToken)).body!
-        .data as { made_to_order: number; preorder: number };
+      (await call('GET', '/admin/worklist/counts', adminToken)).body!.data as {
+        made_to_order: number;
+        preorder: number;
+      };
     const before = await counts();
 
     const su = await browser().auth.signUp({
@@ -1173,6 +1175,212 @@ describe('local supabase', () => {
     const after = await counts();
     expect(after.made_to_order).toBe(before.made_to_order);
     expect(after.preorder).toBe(before.preorder);
+  });
+
+  // ดันสินค้าค้างสต๊อก (migrations/20261213000100_clearance.sql + products/clearance.ts)
+  it('stock push: stock left past midnight is flagged, recommended and auto-discounted at the real order price', async () => {
+    const { db } = await import('../supabase.service');
+    const settings = {
+      enabled: true,
+      min_units: 3,
+      discount_percent: 20,
+      title: 'ของพร้อมส่ง',
+      subtitle: '',
+      badge: 'ป้ายทดสอบ',
+      max_items: 8,
+    };
+    const put = (v: object) =>
+      call('PUT', '/admin/settings/stock_push', adminToken, v);
+    expect((await put(settings)).status).toBe(200);
+    expect((await put({ ...settings, discount_percent: 95 })).status).toBe(400);
+
+    const cats = (await call('GET', '/categories')).body!.data as {
+      id: string;
+    }[];
+    const created = await call('POST', '/admin/products', adminToken, {
+      category_id: cats[0]!.id,
+      slug: 'stuck-product',
+      name: 'สินค้าค้างทดสอบ',
+      status: 'active',
+      variants: [
+        // ค้าง (เติมเมื่อวาน) → ลด 20%
+        {
+          code: 'old',
+          name: 'ของเก่า',
+          sale_price_satang: 10000,
+          cost_price_satang: 1000,
+          delivery_mode: 'inventory',
+        },
+        // เติมวันนี้ → ยังไม่นับว่าค้าง
+        {
+          code: 'new',
+          name: 'ของใหม่',
+          sale_price_satang: 10000,
+          delivery_mode: 'inventory',
+        },
+        // ตัวนับสต๊อก ต้นทุนสูง → ลดได้ไม่ต่ำกว่าต้นทุน
+        {
+          code: 'cnt',
+          name: 'ตัวนับ',
+          sale_price_satang: 10000,
+          cost_price_satang: 9500,
+          delivery_mode: 'manual',
+        },
+        // ราคาลดมีเศษสตางค์ → ปัดลงเป็นบาทเต็ม (4900 ลด 20% = 3920 → 3900)
+        {
+          code: 'odd',
+          name: 'ราคาเศษ',
+          sale_price_satang: 4900,
+          delivery_mode: 'manual',
+        },
+      ],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    type V = {
+      id: string;
+      code: string;
+      sale_price_satang: number;
+      original_price_satang: number | null;
+      clearance?: boolean;
+    };
+    const detail = async () =>
+      Object.fromEntries(
+        (
+          (await call('GET', '/products/stuck-product')).body!.data as {
+            variants: V[];
+          }
+        ).variants.map((x) => [x.code, x]),
+      );
+    let v = await detail();
+    for (const code of ['old', 'new'])
+      expect(
+        (
+          await call('POST', '/admin/inventory', adminToken, {
+            variant_id: v[code]!.id,
+            rows: Array.from({ length: 5 }, (_, i) => ({
+              secret: `${code}-${i}`,
+            })),
+          })
+        ).status,
+      ).toBe(201);
+    for (const code of ['cnt', 'odd'])
+      await call(
+        'PUT',
+        `/admin/variants/${v[code]!.id}/stock-counter`,
+        adminToken,
+        { value: 10 },
+      );
+    // เพิ่งเติมวันนี้ทั้งหมด → ยังไม่ค้าง
+    expect(Object.values(await detail()).some((x) => x.clearance)).toBe(false);
+
+    // ย้อนเวลาเติมของ old และ cnt ไปเมื่อวาน (= เลยเที่ยงคืนแล้วยังขายไม่หมด)
+    const yesterday = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    await db()
+      .from('inventory')
+      .update({ created_at: yesterday })
+      .eq('variant_id', v.old!.id);
+    await db()
+      .from('product_variants')
+      .update({ restocked_at: yesterday })
+      .in('id', [v.cnt!.id, v.odd!.id]);
+
+    v = await detail();
+    expect(v.old).toMatchObject({
+      sale_price_satang: 8000,
+      original_price_satang: 10000,
+      clearance: true,
+    });
+    expect(v.new).toMatchObject({ sale_price_satang: 10000, clearance: false });
+    expect(v.cnt).toMatchObject({ sale_price_satang: 9500, clearance: true });
+    expect(v.odd).toMatchObject({ sale_price_satang: 3900, clearance: true });
+
+    // หน้าร้าน: ป้ายบนการ์ด + Section แนะนำ
+    const listed = (await call('GET', '/products?pageSize=48')).body!.data as {
+      slug: string;
+      clearance_badge?: string | null;
+      from_price_satang: number;
+    }[];
+    expect(listed.find((p) => p.slug === 'stuck-product')).toMatchObject({
+      clearance_badge: 'ป้ายทดสอบ',
+      from_price_satang: 3900, // ราคาเริ่มต้น = แพ็กเกจถูกสุดหลังลด (odd)
+    });
+    const home = (await call('GET', '/storefront/home')).body!.data as {
+      clearance: { slug: string }[];
+    };
+    expect(home.clearance.map((p) => p.slug)).toContain('stuck-product');
+
+    // หลังบ้าน: แจ้งเตือนใน Dashboard + ป้ายเมนู
+    const work = (await call('GET', '/admin/worklist', adminToken)).body!
+      .data as { key: string; items: { id: string; status: string }[] }[];
+    const stuck = work.find((s) => s.key === 'stuck_stock')!;
+    expect(stuck.items.find((i) => i.id === v.old!.id)?.status).toBe(
+      'ค้าง 5 ชิ้น',
+    );
+    expect(stuck.items.some((i) => i.id === v.new!.id)).toBe(false);
+    const counts = (await call('GET', '/admin/worklist/counts', adminToken))
+      .body!.data as { stuck_stock: number };
+    expect(counts.stuck_stock).toBeGreaterThanOrEqual(2);
+
+    // ตะกร้าและราคาจริงตอนสั่งซื้อ = ราคาลด
+    const su = await browser().auth.signUp({
+      email: 'stuck@test.local',
+      password: 'stuck-pass-123',
+    });
+    const token = su.data.session!.access_token;
+    await call(
+      'POST',
+      `/admin/customers/${su.data.user!.id}/balance`,
+      adminToken,
+      {
+        delta_satang: 100000,
+        note: 'ทดสอบ',
+      },
+    );
+    const cart = await call('POST', '/cart', token, {
+      variant_id: v.old!.id,
+      quantity: 2,
+    });
+    expect(
+      (cart.body!.data as { subtotal_satang: number }).subtotal_satang,
+    ).toBe(16000);
+    const order = await call('POST', '/orders', token, {
+      payment_method: 'wallet',
+      email: 'stuck@test.local',
+      accept_terms: true,
+      idempotency_key: crypto.randomUUID(),
+    });
+    expect(order.status, JSON.stringify(order.body)).toBeLessThan(300);
+    const orderId = (order.body!.data as { order_id: string }).order_id;
+    const { data: row } = await db()
+      .from('orders')
+      .select('amount_satang, items:order_items(unit_price_satang)')
+      .eq('id', orderId)
+      .single();
+    expect(row).toMatchObject({
+      amount_satang: 16000,
+      items: [{ unit_price_satang: 8000 }],
+    });
+
+    // ปิดดันหน้าร้าน → ราคากลับปกติ แต่หลังบ้านยังแจ้งเตือน
+    expect((await put({ ...settings, enabled: false })).status).toBe(200);
+    expect((await detail()).old).toMatchObject({
+      sale_price_satang: 10000,
+      clearance: false,
+    });
+    expect(
+      (
+        (await call('GET', '/storefront/home')).body!.data as {
+          clearance: unknown[];
+        }
+      ).clearance,
+    ).toEqual([]);
+    const still = (await call('GET', '/admin/worklist', adminToken)).body!
+      .data as { key: string; items: { id: string }[] }[];
+    expect(
+      still
+        .find((s) => s.key === 'stuck_stock')!
+        .items.some((i) => i.id === v.old!.id),
+    ).toBe(true);
   });
 
   it('a browser cannot reach the database or create upload links directly', async () => {

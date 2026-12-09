@@ -3,6 +3,7 @@ import { errors, unwrap } from '../../common/http/http';
 import type { SaleType } from '../../database';
 import { db } from '../../database/supabase.service';
 import type { Permission } from '../../shared/validators/access';
+import { clearanceRows, stockPushSettings } from '../products/clearance';
 
 /**
  * รายการงานค้างใน Dashboard — คำนวณสดจากข้อมูลจริงทุกครั้ง จัดการเสร็จแล้วหายเอง (ไม่มีสถานะ "ทำแล้ว" ให้ค้าง)
@@ -58,6 +59,8 @@ export interface WorkCounts {
   made_to_order: number;
   preorder: number;
   low_stock: number;
+  /** แพ็กเกจที่ค้างสต๊อก (เติมแล้วขายไม่หมดภายในเที่ยงคืน ← clearance_list ในฐานข้อมูล) */
+  stuck_stock: number;
 }
 
 /** ป้ายตัวเลขแต่ละคิว → สิทธิ์ที่ต้องมีจึงเห็น */
@@ -72,6 +75,7 @@ const COUNT_PERMISSION: Record<keyof WorkCounts, Permission> = {
   made_to_order: 'orders.manage',
   preorder: 'orders.manage',
   low_stock: 'inventory.manage',
+  stuck_stock: 'inventory.manage',
 };
 
 const fmtDate = (d: Date) =>
@@ -128,14 +132,17 @@ export const worklistService = {
     const needStock = can('inventory.manage') || can('products.manage');
     const needSales = needStock || can('reports.read');
 
-    const [approvals, waiting, variants, sales] = await Promise.all([
-      approvalItems(can),
-      can('orders.manage') || can('products.manage')
-        ? waitingItems()
-        : Promise.resolve(null),
-      needStock ? stockVariants() : Promise.resolve(null),
-      needSales ? recentSales(30) : Promise.resolve(null),
-    ]);
+    const [approvals, waiting, variants, sales, stuckRows, push] =
+      await Promise.all([
+        approvalItems(can),
+        can('orders.manage') || can('products.manage')
+          ? waitingItems()
+          : Promise.resolve(null),
+        needStock ? stockVariants() : Promise.resolve(null),
+        needSales ? recentSales(30) : Promise.resolve(null),
+        can('inventory.manage') ? clearanceRows() : Promise.resolve([]),
+        can('inventory.manage') ? stockPushSettings() : Promise.resolve(null),
+      ]);
 
     const sections: WorkSection[] = [];
     if (approvals.allowed)
@@ -248,36 +255,34 @@ export const worklistService = {
           })),
         });
 
-        const sold30 = new Set(sales?.map((s) => s.variant_id));
-        const stuck = sellable
-          .filter(
-            (v) =>
-              v.product.status === 'active' && v.sale_type !== 'made_to_order',
-          )
-          .map((v) => ({ v, n: avail(v) }))
-          .filter(
-            (x): x is { v: VariantRow; n: number } =>
-              x.n !== null &&
-              x.n > x.v.low_stock_threshold &&
-              !sold30.has(x.v.id),
-          )
-          .sort((x, y) => y.n - x.n);
+        // ค้างสต๊อก = เติมแล้วขายไม่หมดภายในเที่ยงคืนวันนั้น (← clearance_list ในฐานข้อมูล ผ่าน products/clearance.ts)
+        // ระบบดันหน้าร้าน + ลดราคาให้อัตโนมัติตามค่าตั้ง /admin/settings/stock_push
+        const byId = new Map(variants.rows.map((v) => [v.id, v]));
+        const stuck = stuckRows
+          .filter((r) => byId.has(r.variant_id))
+          .sort((x, y) => y.stuck_units - x.stuck_units);
+        const pushing = push?.enabled
+          ? `หน้าร้านดันขายให้แล้ว${push.discount_percent > 0 ? ` · ลด ${push.discount_percent}%` : ''}`
+          : 'ระบบดันหน้าร้านปิดอยู่';
         sections.push({
           key: 'stuck_stock',
           title: 'สินค้าค้างสต๊อก',
-          hint: 'มีของแต่ไม่มียอดขาย 30 วัน · ลองจัดโปรหรือคูปอง',
+          hint: `เติมแล้วขายไม่หมดภายในเที่ยงคืน · ${pushing}`,
           icon: 'tag',
-          href: '/admin/r/promotions',
+          href: '/admin/settings/stock_push',
           total: stuck.length,
-          items: stuck.slice(0, LIMIT).map(({ v, n }) => ({
-            id: v.id,
-            title: `${v.product.name} · ${v.name}`,
-            detail: 'ไม่มียอดขายใน 30 วัน',
-            href: productHref(v),
-            status: `ค้าง ${n} ชิ้น`,
-            tone: 'neutral',
-            at: null,
-          })),
+          items: stuck.slice(0, LIMIT).map((r) => {
+            const v = byId.get(r.variant_id)!;
+            return {
+              id: v.id,
+              title: `${v.product.name} · ${v.name}`,
+              detail: `เหลือในสต๊อก ${r.available} ชิ้น${r.live && r.percent > 0 ? ` · ลดเหลือ ฿${(r.price_satang / 100).toLocaleString('th-TH')}` : ''}`,
+              href: productHref(v),
+              status: `ค้าง ${r.stuck_units} ชิ้น`,
+              tone: 'warning',
+              at: null,
+            };
+          }),
         });
       }
     }

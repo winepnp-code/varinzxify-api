@@ -1,6 +1,8 @@
 import { errors } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
+import { applyClearance, liveClearance } from '../products/clearance';
+
 import { cartRepository } from './cart.repository';
 import { addCartItem, updateCartItem } from './dtos/cart.dto';
 import type { CartOwner, CartView } from './types/cart.type';
@@ -9,7 +11,15 @@ export const cartService = {
   async get(owner: CartOwner | null): Promise<CartView> {
     const cartId = owner ? await cartRepository.find(owner) : null;
     if (!cartId) return { id: null, lines: [], subtotal_satang: 0, count: 0 };
-    const lines = await cartRepository.lines(cartId);
+    // ราคาในตะกร้า = ราคาเดียวกับที่ place_order คิดจริง (ลดค้างสต๊อกอัตโนมัติ ← products/clearance.ts)
+    const [raw, live] = await Promise.all([
+      cartRepository.lines(cartId),
+      liveClearance(),
+    ]);
+    const lines = raw.map((l) => ({
+      ...l,
+      variant: applyClearance(l.variant, live),
+    }));
     const sellable = lines.filter(
       (l) => l.variant.active && l.variant.product.status === 'active',
     );

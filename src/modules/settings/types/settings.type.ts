@@ -19,6 +19,17 @@ export interface UiSettings {
   overlay_blur: boolean;
 }
 
+/** ดันสินค้าค้างสต๊อก (ดู settingSchemas.stock_push) */
+export interface StockPushSettings {
+  enabled: boolean;
+  min_units: number;
+  discount_percent: number;
+  title: string;
+  subtitle: string;
+  badge: string;
+  max_items: number;
+}
+
 export type ContactType = (typeof CONTACT_TYPES)[number];
 export type EffectKey = (typeof EFFECTS)[number];
 export interface ContactChannel {
@@ -61,6 +72,7 @@ export interface StoreSettings {
     schedule: { effect: EffectKey; from: string; to: string; label: string }[];
   };
   ui?: UiSettings;
+  stock_push?: StockPushSettings;
   payment_info: {
     bank_name: string;
     account_name: string;
