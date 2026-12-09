@@ -1,21 +1,50 @@
 import { z } from 'zod';
 
-/** POST /game-topup/orders — สั่งเติมเกมทันที (จ่ายด้วยยอดเงินในกระเป๋า ไม่ผ่านตะกร้า) */
+import { pricingRule, WEPAY_TYPES } from '../topup-pricing';
+
+/** POST /game-topup/orders — สั่งเติมเกม/เติมมือถือ/ซื้อบัตรทันที (จ่ายด้วยยอดเงินในกระเป๋า ไม่ผ่านตะกร้า)
+ *  player_uid: เกม = UID · มือถือ = เบอร์ 10 หลัก · บัตร = ไม่ต้องส่ง (service ใส่ 'CARD' ให้) */
 export const gameTopupOrderInput = z.object({
   variant_id: z.uuid(),
-  player_uid: z.string().trim().min(1, 'กรุณากรอก UID').max(60),
+  player_uid: z.string().trim().max(60).optional(),
   player_server: z.string().trim().max(60).optional(),
   coupon_code: z.string().trim().max(40).optional(),
   // ป้องกันกดซ้ำ/เน็ตหลุดแล้วส่งใหม่ → ได้คำสั่งซื้อเดิม ไม่ตัดเงินซ้ำ
   idempotency_key: z.string().min(8).max(100),
 });
 
-/** POST /admin/game-topup/import — นำเกมจาก wePAY มาเป็นสินค้า (ซ้ำ = อัปเดตแพ็กเกจ/ราคา) */
+const companyId = z.string().regex(/^[A-Z0-9-]{1,30}$/, 'รหัสค่ายไม่ถูกต้อง');
+
+/** POST /admin/game-topup/import — นำค่ายจาก wePAY มาเป็นสินค้า (ซ้ำ = อัปเดตแพ็กเกจ/ราคา) */
 export const gameTopupImportInput = z.object({
-  company_id: z.string().regex(/^[A-Z0-9-]{1,30}$/, 'รหัสเกมไม่ถูกต้อง'),
+  type: z.enum(WEPAY_TYPES).default('gtopup'),
+  company_id: companyId,
   category_id: z.uuid().optional(), // ต้องมีเมื่อนำเข้าครั้งแรก
-  markup_percent: z.number().min(0).max(100).optional(), // ไม่ส่ง = ใช้ค่าตั้ง game_topup.markup_percent
+  // ส่ง = ตั้งกำไร % เฉพาะค่ายนี้ (บันทึกเป็นกฎรายค่ายใน topup_pricing) · ไม่ส่ง = ใช้กฎของประเภท
+  markup_percent: z.number().min(0).max(300).optional(),
+  // ค่ายที่มีเกิน 30 แพ็กเกจ (เช่น TRMV 101 ยอด): เลือกยอดที่จะขาย (บาท) · ไม่ส่ง = 30 ยอดแรก (ราคาต่ำสุดก่อน)
+  amounts: z.array(z.number().positive()).min(1).max(30).optional(),
   status: z.enum(['draft', 'active']).default('draft'),
+});
+
+/** PUT /admin/game-topup/pricing — ตั้งกฎกำไร ทั้งประเภท (company_id "*") หรือรายค่าย · reset = ลบกฎรายค่าย */
+export const topupPricingInput = z.union([
+  pricingRule.extend({
+    type: z.enum(WEPAY_TYPES),
+    company_id: z.union([z.literal('*'), companyId]),
+  }),
+  z.object({
+    type: z.enum(WEPAY_TYPES),
+    company_id: companyId,
+    reset: z.literal(true),
+  }),
+]);
+
+/** PUT /admin/game-topup/rates — แอดมินกรอกส่วนลด wePAY เอง (สำรองเมื่อ wePAY ไม่คืนค่า) · null = กลับไปใช้ค่าที่ซิงก์ */
+export const topupRateInput = z.object({
+  type: z.enum(WEPAY_TYPES),
+  company_id: companyId,
+  discount_percent: z.number().min(0).max(50).nullable(),
 });
 
 /** POST /admin/game-topup/jobs/:item — แอดมินจัดการงานที่ค้างตรวจ */
@@ -30,4 +59,6 @@ export const gameTopupJobAction = z
   });
 
 export type GameTopupOrderInput = z.infer<typeof gameTopupOrderInput>;
-export type GameTopupImportInput = z.infer<typeof gameTopupImportInput>;
+export type GameTopupImportInput = z.input<typeof gameTopupImportInput>;
+export type TopupPricingInput = z.input<typeof topupPricingInput>;
+export type TopupRateInput = z.input<typeof topupRateInput>;

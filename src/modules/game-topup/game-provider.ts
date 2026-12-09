@@ -6,9 +6,11 @@
  * แล้วเลือกใช้จากรูปแบบ provider_sku ใน pickProvider() (orders/game-delivery.ts)
  */
 import { logger } from '../../common/logger/logger';
+import { db } from '../../database/supabase.service';
 
-import { parseWepaySku } from './game-topup.rules';
-import { ref1Of, wepay } from './wepay.client';
+import { parseWepaySku, payRef1 } from './game-topup.rules';
+import { learnRate, type WepayType } from './topup-pricing';
+import { wepay } from './wepay.client';
 
 export type DeliveryJob = {
   item_id: string;
@@ -28,10 +30,56 @@ export type DeliveryOutcome = {
   reference: string | null;
   reason?: string;
   retrySeconds?: number;
+  /** รหัสบัตร (cashcard) แบบข้อความ → คิวเข้ารหัสก่อนบันทึก (ห้ามใส่ใน reason) */
+  secret?: string;
 };
 
+/**
+ * ผลสำเร็จตามประเภท: บัตร = sms คือรหัสบัตร → แยกเป็น secret (เข้ารหัสเก็บใน inventory)
+ * และไม่ใส่รหัสลงหมายเหตุ/ล็อก · ประเภทอื่น sms เป็นแค่ข้อความยืนยัน เก็บเป็นหมายเหตุได้
+ */
+export function successOutcome(
+  type: string,
+  reference: string | null,
+  sms: string,
+): DeliveryOutcome {
+  if (type === 'cashcard')
+    return {
+      status: 'succeeded',
+      reference,
+      reason: 'ได้รับรหัสบัตรจาก wePAY แล้ว',
+      secret: sms || 'ไม่ได้รับรหัสบัตร กรุณาติดต่อร้าน',
+    };
+  return { status: 'succeeded', reference, reason: sms || undefined };
+}
+
+/** ทุนจริงจาก total_amount: เก็บลงรายการสั่งซื้อ + เรียนรู้ส่วนลด % ของค่าย (ไม่ทับค่าที่แอดมินกรอก) */
+async function recordRealCost(
+  itemId: string,
+  type: string,
+  company: string,
+  amount: string,
+  total: number,
+) {
+  const face = Number(amount);
+  if (!(face > 0) || !(total > 0) || total > face * 1.5) return;
+  await db()
+    .from('order_items')
+    .update({ unit_cost_satang: Math.round(total * 100) })
+    .eq('id', itemId);
+  await learnRate(
+    type as WepayType,
+    company,
+    { discount_percent: Math.max(0, (1 - total / face) * 100) },
+    'paid',
+  );
+}
+
 export interface GameProvider {
-  run(job: DeliveryJob, opts: { reviewAfterMinutes: number }): Promise<DeliveryOutcome>;
+  run(
+    job: DeliveryJob,
+    opts: { reviewAfterMinutes: number },
+  ): Promise<DeliveryOutcome>;
 }
 
 const minutesSince = (iso: string | null) =>
@@ -46,7 +94,11 @@ export const wepayProvider: GameProvider = {
   async run(job, { reviewAfterMinutes }) {
     const sku = parseWepaySku(job.sku);
     if (!sku)
-      return { status: 'review', reference: null, reason: 'รหัสแพ็กเกจ wePAY ผิดรูปแบบ' };
+      return {
+        status: 'review',
+        reference: null,
+        reason: 'รหัสแพ็กเกจ wePAY ผิดรูปแบบ',
+      };
     const late = minutesSince(job.queued_at) > reviewAfterMinutes;
     const wait = (reason: string): DeliveryOutcome =>
       late
@@ -56,16 +108,19 @@ export const wepayProvider: GameProvider = {
     // มีเลขรายการแล้ว → ถามผล
     if (job.reference) {
       const result = await wepay.output(job.reference).catch((err: unknown) => {
-        logger.warn('wepay.output_failed', { item: job.item_id, err: String(err) });
+        logger.warn('wepay.output_failed', {
+          item: job.item_id,
+          err: String(err),
+        });
         return null;
       });
       if (result?.status === 'succeeded')
-        return { status: 'succeeded', reference: job.reference, reason: result.sms };
+        return successOutcome(sku.type, job.reference, result.sms);
       if (result?.status === 'failed')
         return {
           status: 'refunded',
           reference: job.reference,
-          reason: `wePAY แจ้งเติมไม่สำเร็จ${result.sms ? `: ${result.sms}` : ''}`,
+          reason: `wePAY แจ้งไม่สำเร็จ${result.sms && sku.type !== 'cashcard' ? `: ${result.sms}` : ''}`,
         };
       return wait(`ยังไม่ได้ผลจาก wePAY เกิน ${reviewAfterMinutes} นาที`);
     }
@@ -78,7 +133,7 @@ export const wepayProvider: GameProvider = {
         type: sku.type,
         company: sku.company,
         amount: sku.amount,
-        ref1: ref1Of(job.uid, job.server),
+        ref1: payRef1(sku.type, job.uid, job.server),
       });
     } catch (err) {
       // เน็ตหลุด/หมดเวลา: ไม่รู้ว่าถึง wePAY ไหม → ลองส่งซ้ำรอบหน้า (ปลอดภัยด้วย dest_ref)
@@ -87,7 +142,24 @@ export const wepayProvider: GameProvider = {
     }
     switch (res.decision) {
       case 'accepted':
-        return { status: 'processing', reference: res.transactionId, retrySeconds: 90 };
+        if (res.totalAmount)
+          await recordRealCost(
+            job.item_id,
+            sku.type,
+            sku.company,
+            sku.amount,
+            res.totalAmount,
+          ).catch((err: unknown) =>
+            logger.warn('wepay.cost_record_failed', {
+              item: job.item_id,
+              err: String(err),
+            }),
+          );
+        return {
+          status: 'processing',
+          reference: res.transactionId,
+          retrySeconds: 90,
+        };
       case 'duplicate':
         return wait('wePAY แจ้งว่ารายการนี้ส่งไปแล้ว แต่ยังไม่ได้รับผล');
       case 'retry':

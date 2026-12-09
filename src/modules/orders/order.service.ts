@@ -31,7 +31,10 @@ async function gameFlags(variantIds: string[]) {
     .select('id, provider_sku')
     .in('id', variantIds)
     .eq('delivery_mode', 'provider');
-  const out = new Map<string, { provider_live?: boolean; provider_test?: boolean }>();
+  const out = new Map<
+    string,
+    { provider_live?: boolean; provider_test?: boolean }
+  >();
   for (const v of (data ?? []) as { id: string; provider_sku: string | null }[])
     out.set(v.id, await providerFlag(v.provider_sku));
   return out;

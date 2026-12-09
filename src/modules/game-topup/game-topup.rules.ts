@@ -17,14 +17,42 @@ import { needsServer, ref1Of, uidRegex, wepayConfigured } from './wepay.client';
 export type WepaySku = { type: string; company: string; amount: string };
 
 export function parseWepaySku(sku: string | null | undefined): WepaySku | null {
-  const m = /^wepay\.([a-z]+)\.([A-Z0-9-]{1,30})\.(\d{1,6}(?:\.\d{1,2})?)$/.exec(
-    sku ?? '',
-  );
+  const m =
+    /^wepay\.([a-z]+)\.([A-Z0-9-]{1,30})\.(\d{1,6}(?:\.\d{1,2})?)$/.exec(
+      sku ?? '',
+    );
   return m ? { type: m[1]!, company: m[2]!, amount: m[3]! } : null;
 }
 
-export function wepaySku(company: string, price: number) {
-  return `wepay.gtopup.${company}.${priceText(price)}`;
+export function wepaySku(
+  company: string,
+  price: number,
+  type: string = 'gtopup',
+) {
+  return `wepay.${type}.${company}.${priceText(price)}`;
+}
+
+/** ชนิดสินค้า / คำนำหน้า slug ของแต่ละประเภท wePAY */
+export const TYPE_META = {
+  gtopup: { kind: 'game', slug: 'topup', label: 'เติมเกม', code: 'wp' },
+  mtopup: {
+    kind: 'mobile',
+    slug: 'topup-mobile',
+    label: 'เติมเงินมือถือ',
+    code: 'wpm',
+  },
+  cashcard: { kind: 'card', slug: 'card', label: 'บัตร', code: 'wpc' },
+} as const;
+
+/** ค่า pay_to_ref1 ตามประเภท: เกม = "UID เซิร์ฟเวอร์" · มือถือ = เบอร์ · บัตร = 0000000000 (เอกสาร wePAY) */
+export function payRef1(
+  type: string,
+  uid: string,
+  server: string | null | undefined,
+) {
+  if (type === 'cashcard') return '0000000000';
+  if (type === 'mtopup') return uid.replace(/\D/g, '');
+  return ref1Of(uid, server);
 }
 
 /** 90 → "90" · 90.02 → "90.02" (ตรงกับที่ wePAY ใช้แยกแพ็กเกจ) */
@@ -32,9 +60,14 @@ export function priceText(price: number) {
   return Number.isInteger(price) ? String(price) : price.toFixed(2);
 }
 
-/** รหัส variant (a-z0-9_ ≤ 40) เช่น wp_rov_m_9000 */
-export function wepayVariantCode(company: string, price: number) {
-  return `wp_${company.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Math.round(price * 100)}`.slice(
+/** รหัส variant (a-z0-9_ ≤ 40) เช่น wp_rov_m_9000 (เกม) · wpm_12call_1000 (มือถือ) · wpc_tmn_5000 (บัตร) */
+export function wepayVariantCode(
+  company: string,
+  price: number,
+  type: string = 'gtopup',
+) {
+  const prefix = TYPE_META[type as keyof typeof TYPE_META]?.code ?? 'wp';
+  return `${prefix}_${company.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Math.round(price * 100)}`.slice(
     0,
     40,
   );
@@ -95,9 +128,20 @@ export async function assertPlayerRef(
 ) {
   const parsed = parseWepaySku(sku);
   if (!parsed) return;
+  if (parsed.type === 'cashcard') return; // บัตร: ไม่ต้องกรอกอะไร
+  if (parsed.type === 'mtopup') {
+    // เติมผิดเบอร์ = เงินเข้าเบอร์คนอื่น → ตรวจเข้มก่อนรับเงิน
+    if (!/^0\d{9}$/.test((uid ?? '').replace(/[\s-]/g, '')))
+      throw errors.unprocessable(
+        'phone_invalid',
+        'เบอร์มือถือต้องเป็นตัวเลข 10 หลัก ขึ้นต้นด้วย 0',
+      );
+    return;
+  }
   const { data } = await db()
     .from('game_topup_games')
     .select('servers, uid_pattern')
+    .eq('type', parsed.type)
     .eq('company_id', parsed.company)
     .maybeSingle();
   const game = data as {

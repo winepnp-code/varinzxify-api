@@ -11,14 +11,28 @@
  */
 import { z } from 'zod';
 
-import { type Actor, requireActor, requirePermission } from '../../common/guards/actor.guard';
+import {
+  type Actor,
+  requireActor,
+  requirePermission,
+} from '../../common/guards/actor.guard';
 import { AppError, errors, unwrap } from '../../common/http/http';
 import { logger } from '../../common/logger/logger';
 import { requireEnv } from '../../config/env.validation';
 import { db } from '../../database/supabase.service';
-import { decryptSecret, encryptSecret } from '../../shared/security/services/crypto.service';
+import {
+  decryptSecret,
+  encryptSecret,
+} from '../../shared/security/services/crypto.service';
 
-import { extractCode, extractLink, fromService, htmlToText, MAIL_SERVICES, mailService } from './mail-code.registry';
+import {
+  extractCode,
+  extractLink,
+  fromService,
+  htmlToText,
+  MAIL_SERVICES,
+  mailService,
+} from './mail-code.registry';
 import { inboxRow, searchMail, testInbox } from './mail-inbox';
 
 export const UNLOCK_PHRASE = 'ปลดล็อก';
@@ -31,7 +45,11 @@ export type MailCodeSettings = {
 } & Record<string, unknown>;
 
 export async function mailCodeSettings(): Promise<MailCodeSettings> {
-  const { data } = await db().from('store_settings').select('value').eq('key', 'mail_codes').maybeSingle();
+  const { data } = await db()
+    .from('store_settings')
+    .select('value')
+    .eq('key', 'mail_codes')
+    .maybeSingle();
   const v = (data?.value ?? {}) as Partial<MailCodeSettings>;
   return {
     ...v,
@@ -51,7 +69,10 @@ const lookupInput = z.object({
 });
 
 export const mailInboxInput = z.object({
-  host: z.string().trim().regex(/^[A-Za-z0-9.-]{3,253}$/, 'host ไม่ถูกต้อง เช่น imap.gmail.com'),
+  host: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9.-]{3,253}$/, 'host ไม่ถูกต้อง เช่น imap.gmail.com'),
   port: z.coerce.number().int().min(1).max(65535).default(993),
   secure: z.boolean().default(true),
   username: z.string().trim().min(1, 'กรอกชื่อผู้ใช้/อีเมล').max(254),
@@ -70,7 +91,10 @@ async function ownsAccountEmail(userId: string, email: string) {
     .limit(200);
   const orderIds = ((orders ?? []) as { id: string }[]).map((o) => o.id);
   if (!orderIds.length) return false;
-  const { data: items } = await db().from('order_items').select('id').in('order_id', orderIds);
+  const { data: items } = await db()
+    .from('order_items')
+    .select('id')
+    .in('order_id', orderIds);
   const itemIds = ((items ?? []) as { id: string }[]).map((i) => i.id);
   if (!itemIds.length) return false;
   const { data: secrets } = await db()
@@ -82,10 +106,20 @@ async function ownsAccountEmail(userId: string, email: string) {
   const now = Date.now();
   // ต้องเป็นอีเมลทั้งคำ (a@x.com ต้องไม่ตรงกับ ba@x.com)
   const escaped = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const whole = new RegExp(`(^|[^a-z0-9._%+-])${escaped}($|[^a-z0-9.-]|\\.(?![a-z0-9]))`, 'i');
-  for (const s of (secrets ?? []) as { secret_ciphertext: string; account_expires_at: string | null }[]) {
+  const whole = new RegExp(
+    `(^|[^a-z0-9._%+-])${escaped}($|[^a-z0-9.-]|\\.(?![a-z0-9]))`,
+    'i',
+  );
+  for (const s of (secrets ?? []) as {
+    secret_ciphertext: string;
+    account_expires_at: string | null;
+  }[]) {
     // หมดอายุแล้ว (สิ้นวันที่หมดอายุ) = ไม่ให้รับรหัส
-    if (s.account_expires_at && new Date(s.account_expires_at).getTime() + 86_400_000 < now) continue;
+    if (
+      s.account_expires_at &&
+      new Date(s.account_expires_at).getTime() + 86_400_000 < now
+    )
+      continue;
     try {
       if (whole.test(decryptSecret(s.secret_ciphertext, key))) return true;
     } catch {
@@ -95,8 +129,16 @@ async function ownsAccountEmail(userId: string, email: string) {
   return false;
 }
 
-async function logLookup(userId: string | null, email: string, service: string, result: string, ip: string) {
-  await db().from('mail_code_lookups').insert({ user_id: userId, email, service, result, ip });
+async function logLookup(
+  userId: string | null,
+  email: string,
+  service: string,
+  result: string,
+  ip: string,
+) {
+  await db()
+    .from('mail_code_lookups')
+    .insert({ user_id: userId, email, service, result, ip });
 }
 
 function requireOwner(actor: Actor | null) {
@@ -107,7 +149,10 @@ function requireOwner(actor: Actor | null) {
 
 const mask = (s: string) => {
   const [name = '', domain] = s.split('@');
-  const m = name.length <= 2 ? '••' : `${name.slice(0, 2)}${'•'.repeat(Math.min(6, name.length - 2))}`;
+  const m =
+    name.length <= 2
+      ? '••'
+      : `${name.slice(0, 2)}${'•'.repeat(Math.min(6, name.length - 2))}`;
   return domain ? `${m}@${domain}` : m;
 };
 
@@ -119,17 +164,23 @@ export const mailCodeService = {
       enabled: s.enabled,
       login_required: !s.public_access,
       window_minutes: s.window_minutes,
-      services: MAIL_SERVICES.filter((x) => serviceOn(s, x.key)).map((x) => ({ key: x.key, label: x.label, hint: x.hint })),
+      services: MAIL_SERVICES.filter((x) => serviceOn(s, x.key)).map((x) => ({
+        key: x.key,
+        label: x.label,
+        hint: x.hint,
+      })),
     };
   },
 
   /** POST /mail-codes/lookup — ค้นรหัส/ลิงก์ล่าสุดของบริการนี้ที่ส่งถึงอีเมลนี้ */
   async lookup(actor: Actor | null, input: unknown, ip: string) {
     const s = await mailCodeSettings();
-    if (!s.enabled) throw errors.unprocessable('mail_codes_disabled', 'ระบบรับรหัสยืนยันปิดอยู่');
+    if (!s.enabled)
+      throw errors.unprocessable('mail_codes_disabled', 'ระบบรับรหัสยืนยันปิดอยู่');
     const { service: key, email } = lookupInput.parse(input);
     const service = mailService(key);
-    if (!service || !serviceOn(s, key)) throw errors.unprocessable('mail_service_invalid', 'ไม่รองรับบริการนี้');
+    if (!service || !serviceOn(s, key))
+      throw errors.unprocessable('mail_service_invalid', 'ไม่รองรับบริการนี้');
 
     // ---- สิทธิ์ ----
     if (!s.public_access) {
@@ -137,10 +188,17 @@ export const mailCodeService = {
       const staff = a.permissions.has('orders.manage');
       if (!staff && !(await ownsAccountEmail(a.userId, email))) {
         await logLookup(a.userId, email, key, 'denied', ip);
-        throw new AppError(403, 'mail_not_owned', 'อีเมลนี้ไม่อยู่ในบัญชีที่คุณซื้อไว้ (หรือหมดอายุแล้ว)');
+        throw new AppError(
+          403,
+          'mail_not_owned',
+          'อีเมลนี้ไม่อยู่ในบัญชีที่คุณซื้อไว้ (หรือหมดอายุแล้ว)',
+        );
       }
     } else {
-      const domains = s.email_domains.split(/[\s,]+/).map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
+      const domains = s.email_domains
+        .split(/[\s,]+/)
+        .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+        .filter(Boolean);
       if (domains.length && !domains.includes(email.split('@')[1] ?? '')) {
         await logLookup(actor?.userId ?? null, email, key, 'denied', ip);
         throw new AppError(403, 'mail_not_owned', 'อีเมลนี้ไม่ใช่บัญชีของร้าน');
@@ -153,12 +211,21 @@ export const mailCodeService = {
     try {
       mails = await searchMail({ email, since });
     } catch (err) {
-      logger.error('mail_codes.search_failed', { err: err instanceof Error ? err.message : String(err) });
+      logger.error('mail_codes.search_failed', {
+        err: err instanceof Error ? err.message : String(err),
+      });
       await logLookup(actor?.userId ?? null, email, key, 'error', ip);
-      throw new AppError(503, 'mail_unavailable', 'ตอนนี้ค้นอีเมลไม่ได้ กรุณาลองใหม่อีกครั้ง หรือติดต่อร้าน');
+      throw new AppError(
+        503,
+        'mail_unavailable',
+        'ตอนนี้ค้นอีเมลไม่ได้ กรุณาลองใหม่อีกครั้ง หรือติดต่อร้าน',
+      );
     }
     const latest = mails
-      .filter((m) => m.date.getTime() >= since.getTime() && fromService(service, m.from))
+      .filter(
+        (m) =>
+          m.date.getTime() >= since.getTime() && fromService(service, m.from),
+      )
       .sort((a, b) => b.date.getTime() - a.date.getTime());
 
     for (const m of latest) {
@@ -173,7 +240,9 @@ export const mailCodeService = {
         code,
         link,
         received_at: m.date.toISOString(),
-        expires_at: new Date(m.date.getTime() + s.window_minutes * 60_000).toISOString(),
+        expires_at: new Date(
+          m.date.getTime() + s.window_minutes * 60_000,
+        ).toISOString(),
       };
     }
     await logLookup(actor?.userId ?? null, email, key, 'not_found', ip);
@@ -215,7 +284,11 @@ export const mailCodeService = {
     const a = requireOwner(actor);
     const data = mailInboxInput.parse(input);
     const row = await inboxRow();
-    if (row?.locked) throw errors.conflict('mail_inbox_locked', 'กล่องอีเมลถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข');
+    if (row?.locked)
+      throw errors.conflict(
+        'mail_inbox_locked',
+        'กล่องอีเมลถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข',
+      );
     const now = new Date().toISOString();
     unwrap(
       await db()
@@ -227,7 +300,10 @@ export const mailCodeService = {
             port: data.port,
             secure: data.secure,
             username: data.username,
-            password_enc: encryptSecret(data.password, requireEnv('INVENTORY_ENCRYPTION_KEY')),
+            password_enc: encryptSecret(
+              data.password,
+              requireEnv('INVENTORY_ENCRYPTION_KEY'),
+            ),
             mailbox: data.mailbox,
             locked: true,
             locked_at: now,
@@ -247,19 +323,31 @@ export const mailCodeService = {
   async unlockInbox(actor: Actor | null, input: unknown) {
     const a = requireOwner(actor);
     const { confirm } = z.object({ confirm: z.string().trim() }).parse(input);
-    if (confirm !== UNLOCK_PHRASE) throw errors.badRequest(`พิมพ์คำว่า "${UNLOCK_PHRASE}" เพื่อยืนยัน`);
+    if (confirm !== UNLOCK_PHRASE)
+      throw errors.badRequest(`พิมพ์คำว่า "${UNLOCK_PHRASE}" เพื่อยืนยัน`);
     const row = await inboxRow();
     if (!row) throw errors.notFound('กล่องอีเมล');
     if (!row.locked) return { ok: true, locked: false };
     unwrap(
       await db()
         .from('mail_inbox')
-        .update({ locked: false, updated_by: a.userId, updated_at: new Date().toISOString() })
+        .update({
+          locked: false,
+          updated_by: a.userId,
+          updated_at: new Date().toISOString(),
+        })
         .eq('id', 'main')
         .select('id'),
     );
-    const { data: owners } = await db().from('user_roles').select('user_id').eq('role_code', 'super_admin');
-    const ids = [...new Set(((owners ?? []) as { user_id: string }[]).map((o) => o.user_id))];
+    const { data: owners } = await db()
+      .from('user_roles')
+      .select('user_id')
+      .eq('role_code', 'super_admin');
+    const ids = [
+      ...new Set(
+        ((owners ?? []) as { user_id: string }[]).map((o) => o.user_id),
+      ),
+    ];
     if (ids.length)
       await db()
         .from('notifications')

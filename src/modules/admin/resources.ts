@@ -72,6 +72,8 @@ export const RESOURCES: Record<string, ResourceConfig> = {
           { value: 'app', label: 'แอป' },
           { value: 'game', label: 'เกม' },
           { value: 'font', label: 'ฟอนต์' },
+          { value: 'mobile', label: 'เติมเงินมือถือ' },
+          { value: 'card', label: 'บัตรเงินสด/บัตรเกม' },
         ],
         list: true,
       },
@@ -96,7 +98,10 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         type: 'select',
         options: [
           { value: '', label: 'อัตโนมัติ (ตามประเภท)' },
-          ...TAX_ITEMS.map((i) => ({ value: i.code, label: `${i.th} · ${i.label}` })),
+          ...TAX_ITEMS.map((i) => ({
+            value: i.code,
+            label: `${i.th} · ${i.label}`,
+          })),
         ],
         help: 'ว่าง = เกม → Online Game Top-up, แอป → Digital Subscription',
       },
@@ -108,7 +113,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         .nullish()
         .or(z.literal('').transform(() => null)),
       slug: z.string().regex(/^[a-z0-9-]{2,60}$/),
-      kind: z.enum(['app', 'game', 'font']), // ตรงกับ PRODUCT_KINDS (channels/channel.registry.ts)
+      kind: z.enum(['app', 'game', 'font', 'mobile', 'card']), // ตรงกับ PRODUCT_KINDS (channels/channel.registry.ts)
       icon: textOrNull(40),
       sort: z.number().int().default(0),
       active: z.boolean().default(true),

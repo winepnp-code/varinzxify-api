@@ -58,7 +58,8 @@ export async function credentialRow(): Promise<CredentialRow | null> {
 export async function wepayCredentials(): Promise<WepayCredentials | null> {
   if (wepayFromEnv()) {
     const e = process.env;
-    if (!e.WEPAY_PASSWORD || (e.WEPAY_CALLBACK_SECRET ?? '').length < 16) return null;
+    if (!e.WEPAY_PASSWORD || (e.WEPAY_CALLBACK_SECRET ?? '').length < 16)
+      return null;
     return {
       source: 'env',
       username: e.WEPAY_USERNAME!,

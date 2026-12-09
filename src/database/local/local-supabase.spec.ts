@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createClient } from '@supabase/supabase-js';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 /**
  * Supabase จำลองทำงานกับ service จริงได้ครบ: ทุก GET endpoint ในฐานะแอดมิน + flow ลูกค้าสมัคร → ตะกร้า → สั่งซื้อ → ส่งสลิป → แอดมินอนุมัติ
@@ -498,16 +498,36 @@ describe('local supabase', () => {
   });
 
   it('every GET endpoint without path params answers without a server error', async () => {
-    const failures: string[] = [];
-    for (const r of ROUTES) {
-      if (r.method !== 'GET' || r.pattern.includes(':')) continue;
-      const res = await call('GET', r.pattern, adminToken);
-      if (res.status >= 500)
-        failures.push(
-          `${r.pattern} → ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`,
-        );
+    const { clearWepayCatalogCache } =
+      await import('../../modules/game-topup/wepay.client');
+    const realFetch = globalThis.fetch;
+    vi.stubEnv('WEPAY_API_URL', 'https://wepay.test');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation((input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url === 'https://wepay.test/comp_export.php?json') {
+          return Promise.resolve(Response.json({ data: { gtopup: [] } }));
+        }
+        return realFetch(input, init);
+      });
+    clearWepayCatalogCache();
+    try {
+      const failures: string[] = [];
+      for (const r of ROUTES) {
+        if (r.method !== 'GET' || r.pattern.includes(':')) continue;
+        const res = await call('GET', r.pattern, adminToken);
+        if (res.status >= 500)
+          failures.push(
+            `${r.pattern} → ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`,
+          );
+      }
+      expect(failures).toEqual([]);
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+      clearWepayCatalogCache();
     }
-    expect(failures).toEqual([]);
   }, 60_000);
 
   it('GET endpoints with params resolve against seeded rows', async () => {
@@ -1114,6 +1134,69 @@ describe('local supabase', () => {
       (await call('DELETE', `/admin/r/banners/${bannerId}`, adminToken)).status,
     ).toBe(204);
     expect(await exists(img2)).toBe(false);
+  });
+
+  it('publishes the seasonal and interactive effect settings to the storefront', async () => {
+    const path = '/admin/settings/effects';
+    const original = (await call('GET', path, adminToken)).body?.data;
+    try {
+      const effectSettings = {
+        enabled: true,
+        allow_customer: true,
+        schedule: [
+          {
+            effect: 'christmas_tree',
+            from: '12-15',
+            to: '12-27',
+            label: 'คริสต์มาส',
+          },
+        ],
+      };
+      const draftEffects = {
+        ...effectSettings,
+        manual_effect: 'krathong',
+        floating: { enabled: true, effect: 'pets' },
+        click: { enabled: true, effect: 'heart_pulse' },
+        trail: { enabled: true, effect: 'butterflies' },
+        scope: 'home',
+        style: {
+          palette: 'custom',
+          color: '#b580de',
+          size: 28,
+          speed: 120,
+          count: 24,
+          opacity: 50,
+          direction: 'diagonal',
+          area: 'edges',
+        },
+      };
+      const effects = await call(
+        'PUT',
+        '/admin/settings/effects',
+        adminToken,
+        draftEffects,
+      );
+      expect(effects.status, JSON.stringify(effects.body)).toBe(200);
+      const selected = await call('GET', '/admin/settings/effects', adminToken);
+      expect(selected.body?.data).toMatchObject(draftEffects);
+      expect((await call('GET', '/storefront/settings')).body).toMatchObject({
+        data: { effects: draftEffects },
+      });
+      expect(
+        (
+          await call('PUT', '/admin/settings/effects', adminToken, {
+            ...draftEffects,
+            style: {
+              ...draftEffects.style,
+              count: 999,
+              color: 'url(https://example.com)',
+            },
+          })
+        ).status,
+      ).toBe(400);
+    } finally {
+      await call('PUT', path, adminToken, original);
+    }
   });
 
   it('timeline, stats and the new settings (theme, effects, contact channels)', async () => {
@@ -1888,7 +1971,13 @@ describe('local supabase', () => {
       ...features,
       wallet: false,
     });
-    await put({ home: 'fonts', shop: true, topup: true, games: true, fonts: false });
+    await put({
+      home: 'fonts',
+      shop: true,
+      topup: true,
+      games: true,
+      fonts: false,
+    });
     ch = await list();
     expect(ch.home).toBe('shop');
     expect(ch.items.map((c) => c.key)).toEqual(['shop', 'games']);
@@ -1936,16 +2025,14 @@ describe('local supabase', () => {
         path: string;
         token: string;
       };
-      await b.storage
-        .from('payment-slips')
-        .uploadToSignedUrl(
-          path,
-          t,
-          new Blob([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, amount % 7])], {
-            type: 'image/png',
-          }),
-          { contentType: 'image/png' },
-        );
+      await b.storage.from('payment-slips').uploadToSignedUrl(
+        path,
+        t,
+        new Blob([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, amount % 7])], {
+          type: 'image/png',
+        }),
+        { contentType: 'image/png' },
+      );
       const res = await call('POST', '/wallet/topups', token, {
         amount_satang: amount,
         storage_path: path,
@@ -2071,9 +2158,9 @@ describe('local supabase', () => {
         },
       ],
     });
-    expect((await call('GET', `/tax/invoices/${invoice_id}`, other)).status).toBe(
-      404,
-    );
+    expect(
+      (await call('GET', `/tax/invoices/${invoice_id}`, other)).status,
+    ).toBe(404);
     const mine = (await call('GET', '/tax/requests', token)).body!.data as {
       status: string;
       invoice_no: string | null;
@@ -2090,8 +2177,10 @@ describe('local supabase', () => {
 
   it('game top-up via wePAY: import, wallet order, confirmed callback, auto refund on failure', async () => {
     // ---- wePAY จำลอง (ดัก fetch เฉพาะโดเมน wepay.test) ----
-    const { clearWepayCatalogCache } = await import('../../modules/game-topup/wepay.client');
-    const { handleWepayCallback } = await import('../../modules/game-topup/wepay.callback');
+    const { clearWepayCatalogCache } =
+      await import('../../modules/game-topup/wepay.client');
+    const { handleWepayCallback } =
+      await import('../../modules/game-topup/wepay.callback');
     const SECRET = 'test-callback-secret-1234567890';
     const saved = { ...process.env };
     Object.assign(process.env, {
@@ -2111,8 +2200,16 @@ describe('local supabase', () => {
             company_id: 'ROV-M',
             company_name: 'RoV Mobile',
             denomination: [
-              { price: 10, description: '<b>10 บาท</b> ได้รับ 11 คูปอง</small>', product_availability: true },
-              { price: 90.02, description: '<b>Pass</b> 90 บาท', product_availability: true },
+              {
+                price: 10,
+                description: '<b>10 บาท</b> ได้รับ 11 คูปอง</small>',
+                product_availability: true,
+              },
+              {
+                price: 90.02,
+                description: '<b>Pass</b> 90 บาท',
+                product_availability: true,
+              },
             ],
             gameservers: [],
             refs_format: { ref1: '/^\\d{5,20}$/' },
@@ -2120,7 +2217,13 @@ describe('local supabase', () => {
           {
             company_id: 'GENSHIN',
             company_name: 'Genshin Impact',
-            denomination: [{ price: 35, description: '60 Crystals', product_availability: true }],
+            denomination: [
+              {
+                price: 35,
+                description: '60 Crystals',
+                product_availability: true,
+              },
+            ],
             gameservers: [{ value: 'AS', name: 'Asia' }],
             refs_format: { ref1: '/^[1-9]{1}[0-9]{1,9} [A-Z]{2}$/' },
           },
@@ -2128,14 +2231,21 @@ describe('local supabase', () => {
       },
     };
     const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
       const url = String(input instanceof Request ? input.url : input);
       if (!url.startsWith('https://wepay.test')) return realFetch(input, init);
       if (url.includes('comp_export')) return Response.json(catalog);
       const form = new URLSearchParams(String(init?.body ?? ''));
       expect(form.get('username')).toBe('shop');
       if (form.get('type') === 'balance_inquiry')
-        return Response.json({ code: '00000', ledger_balance: '1234.50', available_balance: 1234.5 });
+        return Response.json({
+          code: '00000',
+          ledger_balance: '1234.50',
+          available_balance: 1234.5,
+        });
       if (form.get('type') === 'get_output') {
         const t = txnStatus.get(form.get('transaction_id') ?? '');
         if (!t || t.status === '0') return Response.json({ code: '30004' });
@@ -2145,10 +2255,16 @@ describe('local supabase', () => {
         });
       }
       paid.push(Object.fromEntries(form.entries()));
-      if ((form.get('pay_to_ref1') ?? '').startsWith('99999')) return Response.json({ code: '30009' });
+      if ((form.get('pay_to_ref1') ?? '').startsWith('99999'))
+        return Response.json({ code: '30009' });
       const txn = String(nextTxn++);
       txnStatus.set(txn, { dest: form.get('dest_ref')!, status: '0' });
-      return Response.json({ code: '00000', transaction_id: Number(txn), bill_id: 1, balance: 100 });
+      return Response.json({
+        code: '00000',
+        transaction_id: Number(txn),
+        bill_id: 1,
+        balance: 100,
+      });
     }) as typeof fetch;
     const callback = (query: string, body: Record<string, string>) =>
       handleWepayCallback(
@@ -2160,9 +2276,12 @@ describe('local supabase', () => {
       ).then(async (r) => ({ status: r.status, text: await r.text() }));
 
     try {
-      const categories = (await call('GET', '/categories')).body!.data as { id: string }[];
+      const categories = (await call('GET', '/categories')).body!.data as {
+        id: string;
+      }[];
       // ---- หลังบ้าน: ดูรายชื่อเกมจาก wePAY แล้วนำเข้า ----
-      const cat = (await call('GET', '/admin/game-topup/catalog', adminToken)).body!.data as {
+      const cat = (await call('GET', '/admin/game-topup/catalog', adminToken))
+        .body!.data as {
         company_id: string;
         needs_server: boolean;
       }[];
@@ -2171,19 +2290,32 @@ describe('local supabase', () => {
         ['GENSHIN', true],
       ]);
       expect(
-        (await call('POST', '/admin/game-topup/import', adminToken, { company_id: 'ROV-M' })).status,
+        (
+          await call('POST', '/admin/game-topup/import', adminToken, {
+            company_id: 'ROV-M',
+          })
+        ).status,
       ).toBe(400); // ครั้งแรกต้องเลือกหมวด
-      const imported = await call('POST', '/admin/game-topup/import', adminToken, {
-        company_id: 'ROV-M',
-        category_id: categories[0]!.id,
-        status: 'active',
-        markup_percent: 5,
-      });
+      const imported = await call(
+        'POST',
+        '/admin/game-topup/import',
+        adminToken,
+        {
+          company_id: 'ROV-M',
+          category_id: categories[0]!.id,
+          status: 'active',
+          markup_percent: 5,
+        },
+      );
       expect(imported.status, JSON.stringify(imported.body)).toBe(200);
-      expect(imported.body!.data).toMatchObject({ slug: 'topup-rov-m', packages: 2 });
+      expect(imported.body!.data).toMatchObject({
+        slug: 'topup-rov-m',
+        packages: 2,
+      });
 
       // ยังไม่เปิดขายจริง → หน้าร้านเห็นเกมแต่สั่งไม่ได้
-      const game = (await call('GET', '/game-topup/games/topup-rov-m')).body!.data as {
+      const game = (await call('GET', '/game-topup/games/topup-rov-m')).body!
+        .data as {
         live: boolean;
         needs_server: boolean;
         packages: { variant_id: string; name: string; price_satang: number }[];
@@ -2199,9 +2331,10 @@ describe('local supabase', () => {
       });
       const token = signup.session!.access_token;
       const database = await localDb();
-      await database.query('update public.profiles set balance_satang = 5000 where id = $1', [
-        signup.user!.id,
-      ]);
+      await database.query(
+        'update public.profiles set balance_satang = 5000 where id = $1',
+        [signup.user!.id],
+      );
       const balance = async () =>
         Number(
           (
@@ -2228,14 +2361,18 @@ describe('local supabase', () => {
           })
         ).status,
       ).toBeLessThan(300);
-      const provider = (await call('GET', '/admin/game-topup/provider', adminToken)).body!.data as {
+      const provider = (
+        await call('GET', '/admin/game-topup/provider', adminToken)
+      ).body!.data as {
         live: boolean;
         balance_baht: number;
         callback_url: string;
       };
       expect(provider).toMatchObject({ live: true, balance_baht: 1234.5 });
       expect(provider.callback_url).not.toContain(SECRET); // ไม่เปิดเผยรหัสลับ
-      expect((await call('GET', '/admin/game-topup/provider', token)).status).toBe(403);
+      expect(
+        (await call('GET', '/admin/game-topup/provider', token)).status,
+      ).toBe(403);
 
       // UID ผิดรูปแบบของเกม → ไม่รับเงิน
       const bad = await order('abc');
@@ -2261,18 +2398,31 @@ describe('local supabase', () => {
       expect(paid[0]!.resp_url).toContain(`key=${SECRET}`);
       // กดซ้ำด้วย key เดิม → คำสั่งซื้อเดิม ไม่ตัดเงิน/ส่งซ้ำ
       const again = await order('123456789', key);
-      expect((again.body!.data as { order_id: string }).order_id).toBe(okOrder.order_id);
+      expect((again.body!.data as { order_id: string }).order_id).toBe(
+        okOrder.order_id,
+      );
       expect(await balance()).toBe(5000 - 1050);
       expect(paid).toHaveLength(1);
 
       // ---- webhook: รหัสลับผิด / ยังยืนยันกับ wePAY ไม่ได้ / สำเร็จ / ซ้ำ ----
-      const body = { dest_ref: paid[0]!.dest_ref!, transaction_id: '5000', status: '2', sms: 'success' };
+      const body = {
+        dest_ref: paid[0]!.dest_ref!,
+        transaction_id: '5000',
+        status: '2',
+        sms: 'success',
+      };
       expect((await callback('key=wrong', body)).status).toBe(403);
-      expect((await callback(`key=${SECRET}`, body)).text).toBe('ERROR|UNCONFIRMED'); // wePAY ยังบอกว่ากำลังทำ
+      expect((await callback(`key=${SECRET}`, body)).text).toBe(
+        'ERROR|UNCONFIRMED',
+      ); // wePAY ยังบอกว่ากำลังทำ
       txnStatus.get('5000')!.status = '2';
       expect((await callback(`key=${SECRET}`, body)).text).toMatch(/^SUCCEED/);
-      expect((await callback(`key=${SECRET}`, body)).text).toMatch(/^SUCCEED\|ALREADY/);
-      const done = (await call('GET', `/game-topup/orders/${okOrder.order_id}`, token)).body!.data as {
+      expect((await callback(`key=${SECRET}`, body)).text).toMatch(
+        /^SUCCEED\|ALREADY/,
+      );
+      const done = (
+        await call('GET', `/game-topup/orders/${okOrder.order_id}`, token)
+      ).body!.data as {
         order_status: string;
         items: { status: string; player_uid: string }[];
       };
@@ -2285,7 +2435,13 @@ describe('local supabase', () => {
         password: 'stranger-pass-123',
       });
       expect(
-        (await call('GET', `/game-topup/orders/${okOrder.order_id}`, stranger.data.session!.access_token)).status,
+        (
+          await call(
+            'GET',
+            `/game-topup/orders/${okOrder.order_id}`,
+            stranger.data.session!.access_token,
+          )
+        ).status,
       ).toBe(404);
 
       // ---- wePAY ปฏิเสธทันที (UID ไม่มีจริง) → คืนเงินอัตโนมัติ ----
@@ -2294,11 +2450,15 @@ describe('local supabase', () => {
       const rejectedId = (rejected.body!.data as { order_id: string }).order_id;
       expect(await balance()).toBe(5000 - 1050);
       expect(
-        ((await call('GET', `/game-topup/orders/${rejectedId}`, token)).body!.data as {
+        (await call('GET', `/game-topup/orders/${rejectedId}`, token)).body!
+          .data as {
           order_status: string;
           items: { status: string; refunded_satang: number }[];
-        }),
-      ).toMatchObject({ order_status: 'refunded', items: [{ status: 'refunded', refunded_satang: 1050 }] });
+        },
+      ).toMatchObject({
+        order_status: 'refunded',
+        items: [{ status: 'refunded', refunded_satang: 1050 }],
+      });
 
       // ---- wePAY รับแล้วแจ้งภายหลังว่าล้มเหลว → คืนเงินครั้งเดียว ----
       const later = await order('123456780');
@@ -2306,12 +2466,23 @@ describe('local supabase', () => {
       expect(await balance()).toBe(5000 - 2100);
       const laterPay = paid.at(-1)!;
       txnStatus.get('5001')!.status = '4';
-      const fail = { dest_ref: laterPay.dest_ref!, transaction_id: '5001', status: '4', sms: 'no' };
+      const fail = {
+        dest_ref: laterPay.dest_ref!,
+        transaction_id: '5001',
+        status: '4',
+        sms: 'no',
+      };
       expect((await callback(`key=${SECRET}`, fail)).text).toMatch(/^SUCCEED/);
-      expect((await callback(`key=${SECRET}`, fail)).text).toMatch(/^SUCCEED\|ALREADY/);
+      expect((await callback(`key=${SECRET}`, fail)).text).toMatch(
+        /^SUCCEED\|ALREADY/,
+      );
       expect(await balance()).toBe(5000 - 1050);
       expect(
-        ((await call('GET', `/orders/${laterId}`, token)).body!.data as { status: string }).status,
+        (
+          (await call('GET', `/orders/${laterId}`, token)).body!.data as {
+            status: string;
+          }
+        ).status,
       ).toBe('refunded');
       // ทุกครั้งที่ wePAY เรียกเข้ามาถูกบันทึกไว้ตรวจย้อนหลัง
       const { rows: logs } = await database.query<{ n: string }>(
@@ -2325,7 +2496,8 @@ describe('local supabase', () => {
         category_id: categories[0]!.id,
         status: 'active',
       });
-      const genshin = (await call('GET', '/game-topup/games/topup-genshin')).body!.data as {
+      const genshin = (await call('GET', '/game-topup/games/topup-genshin'))
+        .body!.data as {
         servers: { value: string }[];
         packages: { variant_id: string }[];
       };
@@ -2341,10 +2513,21 @@ describe('local supabase', () => {
       expect((await g('EU')).status).toBe(400);
       expect((await g('AS')).status).toBe(201);
       expect(paid.at(-1)!.pay_to_ref1).toBe('812345678 AS');
-      expect(((await call('GET', '/game-topup/games')).body!.data as { items: unknown[] }).items).toHaveLength(2);
+      expect(
+        (
+          (await call('GET', '/game-topup/games')).body!.data as {
+            items: unknown[];
+          }
+        ).items,
+      ).toHaveLength(2);
     } finally {
       globalThis.fetch = realFetch;
-      for (const k of ['WEPAY_USERNAME', 'WEPAY_PASSWORD', 'WEPAY_CALLBACK_SECRET', 'WEPAY_API_URL'])
+      for (const k of [
+        'WEPAY_USERNAME',
+        'WEPAY_PASSWORD',
+        'WEPAY_CALLBACK_SECRET',
+        'WEPAY_API_URL',
+      ])
         if (saved[k] === undefined) delete process.env[k];
         else process.env[k] = saved[k];
       await call('PUT', '/admin/settings/game_topup', adminToken, {
@@ -2359,106 +2542,592 @@ describe('local supabase', () => {
     }
   });
 
-  it('wePAY connection set in back office: encrypted, locked on save, unlock needs owner + phrase', async () => {
-    const { clearWepayCredentialsCache } = await import('../../modules/game-topup/wepay.credentials');
-    const { clearServerIpCache } = await import('../../modules/game-topup/game-topup.connection');
-    const { handleWepayCallback } = await import('../../modules/game-topup/wepay.callback');
+  it('wePAY mobile + cards: profit rules, price sync from wePAY, phone check, card code encrypted', async () => {
+    // ---- wePAY จำลอง: มือถือ TRMV 35 ยอด (เกิน 30) + บัตร TMN · ส่วนลดตอบผ่าน payee_info ----
+    const { clearWepayCatalogCache } =
+      await import('../../modules/game-topup/wepay.client');
+    const { handleWepayCallback } =
+      await import('../../modules/game-topup/wepay.callback');
+    const SECRET = 'test-callback-secret-1234567890';
     const saved = { ...process.env };
-    const keys = ['WEPAY_USERNAME', 'WEPAY_PASSWORD', 'WEPAY_CALLBACK_SECRET', 'WEPAY_API_URL', 'WEPAY_SERVER_IP', 'SERVER_IP_ECHO_URL'];
+    Object.assign(process.env, {
+      WEPAY_USERNAME: 'shop',
+      WEPAY_PASSWORD: 'pw',
+      WEPAY_CALLBACK_SECRET: SECRET,
+      WEPAY_API_URL: 'https://wepay.test',
+    });
+    clearWepayCatalogCache();
+    const discounts: Record<string, number> = { TRMV: 3, TMN: 2 };
+    const paid: Record<string, string>[] = [];
+    const txns = new Map<string, { dest: string; status: string; sms: string }>();
+    let nextTxn = 7000;
+    const catalog = {
+      data: {
+        gtopup: [],
+        mtopup: [
+          {
+            company_id: 'TRMV',
+            company_name: 'TrueMove H',
+            minimum_amount: 10,
+            maximum_amount: 1000,
+            denomination: Array.from({ length: 35 }, (_, i) => ({
+              price: (i + 1) * 10,
+              description: `เติม ${(i + 1) * 10} บาท`,
+            })),
+          },
+        ],
+        cashcard: [
+          {
+            company_id: 'TMN',
+            company_name: 'TrueMoney',
+            denomination: [
+              { price: 50, description: 'บัตร 50 บาท' },
+              { price: 100, description: 'บัตร 100 บาท' },
+            ],
+          },
+        ],
+      },
+    };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith('https://wepay.test')) return realFetch(input, init);
+      if (url.includes('comp_export')) return Response.json(catalog);
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      if (form.get('payee_info') === 'true')
+        return Response.json({
+          code: '00000',
+          discount: discounts[form.get('pay_to_company') ?? ''] ?? 0,
+        });
+      if (form.get('type') === 'balance_inquiry')
+        return Response.json({ code: '00000', available_balance: 500 });
+      if (form.get('type') === 'get_output') {
+        const t = txns.get(form.get('transaction_id') ?? '');
+        if (!t || t.status === '0') return Response.json({ code: '30004' });
+        return Response.json({
+          code: '00000',
+          output: `dest_ref=${t.dest}&transaction_id=${form.get('transaction_id')}&sms=${encodeURIComponent(t.sms)}&status=${t.status}`,
+        });
+      }
+      paid.push(Object.fromEntries(form.entries()));
+      const txn = String(nextTxn++);
+      txns.set(txn, { dest: form.get('dest_ref')!, status: '0', sms: '' });
+      const amount = Number(form.get('pay_to_amount'));
+      const off = discounts[form.get('pay_to_company') ?? ''] ?? 0;
+      return Response.json({
+        code: '00000',
+        transaction_id: Number(txn),
+        total_amount: (amount * (100 - off)) / 100,
+        balance: 100,
+      });
+    }) as typeof fetch;
+    const callback = (body: Record<string, string>) =>
+      handleWepayCallback(
+        new Request(`http://localhost:3001/api/webhooks/wepay?key=${SECRET}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(body).toString(),
+        }),
+      ).then((r) => r.text());
+    const database = await localDb();
+    type Pkg = { variant_id: string; name: string; price_satang: number };
+    const detail = async (slug: string) =>
+      (await call('GET', `/game-topup/games/${slug}`)).body!.data as {
+        type: string;
+        input: string;
+        packages: Pkg[];
+      };
+
+    try {
+      const stranger = (
+        await browser().auth.signUp({
+          email: 'mobile-stranger@test.local',
+          password: 'stranger-pass-123',
+        })
+      ).data.session!.access_token;
+      const categories = (await call('GET', '/categories')).body!.data as {
+        id: string;
+      }[];
+      // ---- หลังบ้าน: รายชื่อค่ายมือถือ → เกิน 30 ยอด ต้องให้เลือกยอด ----
+      const mobileCat = (
+        await call('GET', '/admin/game-topup/catalog?type=mtopup', adminToken)
+      ).body!.data as {
+        company_id: string;
+        packages: number;
+        amounts?: unknown[];
+        example_100: { sale_satang: number };
+      }[];
+      expect(mobileCat).toHaveLength(1);
+      expect(mobileCat[0]).toMatchObject({ company_id: 'TRMV', packages: 35 });
+      expect(mobileCat[0]!.amounts).toHaveLength(35);
+      expect(mobileCat[0]!.example_100.sale_satang).toBe(10000); // ค่าเริ่มต้นมือถือ = ราคาหน้าบัตร
+
+      const mobile = await call('POST', '/admin/game-topup/import', adminToken, {
+        type: 'mtopup',
+        company_id: 'TRMV',
+        category_id: categories[0]!.id,
+        status: 'active',
+      });
+      expect(mobile.status, JSON.stringify(mobile.body)).toBe(200);
+      expect(mobile.body!.data).toMatchObject({
+        slug: 'topup-mobile-trmv',
+        packages: 30,
+        skipped: 5,
+      });
+      const card = await call('POST', '/admin/game-topup/import', adminToken, {
+        type: 'cashcard',
+        company_id: 'TMN',
+        category_id: categories[0]!.id,
+        status: 'active',
+      });
+      expect(card.status, JSON.stringify(card.body)).toBe(200);
+      expect(card.body!.data).toMatchObject({ slug: 'card-tmn', packages: 2 });
+
+      // หน้าร้านแยกตามชนิด: ?type=mobile / card · เกมไม่ปนกัน
+      const listOf = async (type: string) =>
+        (
+          (await call('GET', `/game-topup/games?type=${type}`)).body!.data as {
+            items: { slug: string }[];
+          }
+        ).items.map((i) => i.slug);
+      expect(await listOf('mobile')).toEqual(['topup-mobile-trmv']);
+      expect(await listOf('card')).toEqual(['card-tmn']);
+      expect(await listOf('game')).not.toContain('card-tmn');
+
+      const trmv = await detail('topup-mobile-trmv');
+      expect(trmv).toMatchObject({ type: 'mtopup', input: 'phone' });
+      expect(trmv.packages[0]).toMatchObject({ price_satang: 1000 });
+      expect((await detail('card-tmn')).input).toBe('none');
+
+      // ---- ซิงก์ราคา: เรียนส่วนลดจาก wePAY → ทุนจริงลดลง ราคาขายคงที่ (ขายหน้าบัตร) ----
+      const sync = await call('POST', '/admin/game-topup/sync', adminToken);
+      expect(sync.status, JSON.stringify(sync.body)).toBe(200);
+      expect(
+        (sync.body!.data as { rates_checked: number }).rates_checked,
+      ).toBeGreaterThanOrEqual(2);
+      const cost = async (code: string) =>
+        (
+          await database.query<{ sale: number; cost: number }>(
+            'select sale_price_satang as sale, cost_price_satang as cost from public.product_variants where code = $1',
+            [code],
+          )
+        ).rows[0]!;
+      expect(await cost('wpm_trmv_1000')).toEqual({ sale: 1000, cost: 970 });
+      expect(await cost('wpc_tmn_5000')).toEqual({ sale: 5000, cost: 4900 });
+      expect(
+        (await call('POST', '/admin/game-topup/sync', stranger)).status,
+      ).toBe(403);
+
+      // ---- กฎกำไร: มือถือทั้งประเภท = ทุน + 2% → ราคาเปลี่ยนทันที + มีประวัติ ----
+      const rule = await call('PUT', '/admin/game-topup/pricing', adminToken, {
+        type: 'mtopup',
+        company_id: '*',
+        mode: 'cost_plus',
+        markup_percent: 2,
+      });
+      expect(rule.status, JSON.stringify(rule.body)).toBe(200);
+      expect(await cost('wpm_trmv_1000')).toEqual({ sale: 990, cost: 970 }); // 9.70 × 1.02 = 9.894 → 9.90
+      const pricing = (await call('GET', '/admin/game-topup/pricing', adminToken))
+        .body!.data as { defaults: { type: string; rule: { mode: string } }[] };
+      expect(pricing.defaults.find((d) => d.type === 'mtopup')!.rule.mode).toBe(
+        'cost_plus',
+      );
+      const logs = (await call('GET', '/admin/game-topup/sync-log', adminToken))
+        .body!.data as { variant_code: string; new_price_satang: number }[];
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          variant_code: 'wpm_trmv_1000',
+          new_price_satang: 990,
+        }),
+      );
+
+      // แอดมินกรอกส่วนลดเอง (สำรอง) → ซิงก์ไม่ทับ
+      await call('PUT', '/admin/game-topup/rates', adminToken, {
+        type: 'cashcard',
+        company_id: 'TMN',
+        discount_percent: 5,
+      });
+      expect(await cost('wpc_tmn_5000')).toEqual({ sale: 5000, cost: 4750 });
+      await call('POST', '/admin/game-topup/sync', adminToken);
+      expect(await cost('wpc_tmn_5000')).toEqual({ sale: 5000, cost: 4750 });
+
+      // ---- wePAY ปิดแพ็กเกจ → ซิงก์ปิดตาม · เปิดกลับ → เปิดคืน ----
+      catalog.data.cashcard[0]!.denomination[1] = {
+        price: 100,
+        description: 'บัตร 100 บาท',
+        product_availability: false,
+      } as never;
+      await call('POST', '/admin/game-topup/sync', adminToken);
+      expect((await detail('card-tmn')).packages).toHaveLength(1);
+      catalog.data.cashcard[0]!.denomination[1] = {
+        price: 100,
+        description: 'บัตร 100 บาท',
+      };
+      await call('POST', '/admin/game-topup/sync', adminToken);
+      expect((await detail('card-tmn')).packages).toHaveLength(2);
+
+      // ---- ลูกค้าสั่ง ----
+      await call('PUT', '/admin/settings/game_topup', adminToken, {
+        enabled: true,
+        markup_percent: 5,
+        review_after_minutes: 30,
+      });
+      const { data: signup } = await browser().auth.signUp({
+        email: 'mobile-buyer@test.local',
+        password: 'mobile-pass-123',
+      });
+      const token = signup.session!.access_token;
+      await database.query(
+        'update public.profiles set balance_satang = 20000 where id = $1',
+        [signup.user!.id],
+      );
+      const balance = async () =>
+        Number(
+          (
+            await database.query<{ b: string }>(
+              'select balance_satang as b from public.profiles where id = $1',
+              [signup.user!.id],
+            )
+          ).rows[0]!.b,
+        );
+      const buy = (variant: string, uid?: string) =>
+        call('POST', '/game-topup/orders', token, {
+          variant_id: variant,
+          ...(uid !== undefined ? { player_uid: uid } : {}),
+          idempotency_key: crypto.randomUUID(),
+        });
+      const tenBaht = (await detail('topup-mobile-trmv')).packages[0]!;
+
+      // เบอร์ผิด → 422 ไม่ตัดเงิน
+      const bad = await buy(tenBaht.variant_id, '12345');
+      expect(bad.status).toBe(422);
+      expect(bad.body?.error?.code).toBe('phone_invalid');
+      expect(await balance()).toBe(20000);
+
+      // เบอร์มีขีด → ส่งให้ wePAY เป็นตัวเลขล้วน · ทุนจริงจาก total_amount
+      const ok = await buy(tenBaht.variant_id, '081-234-5678');
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      expect(await balance()).toBe(20000 - 990);
+      expect(paid.at(-1)).toMatchObject({
+        type: 'mtopup',
+        pay_to_company: 'TRMV',
+        pay_to_amount: '10',
+        pay_to_ref1: '0812345678',
+      });
+
+      // บัตร: ไม่ต้องกรอกอะไร · ref1 = 0000000000
+      const fifty = (await detail('card-tmn')).packages[0]!;
+      const cardOrder = await buy(fifty.variant_id);
+      expect(cardOrder.status, JSON.stringify(cardOrder.body)).toBe(201);
+      const cardOrderId = (cardOrder.body!.data as { order_id: string })
+        .order_id;
+      const cardPay = paid.at(-1)!;
+      expect(cardPay).toMatchObject({
+        type: 'cashcard',
+        pay_to_company: 'TMN',
+        pay_to_ref1: '0000000000',
+      });
+
+      // wePAY แจ้งสำเร็จพร้อมรหัสบัตร → เก็บแบบเข้ารหัส ไม่มีรหัสในบันทึกใดๆ
+      const PIN = 'PIN 1234-5678-9012';
+      const txn = [...txns.entries()].find(
+        ([, t]) => t.dest === cardPay.dest_ref,
+      )!;
+      txn[1].status = '2';
+      txn[1].sms = PIN;
+      expect(
+        await callback({
+          dest_ref: cardPay.dest_ref!,
+          transaction_id: txn[0],
+          status: '2',
+          sms: PIN,
+        }),
+      ).toMatch(/^SUCCEED/);
+      const { rows: items } = await database.query<{
+        id: string;
+        provider_note: string | null;
+      }>(
+        `select oi.id, j.provider_note from public.order_items oi
+           join public.game_delivery_jobs j on j.order_item_id = oi.id
+          where oi.order_id = $1`,
+        [cardOrderId],
+      );
+      const itemId = items[0]!.id;
+      expect(items[0]!.provider_note ?? '').not.toContain('1234');
+      const { rows: leaks } = await database.query<{ n: string }>(
+        `select count(*) as n from public.provider_callbacks where payload::text like '%1234-5678%'`,
+      );
+      expect(Number(leaks[0]!.n)).toBe(0);
+      const { rows: inv } = await database.query<{ c: string }>(
+        `select secret_ciphertext as c from public.inventory where delivered_order_item_id = $1`,
+        [itemId],
+      );
+      expect(inv).toHaveLength(1);
+      expect(inv[0]!.c).not.toContain('1234');
+
+      // เจ้าของดูรหัสได้ · คนอื่น 404
+      const reveal = await call('GET', `/order-items/${itemId}/delivery`, token);
+      expect(reveal.status, JSON.stringify(reveal.body)).toBe(200);
+      expect((reveal.body!.data as { secrets: string[] }).secrets).toEqual([
+        PIN,
+      ]);
+      expect(
+        (await call('GET', `/order-items/${itemId}/delivery`, stranger))
+          .status,
+      ).toBe(404);
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const k of [
+        'WEPAY_USERNAME',
+        'WEPAY_PASSWORD',
+        'WEPAY_CALLBACK_SECRET',
+        'WEPAY_API_URL',
+      ])
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      clearWepayCatalogCache();
+      await call('PUT', '/admin/settings/game_topup', adminToken, {
+        enabled: false,
+        markup_percent: 5,
+        review_after_minutes: 30,
+      });
+      await database.exec(
+        "update public.products set status = 'archived' where slug in ('topup-mobile-trmv', 'card-tmn')",
+      );
+    }
+  });
+
+  it('wePAY connection set in back office: encrypted, locked on save, unlock needs owner + phrase', async () => {
+    const { clearWepayCredentialsCache } =
+      await import('../../modules/game-topup/wepay.credentials');
+    const { clearServerIpCache } =
+      await import('../../modules/game-topup/game-topup.connection');
+    const { handleWepayCallback } =
+      await import('../../modules/game-topup/wepay.callback');
+    const saved = { ...process.env };
+    const keys = [
+      'WEPAY_USERNAME',
+      'WEPAY_PASSWORD',
+      'WEPAY_CALLBACK_SECRET',
+      'WEPAY_API_URL',
+      'WEPAY_SERVER_IP',
+      'SERVER_IP_ECHO_URL',
+    ];
     // ไม่ใช้ env → ต้องมาจากหลังบ้าน
-    for (const k of ['WEPAY_USERNAME', 'WEPAY_PASSWORD', 'WEPAY_CALLBACK_SECRET', 'WEPAY_SERVER_IP']) delete process.env[k];
+    for (const k of [
+      'WEPAY_USERNAME',
+      'WEPAY_PASSWORD',
+      'WEPAY_CALLBACK_SECRET',
+      'WEPAY_SERVER_IP',
+    ])
+      delete process.env[k];
     process.env.WEPAY_API_URL = 'https://wepay.test';
     process.env.SERVER_IP_ECHO_URL = 'https://wepay.test/ip';
     clearWepayCredentialsCache();
     clearServerIpCache();
     const resp_urls: string[] = [];
     const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
       const url = String(input instanceof Request ? input.url : input);
       if (!url.startsWith('https://wepay.test')) return realFetch(input, init);
       if (url.endsWith('/ip')) return Response.json({ ip: '203.0.113.7' });
       const form = new URLSearchParams(String(init?.body ?? ''));
-      if (form.get('username') !== 'myshop' || form.get('password') !== 'S3cret-pass')
+      if (
+        form.get('username') !== 'myshop' ||
+        form.get('password') !== 'S3cret-pass'
+      )
         return Response.json({ code: '20003' });
       if (form.get('resp_url')) resp_urls.push(form.get('resp_url')!);
-      return Response.json({ code: '00000', ledger_balance: '50.00', available_balance: 50 });
+      return Response.json({
+        code: '00000',
+        ledger_balance: '50.00',
+        available_balance: 50,
+      });
     }) as typeof fetch;
 
     try {
       const db = await localDb();
       // ยังไม่ตั้ง
-      let st = (await call('GET', '/admin/game-topup/connection', adminToken)).body!.data as Record<string, unknown>;
-      expect(st).toMatchObject({ source: 'none', configured: false, locked: false, can_edit: true, current_ip: '203.0.113.7' });
+      let st = (await call('GET', '/admin/game-topup/connection', adminToken))
+        .body!.data as Record<string, unknown>;
+      expect(st).toMatchObject({
+        source: 'none',
+        configured: false,
+        locked: false,
+        can_edit: true,
+        current_ip: '203.0.113.7',
+      });
 
       // admin (ไม่ใช่ super_admin) ตั้งไม่ได้
-      const su = await browser().auth.signUp({ email: 'wepay-admin@test.local', password: 'wepay-admin-1234' });
+      const su = await browser().auth.signUp({
+        email: 'wepay-admin@test.local',
+        password: 'wepay-admin-1234',
+      });
       if (su.error) throw su.error;
-      await db.query("insert into public.user_roles (user_id, role_code) values ($1, 'admin')", [su.data.user!.id]);
+      await db.query(
+        "insert into public.user_roles (user_id, role_code) values ($1, 'admin')",
+        [su.data.user!.id],
+      );
       const adminOnly = su.data.session!.access_token;
-      const input = { username: 'myshop', password: 'S3cret-pass', server_ip: '203.0.113.7' };
-      expect((await call('PUT', '/admin/game-topup/connection', adminOnly, input)).status).toBe(403);
-      expect((await call('PUT', '/admin/game-topup/connection', adminToken, { ...input, server_ip: 'abc' })).status).toBe(400);
+      const input = {
+        username: 'myshop',
+        password: 'S3cret-pass',
+        server_ip: '203.0.113.7',
+      };
+      expect(
+        (await call('PUT', '/admin/game-topup/connection', adminOnly, input))
+          .status,
+      ).toBe(403);
+      expect(
+        (
+          await call('PUT', '/admin/game-topup/connection', adminToken, {
+            ...input,
+            server_ip: 'abc',
+          })
+        ).status,
+      ).toBe(400);
 
       // บันทึก → ล็อกทันที
-      expect((await call('PUT', '/admin/game-topup/connection', adminToken, input)).status).toBe(200);
+      expect(
+        (await call('PUT', '/admin/game-topup/connection', adminToken, input))
+          .status,
+      ).toBe(200);
       const res = await call('GET', '/admin/game-topup/connection', adminToken);
       expect(JSON.stringify(res.body)).not.toContain('S3cret-pass');
       st = res.body!.data as Record<string, unknown>;
-      expect(st).toMatchObject({ source: 'admin', configured: true, locked: true, server_ip: '203.0.113.7', ip_match: true });
+      expect(st).toMatchObject({
+        source: 'admin',
+        configured: true,
+        locked: true,
+        server_ip: '203.0.113.7',
+        ip_match: true,
+      });
       expect(st.username).not.toBe('myshop');
       const {
         rows: [row],
-      } = await db.query<{ password_enc: string }>("select password_enc from public.provider_credentials where provider = 'wepay'");
+      } = await db.query<{ password_enc: string }>(
+        "select password_enc from public.provider_credentials where provider = 'wepay'",
+      );
       expect(row!.password_enc).not.toContain('S3cret-pass');
 
       // ใช้งานได้จริง: ยอดเงิน + webhook ตรวจรหัสลับที่สุ่มไว้
-      const test = (await call('POST', '/admin/game-topup/connection/test', adminToken, {})).body!.data as { ok: boolean; balance_baht: number };
+      const test = (
+        await call('POST', '/admin/game-topup/connection/test', adminToken, {})
+      ).body!.data as { ok: boolean; balance_baht: number };
       expect(test).toMatchObject({ ok: true, balance_baht: 50 });
-      const prov = (await call('GET', '/admin/game-topup/provider', adminToken)).body!.data as { configured: boolean; source: string };
+      const prov = (await call('GET', '/admin/game-topup/provider', adminToken))
+        .body!.data as { configured: boolean; source: string };
       expect(prov).toMatchObject({ configured: true, source: 'admin' });
       const bad = await handleWepayCallback(
-        new Request('http://localhost:3001/api/webhooks/wepay?key=wrong-key-123456789', { method: 'POST', body: new URLSearchParams({ dest_ref: 'X' }) }),
+        new Request(
+          'http://localhost:3001/api/webhooks/wepay?key=wrong-key-123456789',
+          { method: 'POST', body: new URLSearchParams({ dest_ref: 'X' }) },
+        ),
       );
       expect(await bad.text()).toBe('ERROR|ACCESS_DENIED');
-      const { decryptSecret } = await import('../../shared/security/services/crypto.service');
+      const { decryptSecret } =
+        await import('../../shared/security/services/crypto.service');
       const {
         rows: [sec],
       } = await db.query<{ callback_secret_enc: string }>(
         "select callback_secret_enc from public.provider_credentials where provider = 'wepay'",
       );
-      const key = decryptSecret(sec!.callback_secret_enc, process.env.INVENTORY_ENCRYPTION_KEY!);
+      const key = decryptSecret(
+        sec!.callback_secret_enc,
+        process.env.INVENTORY_ENCRYPTION_KEY!,
+      );
       expect(key.length).toBeGreaterThanOrEqual(32);
       const good = await handleWepayCallback(
-        new Request(`http://localhost:3001/api/webhooks/wepay?key=${key}`, { method: 'POST', body: new URLSearchParams({ dest_ref: 'VZNOPE' }) }),
+        new Request(`http://localhost:3001/api/webhooks/wepay?key=${key}`, {
+          method: 'POST',
+          body: new URLSearchParams({ dest_ref: 'VZNOPE' }),
+        }),
       );
       expect(await good.text()).not.toBe('ERROR|ACCESS_DENIED');
 
       // ล็อกอยู่ → แก้ไม่ได้ (ทั้ง API และฐานข้อมูล)
-      expect((await call('PUT', '/admin/game-topup/connection', adminToken, input)).status).toBe(409);
-      await expect(db.query("update public.provider_credentials set server_ip = '1.1.1.1' where provider = 'wepay'")).rejects.toThrow(/provider_locked/);
+      expect(
+        (await call('PUT', '/admin/game-topup/connection', adminToken, input))
+          .status,
+      ).toBe(409);
       await expect(
-        db.query("update public.provider_credentials set locked = false, server_ip = '1.1.1.1' where provider = 'wepay'"),
+        db.query(
+          "update public.provider_credentials set server_ip = '1.1.1.1' where provider = 'wepay'",
+        ),
+      ).rejects.toThrow(/provider_locked/);
+      await expect(
+        db.query(
+          "update public.provider_credentials set locked = false, server_ip = '1.1.1.1' where provider = 'wepay'",
+        ),
       ).rejects.toThrow(/provider_locked/);
 
       // ปลดล็อก: admin ไม่ได้ · พิมพ์ผิดไม่ได้ · super_admin + "ปลดล็อก" ได้
-      expect((await call('POST', '/admin/game-topup/connection/unlock', adminOnly, { confirm: 'ปลดล็อก' })).status).toBe(403);
-      expect((await call('POST', '/admin/game-topup/connection/unlock', adminToken, { confirm: 'unlock' })).status).toBe(400);
-      expect((await call('POST', '/admin/game-topup/connection/unlock', adminToken, { confirm: 'ปลดล็อก' })).status).toBe(200);
-      expect(((await call('GET', '/admin/game-topup/connection', adminToken)).body!.data as { locked: boolean }).locked).toBe(false);
       expect(
-        (await call('PUT', '/admin/game-topup/connection', adminToken, { ...input, server_ip: '198.51.100.9' })).status,
+        (
+          await call('POST', '/admin/game-topup/connection/unlock', adminOnly, {
+            confirm: 'ปลดล็อก',
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await call(
+            'POST',
+            '/admin/game-topup/connection/unlock',
+            adminToken,
+            { confirm: 'unlock' },
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await call(
+            'POST',
+            '/admin/game-topup/connection/unlock',
+            adminToken,
+            { confirm: 'ปลดล็อก' },
+          )
+        ).status,
       ).toBe(200);
-      st = (await call('GET', '/admin/game-topup/connection', adminToken)).body!.data as Record<string, unknown>;
-      expect(st).toMatchObject({ locked: true, server_ip: '198.51.100.9', ip_match: false });
+      expect(
+        (
+          (await call('GET', '/admin/game-topup/connection', adminToken)).body!
+            .data as { locked: boolean }
+        ).locked,
+      ).toBe(false);
+      expect(
+        (
+          await call('PUT', '/admin/game-topup/connection', adminToken, {
+            ...input,
+            server_ip: '198.51.100.9',
+          })
+        ).status,
+      ).toBe(200);
+      st = (await call('GET', '/admin/game-topup/connection', adminToken)).body!
+        .data as Record<string, unknown>;
+      expect(st).toMatchObject({
+        locked: true,
+        server_ip: '198.51.100.9',
+        ip_match: false,
+      });
 
       // audit log ไม่มีรหัสผ่าน/รหัสลับ
       const { rows: audits } = await db.query<{ t: string }>(
         "select coalesce(before::text,'') || coalesce(after::text,'') as t from public.audit_logs where table_name = 'provider_credentials'",
       );
       expect(audits.length).toBeGreaterThanOrEqual(3);
-      for (const a of audits) expect(a.t).not.toMatch(/password_enc|callback_secret_enc|S3cret/);
+      for (const a of audits)
+        expect(a.t).not.toMatch(/password_enc|callback_secret_enc|S3cret/);
       // แจ้งเตือน super_admin ตอนปลดล็อก
-      const { rows: notes } = await db.query("select 1 from public.notifications where title = 'การเชื่อมต่อ wePAY ถูกปลดล็อก'");
+      const { rows: notes } = await db.query(
+        "select 1 from public.notifications where title = 'การเชื่อมต่อ wePAY ถูกปลดล็อก'",
+      );
       expect(notes.length).toBeGreaterThan(0);
     } finally {
       globalThis.fetch = realFetch;
@@ -2467,20 +3136,35 @@ describe('local supabase', () => {
         else process.env[k] = saved[k];
       const db = await localDb();
       // ล้างแถวทดสอบ (ข้าม trigger ล็อกด้วยการลบ)
-      await db.exec("delete from public.provider_credentials where provider = 'wepay'");
+      await db.exec(
+        "delete from public.provider_credentials where provider = 'wepay'",
+      );
       clearWepayCredentialsCache();
       clearServerIpCache();
     }
   });
 
   it('mail codes: only the buyer of an account email gets its latest code, reset links never leak', async () => {
-    const { setMailSourceForTest } = await import('../../modules/mail-codes/mail-inbox');
+    const { setMailSourceForTest } =
+      await import('../../modules/mail-codes/mail-inbox');
     const now = Date.now();
     const mails = [
       // เก่าเกิน 15 นาที → ไม่นับ
-      { from: 'info@account.netflix.com', subject: 'Your sign-in code', text: 'Enter this code 1111', html: '', date: new Date(now - 20 * 60_000) },
+      {
+        from: 'info@account.netflix.com',
+        subject: 'Your sign-in code',
+        text: 'Enter this code 1111',
+        html: '',
+        date: new Date(now - 20 * 60_000),
+      },
       // อีเมลปลอม (โดเมนไม่ใช่ netflix)
-      { from: 'info@netflix.com.evil.io', subject: 'Your sign-in code', text: 'code 9999', html: '', date: new Date(now - 30_000) },
+      {
+        from: 'info@netflix.com.evil.io',
+        subject: 'Your sign-in code',
+        text: 'code 9999',
+        html: '',
+        date: new Date(now - 30_000),
+      },
       // ใหม่สุด: ลิงก์ยืนยันครัวเรือน + ลิงก์รีเซ็ตรหัสผ่าน
       {
         from: 'info@account.netflix.com',
@@ -2489,7 +3173,13 @@ describe('local supabase', () => {
         html: '<a href="https://www.netflix.com/password?g=1">Reset</a><a href="https://www.netflix.com/account/travel/verify?nftoken=T1">Get code</a>',
         date: new Date(now - 60_000),
       },
-      { from: 'info@account.netflix.com', subject: 'Netflix: Your sign-in code', text: 'Enter this code to sign in 4821', html: '', date: new Date(now - 120_000) },
+      {
+        from: 'info@account.netflix.com',
+        subject: 'Netflix: Your sign-in code',
+        text: 'Enter this code to sign in 4821',
+        html: '',
+        date: new Date(now - 120_000),
+      },
     ];
     const asked: string[] = [];
     setMailSourceForTest(async (q) => {
@@ -2499,21 +3189,44 @@ describe('local supabase', () => {
     const db = await localDb();
     try {
       // ---- ปิดอยู่ ----
-      expect((await call('GET', '/mail-codes')).body!.data).toMatchObject({ enabled: false, login_required: true });
-      const lookup = (token: string | undefined, body: unknown) => call('POST', '/mail-codes/lookup', token, body);
-      expect((await lookup(undefined, { service: 'netflix', email: 'nf01@shop.test' })).status).toBe(422);
+      expect((await call('GET', '/mail-codes')).body!.data).toMatchObject({
+        enabled: false,
+        login_required: true,
+      });
+      const lookup = (token: string | undefined, body: unknown) =>
+        call('POST', '/mail-codes/lookup', token, body);
       expect(
-        (await call('PUT', '/admin/settings/mail_codes', adminToken, { enabled: true, prime_video: false })).status,
+        (
+          await lookup(undefined, {
+            service: 'netflix',
+            email: 'nf01@shop.test',
+          })
+        ).status,
+      ).toBe(422);
+      expect(
+        (
+          await call('PUT', '/admin/settings/mail_codes', adminToken, {
+            enabled: true,
+            prime_video: false,
+          })
+        ).status,
       ).toBe(200);
-      const cfg = (await call('GET', '/mail-codes')).body!.data as { services: { key: string }[] };
+      const cfg = (await call('GET', '/mail-codes')).body!.data as {
+        services: { key: string }[];
+      };
       expect(cfg.services.map((s) => s.key)).not.toContain('prime_video');
       expect(cfg.services.map((s) => s.key)).toContain('netflix');
 
       // ---- ลูกค้าซื้อบัญชี nf01@shop.test ----
-      const su = await browser().auth.signUp({ email: 'code-buyer@test.local', password: 'code-buyer-1234' });
+      const su = await browser().auth.signUp({
+        email: 'code-buyer@test.local',
+        password: 'code-buyer-1234',
+      });
       if (su.error) throw su.error;
       const token = su.data.session!.access_token;
-      const categories = (await call('GET', '/categories')).body!.data as { id: string }[];
+      const categories = (await call('GET', '/categories')).body!.data as {
+        id: string;
+      }[];
       expect(
         (
           await call('POST', '/admin/products', adminToken, {
@@ -2525,14 +3238,26 @@ describe('local supabase', () => {
           })
         ).status,
       ).toBe(201);
-      const variantId = ((await call('GET', '/products/test-netflix-share')).body!.data as { variants: { id: string }[] })
-        .variants[0]!.id;
+      const variantId = (
+        (await call('GET', '/products/test-netflix-share')).body!.data as {
+          variants: { id: string }[];
+        }
+      ).variants[0]!.id;
       await call('POST', '/admin/inventory', adminToken, {
         variant_id: variantId,
-        rows: [{ secret: 'อีเมล: nf01@shop.test รหัส: pass1' }, { secret: 'อีเมล: nf02@shop.test รหัส: pass2' }],
+        rows: [
+          { secret: 'อีเมล: nf01@shop.test รหัส: pass1' },
+          { secret: 'อีเมล: nf02@shop.test รหัส: pass2' },
+        ],
       });
-      await db.query('update public.profiles set balance_satang = 100000 where id = $1', [su.data.user!.id]);
-      await call('POST', '/cart', token, { variant_id: variantId, quantity: 1 });
+      await db.query(
+        'update public.profiles set balance_satang = 100000 where id = $1',
+        [su.data.user!.id],
+      );
+      await call('POST', '/cart', token, {
+        variant_id: variantId,
+        quantity: 1,
+      });
       const order = await call('POST', '/orders', token, {
         payment_method: 'wallet',
         email: 'code-buyer@test.local',
@@ -2547,19 +3272,54 @@ describe('local supabase', () => {
       expect(mine[0]!.n).toBe(1);
 
       // ไม่เข้าสู่ระบบ → 401 · อีเมลที่ไม่ได้ซื้อ (หรือคล้ายกัน) → 403 ไม่ค้นกล่องอีเมลเลย
-      expect((await lookup(undefined, { service: 'netflix', email: 'nf01@shop.test' })).status).toBe(401);
+      expect(
+        (
+          await lookup(undefined, {
+            service: 'netflix',
+            email: 'nf01@shop.test',
+          })
+        ).status,
+      ).toBe(401);
       // ระบบส่งมอบเลือกแถวไหนให้ก็ได้ → หาว่าลูกค้าได้บัญชีไหน
-      const delivered = (await lookup(token, { service: 'netflix', email: 'nf01@shop.test' })).status === 200 ? 'nf01' : 'nf02';
+      const delivered =
+        (await lookup(token, { service: 'netflix', email: 'nf01@shop.test' }))
+          .status === 200
+          ? 'nf01'
+          : 'nf02';
       const other = delivered === 'nf01' ? 'nf02' : 'nf01';
       asked.length = 0;
-      expect((await lookup(token, { service: 'netflix', email: `${other}@shop.test` })).status).toBe(403);
-      expect((await lookup(token, { service: 'netflix', email: `x${delivered}@shop.test` })).status).toBe(403);
+      expect(
+        (
+          await lookup(token, {
+            service: 'netflix',
+            email: `${other}@shop.test`,
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await lookup(token, {
+            service: 'netflix',
+            email: `x${delivered}@shop.test`,
+          })
+        ).status,
+      ).toBe(403);
       expect(asked).toEqual([]);
-      expect((await lookup(token, { service: 'prime_video', email: `${delivered}@shop.test` })).status).toBe(422);
+      expect(
+        (
+          await lookup(token, {
+            service: 'prime_video',
+            email: `${delivered}@shop.test`,
+          })
+        ).status,
+      ).toBe(422);
 
       // เจ้าของบัญชีจริง (ใช้ nf01 ผ่านทีมงานถ้าลูกค้าได้ nf02) → ได้ลิงก์ยืนยันล่าสุด ไม่ใช่ลิงก์รีเซ็ต
       const who = delivered === 'nf01' ? token : adminToken;
-      const found = await lookup(who, { service: 'netflix', email: 'NF01@shop.test' });
+      const found = await lookup(who, {
+        service: 'netflix',
+        email: 'NF01@shop.test',
+      });
       expect(found.status, JSON.stringify(found.body)).toBe(200);
       expect(found.body!.data).toMatchObject({
         found: true,
@@ -2567,31 +3327,97 @@ describe('local supabase', () => {
         code: null,
       });
       expect(JSON.stringify(found.body)).not.toContain('password');
-      const none = await lookup(who, { service: 'disney_plus', email: 'nf01@shop.test' });
+      const none = await lookup(who, {
+        service: 'disney_plus',
+        email: 'nf01@shop.test',
+      });
       expect(none.body!.data).toMatchObject({ found: false });
 
       // ---- ประวัติการค้น (ทีมงาน) ----
-      const logs = (await call('GET', '/admin/mail-codes/lookups', adminToken)).body!.data as { result: string }[];
-      expect(logs.map((l) => l.result)).toEqual(expect.arrayContaining(['found', 'not_found', 'denied']));
-      expect((await call('GET', '/admin/mail-codes/lookups', token)).status).toBe(403);
+      const logs = (await call('GET', '/admin/mail-codes/lookups', adminToken))
+        .body!.data as { result: string }[];
+      expect(logs.map((l) => l.result)).toEqual(
+        expect.arrayContaining(['found', 'not_found', 'denied']),
+      );
+      expect(
+        (await call('GET', '/admin/mail-codes/lookups', token)).status,
+      ).toBe(403);
 
       // ---- เปิดสาธารณะ + จำกัดโดเมน ----
-      await call('PUT', '/admin/settings/mail_codes', adminToken, { enabled: true, public_access: true, email_domains: 'shop.test' });
-      expect((await lookup(undefined, { service: 'netflix', email: 'nf01@shop.test' })).body!.data).toMatchObject({ found: true });
-      expect((await lookup(undefined, { service: 'netflix', email: 'someone@gmail.com' })).status).toBe(403);
+      await call('PUT', '/admin/settings/mail_codes', adminToken, {
+        enabled: true,
+        public_access: true,
+        email_domains: 'shop.test',
+      });
+      expect(
+        (
+          await lookup(undefined, {
+            service: 'netflix',
+            email: 'nf01@shop.test',
+          })
+        ).body!.data,
+      ).toMatchObject({ found: true });
+      expect(
+        (
+          await lookup(undefined, {
+            service: 'netflix',
+            email: 'someone@gmail.com',
+          })
+        ).status,
+      ).toBe(403);
 
       // ---- กล่องอีเมล: บันทึกแล้วล็อก · ไม่คืนรหัสผ่าน ----
-      const inbox = { host: 'imap.gmail.com', port: 993, secure: true, username: 'codes@shop.test', password: 'app-pass-xyz', mailbox: 'INBOX' };
-      expect((await call('PUT', '/admin/mail-codes/inbox', token, inbox)).status).toBe(403);
-      expect((await call('PUT', '/admin/mail-codes/inbox', adminToken, inbox)).status).toBe(200);
+      const inbox = {
+        host: 'imap.gmail.com',
+        port: 993,
+        secure: true,
+        username: 'codes@shop.test',
+        password: 'app-pass-xyz',
+        mailbox: 'INBOX',
+      };
+      expect(
+        (await call('PUT', '/admin/mail-codes/inbox', token, inbox)).status,
+      ).toBe(403);
+      expect(
+        (await call('PUT', '/admin/mail-codes/inbox', adminToken, inbox))
+          .status,
+      ).toBe(200);
       const st = await call('GET', '/admin/mail-codes/inbox', adminToken);
-      expect(st.body!.data).toMatchObject({ configured: true, locked: true, host: 'imap.gmail.com' });
+      expect(st.body!.data).toMatchObject({
+        configured: true,
+        locked: true,
+        host: 'imap.gmail.com',
+      });
       expect(JSON.stringify(st.body)).not.toContain('app-pass-xyz');
-      expect((await call('PUT', '/admin/mail-codes/inbox', adminToken, inbox)).status).toBe(409);
-      await expect(db.query("update public.mail_inbox set host = 'evil.io'")).rejects.toThrow(/mail_inbox_locked/);
-      expect((await call('POST', '/admin/mail-codes/inbox/unlock', adminToken, { confirm: 'no' })).status).toBe(400);
-      expect((await call('POST', '/admin/mail-codes/inbox/unlock', adminToken, { confirm: 'ปลดล็อก' })).status).toBe(200);
-      expect((await call('PUT', '/admin/mail-codes/inbox', adminToken, { ...inbox, mailbox: '[Gmail]/All Mail' })).status).toBe(200);
+      expect(
+        (await call('PUT', '/admin/mail-codes/inbox', adminToken, inbox))
+          .status,
+      ).toBe(409);
+      await expect(
+        db.query("update public.mail_inbox set host = 'evil.io'"),
+      ).rejects.toThrow(/mail_inbox_locked/);
+      expect(
+        (
+          await call('POST', '/admin/mail-codes/inbox/unlock', adminToken, {
+            confirm: 'no',
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await call('POST', '/admin/mail-codes/inbox/unlock', adminToken, {
+            confirm: 'ปลดล็อก',
+          })
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await call('PUT', '/admin/mail-codes/inbox', adminToken, {
+            ...inbox,
+            mailbox: '[Gmail]/All Mail',
+          })
+        ).status,
+      ).toBe(200);
       const { rows: audits } = await db.query<{ t: string }>(
         "select coalesce(before::text,'') || coalesce(after::text,'') as t from public.audit_logs where table_name = 'mail_inbox'",
       );
@@ -2599,8 +3425,14 @@ describe('local supabase', () => {
       for (const a of audits) expect(a.t).not.toMatch(/password_enc|app-pass/);
     } finally {
       setMailSourceForTest(null);
-      await call('PUT', '/admin/settings/mail_codes', adminToken, { enabled: false, public_access: false, email_domains: '' });
-      await db.exec("delete from public.mail_inbox; update public.products set status = 'archived' where slug = 'test-netflix-share'");
+      await call('PUT', '/admin/settings/mail_codes', adminToken, {
+        enabled: false,
+        public_access: false,
+        email_domains: '',
+      });
+      await db.exec(
+        "delete from public.mail_inbox; update public.products set status = 'archived' where slug = 'test-netflix-share'",
+      );
     }
   });
 

@@ -55,10 +55,13 @@ export async function serverOutboundIp(): Promise<string | null> {
   if (ipCache && ipCache.at > Date.now() - 300_000) return ipCache.ip;
   let ip: string | null = null;
   try {
-    const res = await fetch(process.env.SERVER_IP_ECHO_URL || 'https://api.ipify.org?format=json', {
-      signal: AbortSignal.timeout(5_000),
-      cache: 'no-store',
-    });
+    const res = await fetch(
+      process.env.SERVER_IP_ECHO_URL || 'https://api.ipify.org?format=json',
+      {
+        signal: AbortSignal.timeout(5_000),
+        cache: 'no-store',
+      },
+    );
     const body = (await res.json()) as { ip?: unknown };
     ip = typeof body.ip === 'string' && isIP(body.ip) ? body.ip : null;
   } catch {
@@ -71,22 +74,38 @@ export function clearServerIpCache() {
   ipCache = undefined;
 }
 
-const mask = (s: string) => (s.length <= 3 ? '•••' : `${s.slice(0, 2)}${'•'.repeat(Math.min(6, s.length - 3))}${s.slice(-1)}`);
+const mask = (s: string) =>
+  s.length <= 3
+    ? '•••'
+    : `${s.slice(0, 2)}${'•'.repeat(Math.min(6, s.length - 3))}${s.slice(-1)}`;
 
 export const wepayConnection = {
   async status(actor: Actor | null) {
     const a = requirePermission(actor, 'orders.manage');
     const fromEnv = wepayFromEnv();
     const row = fromEnv ? null : await credentialRow();
-    const registered = fromEnv ? process.env.WEPAY_SERVER_IP || null : (row?.server_ip ?? null);
+    const registered = fromEnv
+      ? process.env.WEPAY_SERVER_IP || null
+      : (row?.server_ip ?? null);
     const current = await serverOutboundIp();
     const api = publicApiUrl();
     return {
-      source: fromEnv ? ('env' as const) : row ? ('admin' as const) : ('none' as const),
+      source: fromEnv
+        ? ('env' as const)
+        : row
+          ? ('admin' as const)
+          : ('none' as const),
       configured: fromEnv
-        ? Boolean(process.env.WEPAY_PASSWORD && (process.env.WEPAY_CALLBACK_SECRET ?? '').length >= 16)
+        ? Boolean(
+            process.env.WEPAY_PASSWORD &&
+            (process.env.WEPAY_CALLBACK_SECRET ?? '').length >= 16,
+          )
         : Boolean(row),
-      username: fromEnv ? mask(process.env.WEPAY_USERNAME ?? '') : row ? mask(row.username) : null,
+      username: fromEnv
+        ? mask(process.env.WEPAY_USERNAME ?? '')
+        : row
+          ? mask(row.username)
+          : null,
       server_ip: registered,
       current_ip: current,
       // ไม่รู้ IP ตอนนี้ = null (ตรวจไม่ได้) · ต่างกัน = wePAY จะปฏิเสธ (รหัส 20005)
@@ -94,7 +113,10 @@ export const wepayConnection = {
       locked: fromEnv ? true : (row?.locked ?? false),
       locked_at: row?.locked_at ?? null,
       updated_at: row?.updated_at ?? null,
-      can_edit: !fromEnv && a.roles.includes('super_admin') && a.permissions.has('settings.manage'),
+      can_edit:
+        !fromEnv &&
+        a.roles.includes('super_admin') &&
+        a.permissions.has('settings.manage'),
       api_url: api,
       api_public: !/localhost|127\.0\.0\.1/.test(api),
       unlock_phrase: UNLOCK_PHRASE,
@@ -104,11 +126,17 @@ export const wepayConnection = {
   async save(actor: Actor | null, input: unknown) {
     const a = requireOwner(actor);
     if (wepayFromEnv())
-      throw errors.conflict('managed_by_env', 'ตั้งค่าผ่าน env ของเซิร์ฟเวอร์อยู่ แก้ในหลังบ้านไม่ได้');
+      throw errors.conflict(
+        'managed_by_env',
+        'ตั้งค่าผ่าน env ของเซิร์ฟเวอร์อยู่ แก้ในหลังบ้านไม่ได้',
+      );
     const data = wepayConnectionInput.parse(input);
     const row = await credentialRow();
     if (row?.locked)
-      throw errors.conflict('provider_locked', 'การเชื่อมต่อถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข');
+      throw errors.conflict(
+        'provider_locked',
+        'การเชื่อมต่อถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข',
+      );
     const key = requireEnv('INVENTORY_ENCRYPTION_KEY');
     const now = new Date().toISOString();
     unwrap(
@@ -120,7 +148,9 @@ export const wepayConnection = {
             username: data.username,
             password_enc: encryptSecret(data.password, key),
             // รหัสลับ webhook: สุ่มครั้งแรกแล้วใช้เดิม (wePAY ได้รับผ่าน resp_url ทุกรายการ ไม่ต้องตั้งที่ wePAY)
-            callback_secret_enc: row?.callback_secret_enc ?? encryptSecret(randomBytes(24).toString('hex'), key),
+            callback_secret_enc:
+              row?.callback_secret_enc ??
+              encryptSecret(randomBytes(24).toString('hex'), key),
             server_ip: data.server_ip,
             locked: true,
             locked_at: now,
@@ -140,7 +170,10 @@ export const wepayConnection = {
   async unlock(actor: Actor | null, input: unknown) {
     const a = requireOwner(actor);
     if (wepayFromEnv())
-      throw errors.conflict('managed_by_env', 'ตั้งค่าผ่าน env ของเซิร์ฟเวอร์อยู่ ปลดล็อกในหลังบ้านไม่ได้');
+      throw errors.conflict(
+        'managed_by_env',
+        'ตั้งค่าผ่าน env ของเซิร์ฟเวอร์อยู่ ปลดล็อกในหลังบ้านไม่ได้',
+      );
     const { confirm } = z.object({ confirm: z.string().trim() }).parse(input);
     if (confirm !== UNLOCK_PHRASE)
       throw errors.badRequest(`พิมพ์คำว่า "${UNLOCK_PHRASE}" เพื่อยืนยัน`);
@@ -150,14 +183,25 @@ export const wepayConnection = {
     unwrap(
       await db()
         .from('provider_credentials')
-        .update({ locked: false, updated_by: a.userId, updated_at: new Date().toISOString() })
+        .update({
+          locked: false,
+          updated_by: a.userId,
+          updated_at: new Date().toISOString(),
+        })
         .eq('provider', 'wepay')
         .select('provider'),
     );
     clearWepayCredentialsCache();
     // แจ้ง super_admin ทุกคน (ถ้าไม่ได้ทำเอง จะรู้ทันที)
-    const { data: owners } = await db().from('user_roles').select('user_id').eq('role_code', 'super_admin');
-    const ids = [...new Set(((owners ?? []) as { user_id: string }[]).map((o) => o.user_id))];
+    const { data: owners } = await db()
+      .from('user_roles')
+      .select('user_id')
+      .eq('role_code', 'super_admin');
+    const ids = [
+      ...new Set(
+        ((owners ?? []) as { user_id: string }[]).map((o) => o.user_id),
+      ),
+    ];
     if (ids.length)
       await db()
         .from('notifications')
@@ -178,9 +222,17 @@ export const wepayConnection = {
     requirePermission(actor, 'orders.manage');
     try {
       const b = await wepay.balance();
-      return { ok: true, balance_baht: b.available, message: 'เชื่อมต่อ wePAY สำเร็จ' };
+      return {
+        ok: true,
+        balance_baht: b.available,
+        message: 'เชื่อมต่อ wePAY สำเร็จ',
+      };
     } catch (err) {
-      return { ok: false, balance_baht: null, message: err instanceof Error ? err.message : 'เชื่อมต่อไม่สำเร็จ' };
+      return {
+        ok: false,
+        balance_baht: null,
+        message: err instanceof Error ? err.message : 'เชื่อมต่อไม่สำเร็จ',
+      };
     }
   },
 };

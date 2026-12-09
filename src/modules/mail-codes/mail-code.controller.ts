@@ -22,18 +22,30 @@ r.post(
   { rate: 'mailcode' },
 );
 
-r.get('/admin/mail-codes/inbox', async (c) => mailCodeService.inboxStatus(await c.actor()));
-r.put('/admin/mail-codes/inbox', async (c) => mailCodeService.saveInbox(await c.actor(), await c.body()), {
-  rate: 'write',
-});
+r.get('/admin/mail-codes/inbox', async (c) =>
+  mailCodeService.inboxStatus(await c.actor()),
+);
+r.put(
+  '/admin/mail-codes/inbox',
+  async (c) => mailCodeService.saveInbox(await c.actor(), await c.body()),
+  {
+    rate: 'write',
+  },
+);
 r.post(
   '/admin/mail-codes/inbox/unlock',
   async (c) => mailCodeService.unlockInbox(await c.actor(), await c.body()),
   { rate: 'write' },
 );
-r.post('/admin/mail-codes/inbox/test', async (c) => mailCodeService.testInbox(await c.actor()), {
-  rate: 'write',
-});
-r.get('/admin/mail-codes/lookups', async (c) => mailCodeService.lookups(await c.actor()));
+r.post(
+  '/admin/mail-codes/inbox/test',
+  async (c) => mailCodeService.testInbox(await c.actor()),
+  {
+    rate: 'write',
+  },
+);
+r.get('/admin/mail-codes/lookups', async (c) =>
+  mailCodeService.lookups(await c.actor()),
+);
 
 export const mailCodeController = r.list;

@@ -8,7 +8,8 @@
  * ลิงก์รีเซ็ตรหัสผ่าน / เปลี่ยนอีเมล / จัดการบัญชี / ยกเลิกสมาชิก ไม่ส่งให้ลูกค้าเด็ดขาด (BLOCKED_LINK)
  */
 
-export type MailServiceKey = 'netflix' | 'disney_plus' | 'trueid' | 'chatgpt' | 'hbo_max' | 'prime_video';
+export type MailServiceKey =
+  'netflix' | 'disney_plus' | 'trueid' | 'chatgpt' | 'hbo_max' | 'prime_video';
 
 export type MailService = {
   key: MailServiceKey;
@@ -77,7 +78,8 @@ export const MAIL_SERVICES: MailService[] = [
   },
 ];
 
-export const mailService = (key: string) => MAIL_SERVICES.find((s) => s.key === key);
+export const mailService = (key: string) =>
+  MAIL_SERVICES.find((s) => s.key === key);
 
 /** ลิงก์ต้องห้าม (แม้ตรง allowlist): รีเซ็ตรหัสผ่าน เปลี่ยนอีเมล จัดการบัญชี ยกเลิก ฯลฯ */
 const BLOCKED_LINK =
@@ -85,7 +87,8 @@ const BLOCKED_LINK =
 
 /** อีเมลผู้ส่งมาจากบริการนี้จริงไหม (เทียบโดเมนแบบตรงหรือเป็น subdomain) */
 export function fromService(service: MailService, from: string) {
-  const domain = from.toLowerCase().trim().split('@').pop()?.replace(/[>\s]/g, '') ?? '';
+  const domain =
+    from.toLowerCase().trim().split('@').pop()?.replace(/[>\s]/g, '') ?? '';
   return service.senders.some((s) => domain === s || domain.endsWith(`.${s}`));
 }
 
@@ -101,12 +104,20 @@ export function htmlToText(html: string) {
     .replace(/[ \t]+/g, ' ');
 }
 
-const KEYWORD = /code|passcode|otp|one[- ]?time|verification|verify|sign[- ]?in|รหัส|ยืนยัน/gi;
+const KEYWORD =
+  /code|passcode|otp|one[- ]?time|verification|verify|sign[- ]?in|รหัส|ยืนยัน/gi;
 
 /** หารหัสตัวเลขที่อยู่ใกล้คำว่า code / รหัส / OTP ที่สุด (หัวเรื่องก่อน แล้วค่อยเนื้อหา) */
-export function extractCode(service: MailService, subject: string, text: string): string | null {
+export function extractCode(
+  service: MailService,
+  subject: string,
+  text: string,
+): string | null {
   const [min, max] = service.digits;
-  const num = new RegExp(`(?<![\\d.,/:#-])\\d{${min},${max}}(?![\\d.,/:-]?\\d)`, 'g');
+  const num = new RegExp(
+    `(?<![\\d.,/:#-])\\d{${min},${max}}(?![\\d.,/:-]?\\d)`,
+    'g',
+  );
   for (const source of [subject, text]) {
     const keys = [...source.matchAll(KEYWORD)].map((m) => m.index ?? 0);
     if (!keys.length) continue;
@@ -116,7 +127,9 @@ export function extractCode(service: MailService, subject: string, text: string)
       const before = source.slice(Math.max(0, at - 12), at);
       if (/©|copyright|\+|tel|โทร/i.test(before)) continue; // ปีลิขสิทธิ์ / เบอร์โทร
       // ระยะจากคำสำคัญที่อยู่ก่อนหน้า (ภายใน 300 ตัวอักษร)
-      const dist = Math.min(...keys.filter((k) => k <= at && at - k <= 300).map((k) => at - k));
+      const dist = Math.min(
+        ...keys.filter((k) => k <= at && at - k <= 300).map((k) => at - k),
+      );
       if (!Number.isFinite(dist)) continue;
       if (!best || dist < best.dist) best = { code: m[0], dist };
     }
@@ -126,10 +139,16 @@ export function extractCode(service: MailService, subject: string, text: string)
 }
 
 /** หาลิงก์ยืนยันที่อยู่ใน allowlist ของบริการ (ไม่เอาลิงก์ต้องห้าม) */
-export function extractLink(service: MailService, html: string, text: string): string | null {
+export function extractLink(
+  service: MailService,
+  html: string,
+  text: string,
+): string | null {
   if (!service.links.length) return null;
   const urls = [
-    ...[...html.matchAll(/href\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]!.replace(/&amp;/g, '&')),
+    ...[...html.matchAll(/href\s*=\s*["']([^"']+)["']/gi)].map((m) =>
+      m[1]!.replace(/&amp;/g, '&'),
+    ),
     ...[...text.matchAll(/https:\/\/[^\s<>"')\]]+/g)].map((m) => m[0]),
   ];
   for (const url of urls) {

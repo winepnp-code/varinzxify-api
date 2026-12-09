@@ -1,7 +1,7 @@
 /** ชนิดข้อมูลฝั่งแอป (ตรงกับ varinzxify-api/supabase/migrations) — ใช้แคสต์ผลลัพธ์จาก query */
 
 // ชนิดสินค้า (enum public.product_kind) — เพิ่มชนิดใหม่ต้องแก้ modules/channels/channel.registry.ts ด้วย
-export type ProductKind = 'app' | 'game' | 'font';
+export type ProductKind = 'app' | 'game' | 'font' | 'mobile' | 'card';
 export type ProductStatus = 'draft' | 'active' | 'out_of_stock' | 'archived';
 export type MembershipCode = 'regular' | 'vip_monthly' | 'vip_yearly';
 export type OrderStatus =

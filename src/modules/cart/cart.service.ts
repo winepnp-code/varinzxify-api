@@ -3,7 +3,10 @@ import { db } from '../../database/supabase.service';
 
 import { applyClearance, liveClearance } from '../products/clearance';
 // เติมเกม: ขายได้ไหม + ตรวจ UID ตามรูปแบบของเกม → modules/game-topup/game-topup.rules.ts
-import { assertPlayerRef, providerSellable } from '../game-topup/game-topup.rules';
+import {
+  assertPlayerRef,
+  providerSellable,
+} from '../game-topup/game-topup.rules';
 
 import { cartRepository } from './cart.repository';
 import { addCartItem, updateCartItem } from './dtos/cart.dto';
@@ -69,7 +72,12 @@ export const cartService = {
       throw errors.badRequest('กรุณากรอกเซิร์ฟเวอร์ผู้เล่น');
     if ((game || v.product.requires_uid) && !data.player_uid)
       throw errors.unprocessable('player_uid_required', 'กรุณากรอก UID ผู้เล่น');
-    if (game) await assertPlayerRef(v.provider_sku, data.player_uid, data.player_server);
+    if (game)
+      await assertPlayerRef(
+        v.provider_sku,
+        data.player_uid,
+        data.player_server,
+      );
     const cartId = await cartRepository.findOrCreate(owner);
     await cartRepository.upsertLine(
       cartId,

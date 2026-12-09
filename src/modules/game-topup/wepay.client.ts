@@ -3,9 +3,11 @@
  *
  * เอกสาร wePAY API (POST x-www-form-urlencoded):
  *   client_api.json.php  type=balance_inquiry  → ยอดเงินคงเหลือในบัญชี wePAY ของร้าน
- *   client_api.json.php  type=gtopup + pay_to_* → สั่งเติมเกม (ตอบรับทันที ผลจริงตามมาทาง resp_url 1–5 นาที)
+ *   client_api.json.php  type=gtopup|mtopup|cashcard + pay_to_* → สั่งเติมเกม/เติมมือถือ/ซื้อบัตร
+ *                        (ตอบรับทันที + total_amount = ยอดที่ wePAY ตัดจริงหลังส่วนลด · ผลจริงตามมาทาง resp_url 1–5 นาที)
+ *   client_api.json.php  type + pay_to_company + payee_info=true → ส่วนลด %, ยอดต่ำสุด/สูงสุด ของค่ายนั้น
  *   client_api.json.php  type=get_output        → ถามผลย้อนหลังด้วย transaction_id (ใช้ยืนยัน webhook)
- *   comp_export.php?json                         → รายชื่อเกม/แพ็กเกจ/เซิร์ฟเวอร์/รูปแบบ UID (สาธารณะ)
+ *   comp_export.php?json                         → รายชื่อเกม/ค่ายมือถือ/บัตร + แพ็กเกจ (สาธารณะ)
  *
  * รหัสผ่าน wePAY มาจาก wepay.credentials.ts (ตั้งในหลังบ้านแบบล็อก หรือ env) ห้ามส่งไปหน้าเว็บ
  * ผู้ใช้: game-provider.ts (คิวส่งของ), wepay.callback.ts (webhook), game-topup.service.ts (หลังบ้าน)
@@ -119,7 +121,10 @@ export function payDecision(code: string | undefined): PayDecision {
   if (code === '00000') return 'accepted';
   if (code === '30016') return 'duplicate';
   if (!code || code.startsWith('100')) return 'retry';
-  if (code.startsWith('200') || ['30005', '30006', '30019', '30020'].includes(code))
+  if (
+    code.startsWith('200') ||
+    ['30005', '30006', '30019', '30020'].includes(code)
+  )
     return 'review';
   return 'reject';
 }
@@ -154,12 +159,35 @@ export const wepay = {
       pay_to_company: args.company,
       pay_to_ref1: args.ref1,
     });
+    const total = Number(r.total_amount);
     return {
       code: r.code,
       decision: payDecision(r.code),
       transactionId:
         r.transaction_id === undefined ? null : String(r.transaction_id),
+      // ยอดที่ wePAY ตัดจริง (บาท) → ใช้เรียนรู้ส่วนลด/บันทึกทุนจริง (topup-pricing.ts learnRate)
+      totalAmount: Number.isFinite(total) && total > 0 ? total : null,
       message: wepayMessage(r.code),
+    };
+  },
+
+  /** ข้อมูลค่าย: ส่วนลด % + ยอดต่ำสุด/สูงสุด + ยอดที่กำหนด (เอกสาร wePAY หัวข้อ 2) */
+  async payeeInfo(type: string, company: string) {
+    const r = await postJson({
+      type,
+      pay_to_company: company,
+      payee_info: 'true',
+    });
+    if (r.code !== '00000') throw new Error(wepayMessage(r.code));
+    const num = (v: unknown) =>
+      v === undefined || v === null || v === '' ? null : Number(v);
+    return {
+      discount_percent: Number(r.discount ?? 0) || 0,
+      sof_min: num(r.sof_min),
+      sof_max: num(r.sof_max),
+      defined_amounts: Array.isArray(r.sof_defined_amounts)
+        ? (r.sof_defined_amounts as unknown[]).map(Number)
+        : null,
     };
   },
 
@@ -173,25 +201,38 @@ export const wepay = {
     return parseResult(new URLSearchParams(r.output));
   },
 
-  /** รายชื่อเกมทั้งหมด (ข้อมูลสาธารณะ) — เก็บไว้ 10 นาที */
-  async catalog(): Promise<WepayGame[]> {
-    if (catalogCache && catalogCache.at > Date.now() - 600_000)
-      return catalogCache.games;
-    const res = await fetch(`${base()}/comp_export.php?json`, {
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      cache: 'no-store',
-    });
-    if (!res.ok) throw new Error(`wepay_http_${res.status}`);
-    const json = (await res.json()) as {
-      data?: { gtopup?: RawGame[] };
-    };
-    const games = (json.data?.gtopup ?? []).map(toGame);
-    catalogCache = { at: Date.now(), games };
-    return games;
+  /**
+   * รายชื่อเกม/ค่ายมือถือ/บัตรของประเภทนี้ (ข้อมูลสาธารณะ) — เก็บไว้ 10 นาที (ซิงก์ราคาจะล้างแคชเอง)
+   * gtopup = เติมเกม · mtopup = เติมเงินมือถือ (+ *-AOP แพ็กเสริม) · cashcard = บัตรเงินสด/บัตรเกม
+   */
+  async catalog(type: CatalogType = 'gtopup'): Promise<WepayGame[]> {
+    if (!catalogCache || catalogCache.at <= Date.now() - 600_000) {
+      const res = await fetch(`${base()}/comp_export.php?json`, {
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+        cache: 'no-store',
+      });
+      if (!res.ok) throw new Error(`wepay_http_${res.status}`);
+      const json = (await res.json()) as {
+        data?: Partial<Record<CatalogType, RawGame[]>>;
+      };
+      catalogCache = {
+        at: Date.now(),
+        data: {
+          gtopup: (json.data?.gtopup ?? []).map((g) => toGame(g, 'gtopup')),
+          mtopup: (json.data?.mtopup ?? []).map((g) => toGame(g, 'mtopup')),
+          cashcard: (json.data?.cashcard ?? []).map((g) =>
+            toGame(g, 'cashcard'),
+          ),
+        },
+      };
+    }
+    return catalogCache.data[type];
   },
 };
 
-let catalogCache: { at: number; games: WepayGame[] } | undefined;
+export type CatalogType = 'gtopup' | 'mtopup' | 'cashcard';
+let catalogCache:
+  { at: number; data: Record<CatalogType, WepayGame[]> } | undefined;
 /** ใช้ในเทสต์ */
 export function clearWepayCatalogCache() {
   catalogCache = undefined;
@@ -223,6 +264,8 @@ export function parseResult(form: URLSearchParams) {
 type RawGame = {
   company_id: string;
   company_name: string;
+  minimum_amount?: number | string;
+  maximum_amount?: number | string;
   denomination?: {
     price: number;
     description?: string | null;
@@ -233,8 +276,12 @@ type RawGame = {
 };
 
 export type WepayGame = {
+  type: CatalogType;
   company_id: string;
   name: string;
+  /** เติมมือถือ: ยอดต่ำสุด/สูงสุดที่ค่ายรับ (บาท) */
+  min_amount: number | null;
+  max_amount: number | null;
   servers: { value: string; name: string }[];
   uid_pattern: string | null;
   packages: { price: number; label: string; available: boolean }[];
@@ -251,15 +298,29 @@ export function plainText(html: string | null | undefined) {
     .trim();
 }
 
-function toGame(g: RawGame): WepayGame {
+/** เบอร์มือถือไทย 10 หลัก (pay_to_ref1 ของ mtopup) */
+export const PHONE_PATTERN = '/^0[0-9]{9}$/';
+
+function toGame(g: RawGame, type: CatalogType): WepayGame {
+  const n = (v: unknown) =>
+    v === undefined || v === null || v === '' ? null : Number(v);
   return {
+    type,
     company_id: g.company_id,
     name: g.company_name,
+    min_amount: n(g.minimum_amount),
+    max_amount: n(g.maximum_amount),
     servers: (g.gameservers ?? []).map((s) => ({
       value: String(s.value),
       name: String(s.name),
     })),
-    uid_pattern: g.refs_format?.ref1 ?? null,
+    // มือถือ = เบอร์ 10 หลัก · บัตร = ไม่ต้องกรอก (ส่ง 0000000000) · เกม = ตามที่ wePAY กำหนด
+    uid_pattern:
+      type === 'mtopup'
+        ? PHONE_PATTERN
+        : type === 'cashcard'
+          ? null
+          : (g.refs_format?.ref1 ?? null),
     packages: (g.denomination ?? []).map((d) => ({
       price: Number(d.price),
       label: plainText(d.description) || `${d.price} บาท`,
@@ -279,7 +340,10 @@ export function uidRegex(pattern: string | null | undefined): RegExp | null {
   const flags = [...new Set(`${m[2] ?? ''}u`.replace(/[^imsu]/g, ''))].join('');
   try {
     return new RegExp(
-      (m[1] ?? '').replace(/\\x\{([0-9A-Fa-f]+)\}/g, (_, h: string) => `\\u{${h}}`),
+      (m[1] ?? '').replace(
+        /\\x\{([0-9A-Fa-f]+)\}/g,
+        (_, h: string) => `\\u{${h}}`,
+      ),
       flags,
     );
   } catch {

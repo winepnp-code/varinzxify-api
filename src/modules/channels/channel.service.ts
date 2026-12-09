@@ -36,17 +36,14 @@ export const channelService = {
       featureOn('wallet'),
     ]);
     const saved = settings.channels as
-      | Partial<Record<string, unknown>>
-      | undefined;
-    const items = CHANNELS.filter((c) => isOn(c, saved, walletOn)).map(
-      (c) => ({
-        key: c.key,
-        label: c.label,
-        href: c.href,
-        kind: c.kind ?? null,
-        api: c.api,
-      }),
-    );
+      Partial<Record<string, unknown>> | undefined;
+    const items = CHANNELS.filter((c) => isOn(c, saved, walletOn)).map((c) => ({
+      key: c.key,
+      label: c.label,
+      href: c.href,
+      kind: c.kind ?? null,
+      api: c.api,
+    }));
     // หน้าแรกที่ตั้งไว้ถูกปิด → กลับไปหน้าร้านปกติ
     const home = items.some((c) => c.key === saved?.home)
       ? (saved!.home as ChannelKey)

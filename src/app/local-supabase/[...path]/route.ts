@@ -6,10 +6,15 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const ORIGIN = process.env.SITE_URL ?? 'http://localhost:3000';
+const siteUrl = URL.parse(ORIGIN);
+const loopbackAlias =
+  siteUrl?.hostname === 'localhost'
+    ? siteUrl.origin.replace('://localhost', '://127.0.0.1')
+    : undefined;
 
 function cors(request: Request): Record<string, string> {
   const origin = request.headers.get('origin');
-  if (origin !== ORIGIN) return {};
+  if (!origin || (origin !== ORIGIN && origin !== loopbackAlias)) return {};
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Credentials': 'true',

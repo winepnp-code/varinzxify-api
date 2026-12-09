@@ -10,6 +10,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/wepay-sync",
+      "schedule": "*/10 * * * *"
+    },
+    {
       "path": "/api/cron/recheck-slips",
       "schedule": "*/5 * * * *"
     },

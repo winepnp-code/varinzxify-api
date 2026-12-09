@@ -6,6 +6,7 @@ import type {
   CHECK_EFFECTS,
   CONTACT_TYPES,
   EFFECTS,
+  EffectsSettings,
   MOTION_LEVELS,
   MENU_ICONS,
   MENU_MOTIONS,
@@ -91,12 +92,7 @@ export interface StoreSettings {
     instagram?: string | null;
     tiktok?: string | null;
   };
-  effects?: {
-    enabled: boolean;
-    allow_customer: boolean;
-    manual_effect?: EffectKey | null;
-    schedule: { effect: EffectKey; from: string; to: string; label: string }[];
-  };
+  effects?: EffectsSettings;
   ui?: UiSettings;
   stock_push?: StockPushSettings;
   // ร้านเก่าที่ยังไม่มีแถว channels → undefined (ใช้ defaultOn ในทะเบียนช่องทาง)

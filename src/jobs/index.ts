@@ -2,6 +2,7 @@ import { logger } from '../common/logger/logger';
 import { env } from '../config/env.validation';
 import { db } from '../database/supabase.service';
 import { checkSlip } from '../modules/payments/slip-check';
+import { runWepaySync } from '../modules/game-topup/wepay-sync';
 import { runGameDelivery } from '../modules/orders/game-delivery';
 
 /**
@@ -10,6 +11,8 @@ import { runGameDelivery } from '../modules/orders/game-delivery';
  */
 export const jobs = {
   'deliver-game': runGameDelivery,
+  /** ราคาส่ง/ส่วนลดจาก wePAY → ราคาขายตามกฎกำไร — ทุก 10 นาที (game-topup/wepay-sync.ts) */
+  'wepay-sync': () => runWepaySync(),
   /** คืนสต๊อกของคำสั่งซื้อที่หมดเวลาจ่าย — ทุก 1 นาที */
   async 'release-expired'() {
     const { data, error } = await db().rpc('release_expired_reservations');

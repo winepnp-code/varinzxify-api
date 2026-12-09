@@ -41,8 +41,10 @@ function webCalls(): { method: string; path: string }[] {
   return calls;
 }
 
+// ตัด query string (?type=...) ออกก่อนเทียบเส้นทาง
 const segments = (path: string) =>
   path
+    .split('?')[0]!
     .replace(/\$\{[^}]+\}/g, 'x')
     .split('/')
     .filter(Boolean);

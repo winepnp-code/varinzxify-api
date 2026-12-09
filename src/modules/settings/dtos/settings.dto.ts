@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { HOME_SECTIONS } from '../../../database';
 import { CHANNEL_KEYS } from '../../channels/channel.registry';
 
+export type EffectsSettings = z.infer<typeof settingSchemas.effects>;
+
 const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'รูปแบบสีต้องเป็น #RRGGBB');
 const url = z.url().nullable();
 const monthDay = z
@@ -56,6 +58,7 @@ export const BANK_CODES = [
 /** เอฟเฟคเทศกาลที่หน้าเว็บวาดได้ */
 export const EFFECTS = [
   'snow',
+  'christmas_tree',
   'sakura',
   'hearts',
   'fireworks',
@@ -65,7 +68,46 @@ export const EFFECTS = [
   'halloween',
   'confetti',
   'stars',
+  'bows',
+  'butterflies',
+  'bubbles',
+  'flowers',
+  'pets',
+  'moon',
+  'clouds',
+  'royal',
+  'mix',
+  'heart_pulse',
+  'cats',
+  'rabbits',
+  'bears',
+  'paws',
+  'bubble_burst',
 ] as const;
+
+const effectStyle = z.object({
+  palette: z.enum(['theme', 'pastel', 'custom']),
+  color: hex,
+  size: z.number().int().min(8).max(48),
+  speed: z.number().int().min(25).max(200),
+  count: z.number().int().min(1).max(48),
+  opacity: z.number().int().min(10).max(75),
+  direction: z.enum([
+    'natural',
+    'up',
+    'down',
+    'right',
+    'left',
+    'diagonal',
+    'random',
+  ]),
+  area: z.enum(['edges', 'top', 'everywhere']),
+});
+
+const interactionEffect = z.object({
+  enabled: z.boolean(),
+  effect: z.enum(EFFECTS),
+});
 
 /** ตำแหน่ง toast และระดับการเคลื่อนไหว (ใช้ใน setting key "ui") */
 export const TOAST_POSITIONS = [
@@ -132,6 +174,8 @@ export const settingSchemas = {
     topup: z.boolean().default(true), // เติมเงิน /topup
     games: z.boolean().default(true), // เติมเกม /games
     fonts: z.boolean().default(false), // ขายฟอนต์ /fonts
+    mobile: z.boolean().default(false), // เติมเงินมือถือ /mobile (wePAY mtopup)
+    cards: z.boolean().default(false), // บัตรเงินสด/บัตรเกม /cards (wePAY cashcard)
   }),
   store: z.object({
     name: z.string().min(1).max(60),
@@ -174,6 +218,11 @@ export const settingSchemas = {
     enabled: z.boolean(),
     allow_customer: z.boolean(),
     manual_effect: z.enum(EFFECTS).nullable().optional(),
+    floating: interactionEffect.optional(),
+    style: effectStyle.optional(),
+    click: interactionEffect.optional(),
+    trail: interactionEffect.optional(),
+    scope: z.enum(['store', 'home']).optional(),
     schedule: z
       .array(
         z.object({

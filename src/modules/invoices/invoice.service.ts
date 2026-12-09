@@ -15,7 +15,8 @@ export const invoiceService = {
     if (!mine && !a.permissions.has('payments.manage'))
       throw errors.notFound('ใบกำกับภาษี');
     // บันทึกเวลาส่งเฉพาะเมื่อส่งจริง (ยังไม่ตั้งค่าอีเมล = ไม่ได้ส่ง)
-    if (await sendTaxInvoiceEmail(invoice)) await invoiceRepository.markEmailed(id);
+    if (await sendTaxInvoiceEmail(invoice))
+      await invoiceRepository.markEmailed(id);
     return { ok: true };
   },
 

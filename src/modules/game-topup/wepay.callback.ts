@@ -11,9 +11,15 @@
  *   4) settle_game_delivery ทำซ้ำได้ งานที่จบแล้วไม่ถูกเปลี่ยน → ไม่คืนเงิน/ส่งมอบซ้ำ
  */
 import { logger } from '../../common/logger/logger';
+import { requireEnv } from '../../config/env.validation';
 import { db } from '../../database/supabase.service';
-import { safeEqual } from '../../shared/security/services/crypto.service';
+import {
+  encryptSecret,
+  safeEqual,
+} from '../../shared/security/services/crypto.service';
 
+import { successOutcome } from './game-provider';
+import { parseWepaySku } from './game-topup.rules';
 import { parseResult, wepay } from './wepay.client';
 import { wepayCredentials } from './wepay.credentials';
 
@@ -34,7 +40,8 @@ async function log(destRef: string | null, payload: unknown, result: string) {
 }
 
 export async function handleWepayCallback(request: Request): Promise<Response> {
-  const secret = (await wepayCredentials().catch(() => null))?.callbackSecret ?? '';
+  const secret =
+    (await wepayCredentials().catch(() => null))?.callbackSecret ?? '';
   const given = new URL(request.url).searchParams.get('key') ?? '';
   if (secret.length < 16 || !safeEqual(given, secret)) {
     logger.warn('wepay.callback_bad_key');
@@ -48,17 +55,22 @@ export async function handleWepayCallback(request: Request): Promise<Response> {
     return text('ERROR|BAD_BODY', 400);
   }
   const sent = parseResult(form);
-  const payload = Object.fromEntries(form.entries());
+  // ไม่เก็บ sms ในล็อก (บัตรเงินสด = รหัสบัตร) — เก็บแค่ว่ามี/ไม่มี
+  const payload: Record<string, string> = Object.fromEntries(form.entries());
+  if (payload.sms) payload.sms = `[ซ่อน ${payload.sms.length} ตัวอักษร]`;
   try {
     const { data } = await db()
       .from('game_delivery_jobs')
-      .select('order_item_id, status, provider_reference')
+      .select(
+        'order_item_id, status, provider_reference, item:order_items(provider_sku)',
+      )
       .eq('dest_ref', sent.destRef)
       .maybeSingle();
     const job = data as {
       order_item_id: string;
       status: string;
       provider_reference: string | null;
+      item: { provider_sku: string | null } | null;
     } | null;
     if (!job) {
       await log(sent.destRef || null, payload, 'unknown');
@@ -83,6 +95,8 @@ export async function handleWepayCallback(request: Request): Promise<Response> {
       return text('ERROR|UNCONFIRMED'); // wePAY จะส่งซ้ำ / คิวจะถามผลเองอีกรอบ
     }
 
+    const type = parseWepaySku(job.item?.provider_sku)?.type ?? 'gtopup';
+    const win = successOutcome(type, sent.transactionId, confirmed.sms);
     const ok = (await db().rpc('settle_game_delivery', {
       p_item: job.order_item_id,
       p_token: null,
@@ -90,9 +104,13 @@ export async function handleWepayCallback(request: Request): Promise<Response> {
       p_reference: sent.transactionId,
       p_note:
         confirmed.status === 'succeeded'
-          ? confirmed.sms || null
-          : `wePAY แจ้งเติมไม่สำเร็จ${confirmed.sms ? `: ${confirmed.sms}` : ''}`,
+          ? (win.reason ?? null)
+          : `wePAY แจ้งไม่สำเร็จ${confirmed.sms && type !== 'cashcard' ? `: ${confirmed.sms}` : ''}`,
       p_retry_seconds: 10,
+      p_secret_enc:
+        confirmed.status === 'succeeded' && win.secret
+          ? encryptSecret(win.secret, requireEnv('INVENTORY_ENCRYPTION_KEY'))
+          : null,
     })) as { data: boolean | null; error: unknown };
     if (ok.error) throw ok.error;
     await log(sent.destRef, payload, confirmed.status);

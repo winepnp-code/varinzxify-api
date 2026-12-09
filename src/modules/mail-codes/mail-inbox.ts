@@ -41,7 +41,11 @@ export type MailQuery = { email: string; since: Date };
 export type MailSource = (q: MailQuery) => Promise<MailMessage[]>;
 
 export async function inboxRow(): Promise<InboxRow | null> {
-  const { data, error } = await db().from('mail_inbox').select('*').eq('id', 'main').maybeSingle();
+  const { data, error } = await db()
+    .from('mail_inbox')
+    .select('*')
+    .eq('id', 'main')
+    .maybeSingle();
   if (error) throw error;
   return (data as InboxRow | null) ?? null;
 }
@@ -61,7 +65,13 @@ export async function searchMail(q: MailQuery): Promise<MailMessage[]> {
     host: row.host,
     port: row.port,
     secure: row.secure,
-    auth: { user: row.username, pass: decryptSecret(row.password_enc, requireEnv('INVENTORY_ENCRYPTION_KEY')) },
+    auth: {
+      user: row.username,
+      pass: decryptSecret(
+        row.password_enc,
+        requireEnv('INVENTORY_ENCRYPTION_KEY'),
+      ),
+    },
     logger: false,
     socketTimeout: 20_000,
   });
@@ -72,18 +82,30 @@ export async function searchMail(q: MailQuery): Promise<MailMessage[]> {
       const uids = await client.search(
         {
           since: q.since, // IMAP เทียบแค่วันที่ → กรองเวลาจริงอีกชั้นด้านล่าง
-          or: [{ to: q.email }, { header: { 'delivered-to': q.email } }, { cc: q.email }],
+          or: [
+            { to: q.email },
+            { header: { 'delivered-to': q.email } },
+            { cc: q.email },
+          ],
         },
         { uid: true },
       );
       const latest = (uids || []).slice(-15);
       if (!latest.length) return [];
-      const msgs = await client.fetchAll(latest, { source: true, internalDate: true }, { uid: true });
+      const msgs = await client.fetchAll(
+        latest,
+        { source: true, internalDate: true },
+        { uid: true },
+      );
       const out: MailMessage[] = [];
       for (const m of msgs) {
         if (!m.source) continue;
         const p = await PostalMime.parse(m.source);
-        const date = m.internalDate ? new Date(m.internalDate) : p.date ? new Date(p.date) : new Date(0);
+        const date = m.internalDate
+          ? new Date(m.internalDate)
+          : p.date
+            ? new Date(p.date)
+            : new Date(0);
         out.push({
           from: p.from?.address ?? '',
           subject: p.subject ?? '',
@@ -110,19 +132,32 @@ export async function testInbox(): Promise<{ ok: boolean; message: string }> {
     host: row.host,
     port: row.port,
     secure: row.secure,
-    auth: { user: row.username, pass: decryptSecret(row.password_enc, requireEnv('INVENTORY_ENCRYPTION_KEY')) },
+    auth: {
+      user: row.username,
+      pass: decryptSecret(
+        row.password_enc,
+        requireEnv('INVENTORY_ENCRYPTION_KEY'),
+      ),
+    },
     logger: false,
     socketTimeout: 20_000,
   });
   try {
     await client.connect();
-    const box = await client.mailboxOpen(row.mailbox || 'INBOX', { readOnly: true });
-    return { ok: true, message: `เชื่อมต่อสำเร็จ · กล่อง ${row.mailbox} มี ${box.exists} ฉบับ` };
+    const box = await client.mailboxOpen(row.mailbox || 'INBOX', {
+      readOnly: true,
+    });
+    return {
+      ok: true,
+      message: `เชื่อมต่อสำเร็จ · กล่อง ${row.mailbox} มี ${box.exists} ฉบับ`,
+    };
   } catch (err) {
     const e = err as { authenticationFailed?: boolean; message?: string };
     return {
       ok: false,
-      message: e.authenticationFailed ? 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง (Gmail ต้องใช้รหัสผ่านแอป)' : `เชื่อมต่อไม่สำเร็จ: ${e.message ?? ''}`,
+      message: e.authenticationFailed
+        ? 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง (Gmail ต้องใช้รหัสผ่านแอป)'
+        : `เชื่อมต่อไม่สำเร็จ: ${e.message ?? ''}`,
     };
   } finally {
     await client.logout().catch(() => undefined);

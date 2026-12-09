@@ -41,7 +41,13 @@ const PROFILE_COLUMNS =
   'id, buyer_type, buyer_name, buyer_tax_id, branch_type, branch_no, buyer_address, email, phone, updated_at';
 
 /** สถานะที่ยังนับว่า "ขออยู่" (ขอซ้ำรายการเดิมไม่ได้) */
-const ACTIVE = ['pending', 'needs_changes', 'approved', 'generating', 'emailed'];
+const ACTIVE = [
+  'pending',
+  'needs_changes',
+  'approved',
+  'generating',
+  'emailed',
+];
 
 export type TaxRequestStatus =
   | 'pending'
@@ -162,9 +168,10 @@ async function suggestItem(
     .select('id, invoice_item')
     .in('id', [...new Set(prows.map((p) => p.category_id))]);
   const catItem = new Map(
-    ((cats ?? []) as { id: string; invoice_item: string | null }[]).map(
-      (c) => [c.id, c.invoice_item],
-    ),
+    ((cats ?? []) as { id: string; invoice_item: string | null }[]).map((c) => [
+      c.id,
+      c.invoice_item,
+    ]),
   );
   const productItem = new Map(
     prows.map((p) => [
@@ -360,8 +367,12 @@ export const taxService = {
     const current = await ownRequest(a.userId, id);
     if (!['pending', 'needs_changes'].includes(current.status))
       throw errors.conflict('tax_request_locked', 'คำขอนี้แก้ไขไม่ได้แล้ว');
-    const { save_profile, topup_id: _t, ...data } = taxRequestInput.parse({
-      ...input as object,
+    const {
+      save_profile,
+      topup_id: _t,
+      ...data
+    } = taxRequestInput.parse({
+      ...(input as object),
       topup_id: current.topup_id,
     });
     const row = unwrap(
@@ -434,9 +445,9 @@ export const taxService = {
       .select('id, branch_no')
       .eq('user_id', a.userId)
       .eq('buyer_tax_id', data.buyer_tax_id);
-    const same = ((existing ?? []) as { id: string; branch_no: string | null }[]).find(
-      (p) => (p.branch_no ?? null) === (data.branch_no ?? null),
-    );
+    const same = (
+      (existing ?? []) as { id: string; branch_no: string | null }[]
+    ).find((p) => (p.branch_no ?? null) === (data.branch_no ?? null));
     const now = new Date().toISOString();
     if (same) {
       return unwrap(
@@ -527,7 +538,10 @@ export const taxService = {
         }),
       ) as string;
       const emailed = await emailInvoice(id, invoiceId);
-      return { status: emailed ? 'emailed' : 'approved', invoice_id: invoiceId };
+      return {
+        status: emailed ? 'emailed' : 'approved',
+        invoice_id: invoiceId,
+      };
     }
     const next = data.decision === 'changes' ? 'needs_changes' : 'rejected';
     const { data: changed } = await db()

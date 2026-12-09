@@ -1,7 +1,9 @@
 import { unwrap } from '../../common/http/http';
 import { type Actor, requirePermission } from '../../common/guards/actor.guard';
 import { logger } from '../../common/logger/logger';
+import { requireEnv } from '../../config/env.validation';
 import { db } from '../../database/supabase.service';
+import { encryptSecret } from '../../shared/security/services/crypto.service';
 import {
   type DeliveryJob,
   type DeliveryOutcome,
@@ -38,7 +40,11 @@ const mock: GameProvider = {
       if (job.sku === 'mock_success') return { status: 'succeeded', reference };
       if (job.sku === 'mock_slow' || job.sku === 'mock_timeout')
         return { status: 'processing', reference };
-      return { status: 'review', reference, reason: 'ผู้ให้บริการจำลองปฏิเสธรายการ' };
+      return {
+        status: 'review',
+        reference,
+        reason: 'ผู้ให้บริการจำลองปฏิเสธรายการ',
+      };
     }
     if (job.sku === 'mock_slow') return { status: 'succeeded', reference };
     if (job.attempt >= 3)
@@ -73,14 +79,21 @@ export async function runGameDelivery() {
       ? await provider
           .run(job, { reviewAfterMinutes: settings.review_after_minutes })
           .catch((err: unknown) => {
-            logger.error('game_delivery.provider_error', { item: job.item_id, err });
+            logger.error('game_delivery.provider_error', {
+              item: job.item_id,
+              err,
+            });
             return {
               status: 'review' as const,
               reference: null,
               reason: 'ระบบเติมเกมขัดข้อง กรุณาตรวจสอบ',
             };
           })
-      : { status: 'review', reference: null, reason: 'ยังไม่ได้เปิดผู้ให้บริการของแพ็กเกจนี้' };
+      : {
+          status: 'review',
+          reference: null,
+          reason: 'ยังไม่ได้เปิดผู้ให้บริการของแพ็กเกจนี้',
+        };
     unwrap(
       await db().rpc('settle_game_delivery', {
         p_item: job.item_id,
@@ -89,6 +102,10 @@ export async function runGameDelivery() {
         p_reference: result.reference,
         p_note: result.reason ?? null,
         p_retry_seconds: result.retrySeconds ?? 10,
+        // รหัสบัตร → เข้ารหัสก่อนส่งเข้าฐานข้อมูล (เก็บใน inventory ที่ส่งมอบแล้ว ลูกค้าดูได้ที่หน้าคำสั่งซื้อ)
+        p_secret_enc: result.secret
+          ? encryptSecret(result.secret, requireEnv('INVENTORY_ENCRYPTION_KEY'))
+          : null,
       }),
     );
     awaitingResult ||= result.status === 'processing';
@@ -141,9 +158,7 @@ export async function gameDeliveryQueue(actor: Actor | null, recent = false) {
       )
       .in(
         'status',
-        recent
-          ? ['succeeded', 'refunded']
-          : ['review', 'queued', 'processing'],
+        recent ? ['succeeded', 'refunded'] : ['review', 'queued', 'processing'],
       )
       .order('updated_at', { ascending: false })
       .limit(100),
