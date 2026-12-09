@@ -1,0 +1,20 @@
+node_modules/
+.next/
+.turbo/
+out/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+next-env.d.ts
+.env
+.env.local
+.env.*.local
+.vercel
+supabase/.temp/
+supabase/.branches/
+.DS_Store
+.local-data/
+
+# สคริปต์แก้ไฟล์ชั่วคราว ไม่ต้องเก็บใน git
+sp*.cjs
