@@ -2,12 +2,14 @@ import { logger } from '../common/logger/logger';
 import { env } from '../config/env.validation';
 import { db } from '../database/supabase.service';
 import { checkSlip } from '../modules/payments/slip-check';
+import { runGameDelivery } from '../modules/orders/game-delivery';
 
 /**
  * Background jobs — เรียกผ่าน Vercel Cron (varinzxify-api/vercel.json) ที่ /api/cron/<job>
  * ทุก job ทำซ้ำได้อย่างปลอดภัย (idempotent) และมี timeout ของ function กำกับ
  */
 export const jobs = {
+  'deliver-game': runGameDelivery,
   /** คืนสต๊อกของคำสั่งซื้อที่หมดเวลาจ่าย — ทุก 1 นาที */
   async 'release-expired'() {
     const { data, error } = await db().rpc('release_expired_reservations');

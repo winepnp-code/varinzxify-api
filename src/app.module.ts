@@ -3,6 +3,8 @@ import { createRouter } from './common/router/router';
 import { adminController } from './modules/admin/admin.controller';
 import { cartController } from './modules/cart/cart.controller';
 import { categoryController } from './modules/categories/category.controller';
+// ช่องทางขาย/โหมดหน้าเว็บ (ร้านค้า เติมเงิน เติมเกม ฟอนต์) → modules/channels/README.md
+import { channelController } from './modules/channels/channel.controller';
 import { couponController } from './modules/coupons/coupon.controller';
 import { inventoryController } from './modules/inventory/inventory.controller';
 import { invoiceController } from './modules/invoices/invoice.controller';
@@ -12,6 +14,7 @@ import { paymentController } from './modules/payments/payment.controller';
 import { productController } from './modules/products/product.controller';
 import { reviewController } from './modules/reviews/review.controller';
 import { rewardController } from './modules/rewards/reward.controller';
+import { secretaryController } from './modules/secretary/secretary-controller';
 import { settingsController } from './modules/settings/settings.controller';
 import { supportController } from './modules/support/support.controller';
 import { userController } from './modules/users/user.controller';
@@ -23,6 +26,7 @@ export const ROUTES = [
   ...settingsController,
   ...categoryController,
   ...productController,
+  ...channelController,
   ...reviewController,
   ...cartController,
   ...couponController,
@@ -32,6 +36,7 @@ export const ROUTES = [
   ...rewardController,
   ...membershipController,
   ...supportController,
+  ...secretaryController,
   ...invoiceController,
   ...userController,
   ...walletController,

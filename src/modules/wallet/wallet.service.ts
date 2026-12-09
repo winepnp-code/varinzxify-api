@@ -16,6 +16,7 @@ import { db } from '../../database/supabase.service';
 import { SLIP_MIME } from '../payments/dtos/payment.dto';
 
 import { balanceAdjust, topupReview, topupSubmit } from './dtos/wallet.dto';
+import { missingGatewayTable } from './wallet-gateway.service';
 
 const EXT: Record<string, string> = {
   'image/png': 'png',
@@ -36,7 +37,7 @@ async function rpc(fn: string, args: Record<string, unknown>) {
 export const walletService = {
   async mine(actor: Actor | null) {
     const a = requireActor(actor);
-    const [profile, tx, topups] = await Promise.all([
+    const [profile, tx, topups, gateway] = await Promise.all([
       db()
         .from('profiles')
         .select('balance_satang')
@@ -54,12 +55,28 @@ export const walletService = {
         .eq('user_id', a.userId)
         .order('created_at', { ascending: false })
         .limit(10),
+      db()
+        .from('wallet_gateway_topups')
+        .select('id, amount_satang, method, status, created_at')
+        .eq('user_id', a.userId)
+        .not('provider_charge_id', 'is', null)
+        .order('created_at', { ascending: false })
+        .limit(10),
     ]);
     return {
       balance_satang: (unwrap(profile) as { balance_satang: number })
         .balance_satang,
       transactions: tx.data ?? [],
       topups: topups.data ?? [],
+      gateway_topups: (missingGatewayTable(gateway.error)
+        ? []
+        : unwrap(gateway)) as {
+        id: string;
+        amount_satang: number;
+        method: 'promptpay' | 'truemoney';
+        status: string;
+        created_at: string;
+      }[],
     };
   },
 

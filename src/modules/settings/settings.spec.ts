@@ -29,6 +29,10 @@ describe('settingSchemas', () => {
       toast_position: 'top',
       toast_duration: 4000,
       motion: 'full',
+      button_effect: 'classic',
+      check_effect: 'native',
+      menu_icon: 'classic',
+      menu_motion: 'slide',
       route_progress: true,
       overlay_blur: true,
     });
@@ -38,6 +42,24 @@ describe('settingSchemas', () => {
     expect(settingSchemas.ui.safeParse({ toast_duration: 500 }).success).toBe(
       false,
     );
+    expect(
+      settingSchemas.ui.parse({
+        loader: 'atom',
+        button_effect: 'shine',
+        check_effect: 'bounce',
+        menu_icon: 'offset',
+        menu_motion: 'fold',
+      }),
+    ).toMatchObject({
+      loader: 'atom',
+      button_effect: 'shine',
+      check_effect: 'bounce',
+      menu_icon: 'offset',
+      menu_motion: 'fold',
+    });
+    expect(
+      settingSchemas.ui.safeParse({ button_effect: 'custom-css' }).success,
+    ).toBe(false);
   });
   it('สีต้องเป็น hex', () => {
     expect(
@@ -67,5 +89,70 @@ describe('settingSchemas', () => {
         card_slots: 10,
       }).success,
     ).toBe(false);
+  });
+  it('payment_info: ช่องบัญชีใหม่มีค่าเริ่มต้น ข้อมูลเก่ายังผ่าน', () => {
+    const old = {
+      bank_name: 'กสิกรไทย',
+      account_name: 'ร้านทดสอบ',
+      account_no: '1234567890',
+      promptpay: true,
+      truemoney: false,
+      bank_transfer: true,
+    };
+    const parsed = settingSchemas.payment_info.parse(old);
+    expect(parsed.accounts).toEqual([]);
+    expect(parsed.slip_note).toBe('');
+    expect(parsed.slip_note_order_no).toBe(true);
+  });
+  it('payment_info: เลขบัญชีต้องเป็นตัวเลข และธนาคารต้องอยู่ในรายการ', () => {
+    const base = {
+      bank_name: '',
+      account_name: '',
+      account_no: '',
+      promptpay: false,
+      truemoney: false,
+      bank_transfer: true,
+    };
+    const acc = {
+      bank: 'kbank',
+      account_name: 'ร้าน',
+      account_no: '1801496241',
+    };
+    expect(
+      settingSchemas.payment_info.safeParse({ ...base, accounts: [acc] })
+        .success,
+    ).toBe(true);
+    expect(
+      settingSchemas.payment_info.safeParse({
+        ...base,
+        accounts: [{ ...acc, account_no: '180-1-49624-1' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      settingSchemas.payment_info.safeParse({
+        ...base,
+        accounts: [{ ...acc, bank: 'unknown' }],
+      }).success,
+    ).toBe(false);
+    for (const [input, digits] of [
+      [' 081-234-5678 ', '0812345678'],
+      ['๐๑๒๓๔๕๖๗๘๙๐๑๒', '0123456789012'],
+      ['012', '012'],
+      ['012345678901234567890', '012345678901234567890'],
+    ]) {
+      const parsed = settingSchemas.payment_info.parse({
+        ...base,
+        accounts: [{ ...acc, bank: 'truemoney', account_no: input }],
+      });
+      expect(parsed.accounts[0]?.account_no).toBe(digits);
+    }
+    for (const account_no of [' ', '123abc']) {
+      expect(
+        settingSchemas.payment_info.safeParse({
+          ...base,
+          accounts: [{ ...acc, bank: 'truemoney', account_no }],
+        }).success,
+      ).toBe(false);
+    }
   });
 });

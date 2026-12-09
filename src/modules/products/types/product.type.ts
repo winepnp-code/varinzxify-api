@@ -39,6 +39,9 @@ export interface ProductDetail extends Product {
   variants: (ProductVariant & {
     available: number | null;
     clearance?: boolean;
+    delivery_login_required?: boolean;
+    provider_requires_server?: boolean;
+    provider_available?: boolean;
   })[];
   /** ข้อความป้ายของค้างสต๊อก (แสดงเมื่อแพ็กเกจที่เลือกมี clearance) */
   clearance_badge?: string | null;

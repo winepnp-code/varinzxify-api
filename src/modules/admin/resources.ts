@@ -70,6 +70,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         options: [
           { value: 'app', label: 'แอป' },
           { value: 'game', label: 'เกม' },
+          { value: 'font', label: 'ฟอนต์' },
         ],
         list: true,
       },
@@ -91,7 +92,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     schema: z.object({
       name: z.string().trim().min(1).max(60),
       slug: z.string().regex(/^[a-z0-9-]{2,60}$/),
-      kind: z.enum(['app', 'game']),
+      kind: z.enum(['app', 'game', 'font']), // ตรงกับ PRODUCT_KINDS (channels/channel.registry.ts)
       icon: textOrNull(40),
       sort: z.number().int().default(0),
       active: z.boolean().default(true),

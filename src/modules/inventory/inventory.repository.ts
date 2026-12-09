@@ -53,10 +53,16 @@ export const inventoryRepository = {
     const secrets = unwrap(
       await db()
         .from('inventory')
-        .select('secret_ciphertext, account_expires_at')
+        .select('secret_ciphertext, account_expires_at, structured_delivery')
         .eq('delivered_order_item_id', orderItemId)
-        .eq('status', 'delivered'),
-    ) as { secret_ciphertext: string; account_expires_at: string | null }[];
+        .eq('status', 'delivered')
+        .order('created_at')
+        .order('id'),
+    ) as {
+      secret_ciphertext: string;
+      account_expires_at: string | null;
+      structured_delivery: boolean;
+    }[];
     return { item, secrets };
   },
 };

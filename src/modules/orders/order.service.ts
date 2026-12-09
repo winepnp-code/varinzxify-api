@@ -14,6 +14,7 @@ import { assertFeature, assertOrdersOpen } from '../settings/feature-gate';
 import { adminOrderQuery, checkoutInput, orderLookup } from './dtos/order.dto';
 import { orderPermissions } from './order.permissions';
 import { orderRepository } from './order.repository';
+import { mockGameDeliveryEnabled } from './game-delivery';
 import type { CheckoutResult, OrderView } from './types/order.type';
 
 const HOLD_MINUTES = 15;
@@ -49,6 +50,8 @@ export const orderService = {
         variant_id: l.variant.id,
         quantity: l.quantity,
         ...(l.player_uid ? { player_uid: l.player_uid } : {}),
+        ...(l.player_server ? { player_server: l.player_server } : {}),
+        ...(mockGameDeliveryEnabled() ? { provider_test: true } : {}),
       })),
       paymentMethod: data.payment_method,
       couponCode: data.coupon_code,
@@ -104,7 +107,8 @@ export const orderService = {
     if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
     const { order_no, email } = orderLookup.parse(input);
     const order = await orderRepository.byNoAndEmail(order_no, email);
-    if (!order) throw errors.notFound('คำสั่งซื้อ');
+    if (!order || order.items.some((item) => item.requires_delivery_login))
+      throw errors.notFound('คำสั่งซื้อ');
     return strip(order);
   },
 

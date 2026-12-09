@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { PRODUCT_KINDS } from '../../channels/channel.registry';
+import { deliveryTemplate } from '../../inventory/dtos/delivery-template';
 
 const slug = z
   .string()
@@ -10,6 +12,8 @@ const slug = z
 export const productListQuery = z.object({
   q: z.string().trim().max(60).optional(),
   category: slug.optional(),
+  // กรองตามชนิดสินค้า → ใช้แยกช่องทางขาย (เติมเกม /games = game, ขายฟอนต์ /fonts = font)
+  kind: z.enum(PRODUCT_KINDS).optional(),
   sort: z
     .enum(['popular', 'newest', 'price_asc', 'price_desc', 'rating'])
     .default('popular'),
@@ -38,6 +42,13 @@ export const variantInput = z
     delivery_mode: z
       .enum(['inventory', 'manual', 'provider'])
       .default('inventory'),
+    delivery_template: deliveryTemplate.nullish(),
+    provider_sku: z
+      .string()
+      .trim()
+      .regex(/^[a-zA-Z0-9._-]{1,80}$/)
+      .nullish(),
+    provider_requires_server: z.boolean().optional(),
     stock_counter: z.number().int().nonnegative().nullish(),
     low_stock_threshold: z.number().int().nonnegative().default(3),
     devices: z.array(z.string().trim().min(1).max(30)).max(10).default([]),
@@ -74,7 +85,7 @@ export const productUpsert = z.object({
   name: z.string().trim().min(1).max(120),
   short_description: z.string().trim().max(160).nullish(),
   description: z.string().trim().max(10_000).nullish(),
-  kind: z.enum(['app', 'game']).default('app'),
+  kind: z.enum(PRODUCT_KINDS).default('app'), // app/game/font → กำหนดว่าสินค้าไปโผล่ช่องทางขายไหน (channels/channel.registry.ts)
   requires_uid: z.boolean().default(false),
   status: z
     .enum(['draft', 'active', 'out_of_stock', 'archived'])

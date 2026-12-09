@@ -278,6 +278,19 @@ export const paymentService = {
       throw errors.conflict('not_refundable', 'รายการนี้คืนเงินไม่ได้');
     if (data.amount_satang > payment.amount_satang)
       throw errors.unprocessable('refund_too_much', 'ยอดคืนเกินยอดชำระ');
+    const { data: waitingGame, error: gameError } = await db()
+      .from('order_items')
+      .select('id')
+      .eq('order_id', payment.order_id)
+      .eq('delivery_mode_snapshot', 'provider')
+      .is('delivered_at', null)
+      .limit(1);
+    if (gameError) throw gameError;
+    if (waitingGame?.length)
+      throw errors.conflict(
+        'game_delivery_unsettled',
+        'กรุณาตรวจสอบผลเติมเกมให้เรียบร้อยก่อนคืนเงิน',
+      );
 
     let providerRefundId: string | null = null;
     if (payment.provider === 'omise' && payment.provider_charge_id) {

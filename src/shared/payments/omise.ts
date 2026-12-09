@@ -51,6 +51,9 @@ export interface OmiseClientOptions {
   fetch?: typeof fetch;
 }
 
+type ChargeTarget =
+  { orderId: string; topupId?: never } | { topupId: string; orderId?: never };
+
 export function createOmiseClient({
   secretKey,
   fetch: doFetch = fetch,
@@ -92,7 +95,7 @@ export function createOmiseClient({
     return json as T;
   }
 
-  function baseForm(amountSatang: number, orderId: string) {
+  function baseForm(amountSatang: number, target: ChargeTarget) {
     if (!Number.isSafeInteger(amountSatang) || amountSatang < 2000) {
       // Omise กำหนดยอดขั้นต่ำ 20 บาทสำหรับ THB
       throw new RangeError('ยอดชำระต้องเป็นจำนวนเต็มสตางค์และไม่น้อยกว่า 2000');
@@ -100,18 +103,20 @@ export function createOmiseClient({
     const form = new URLSearchParams();
     form.set('amount', String(amountSatang));
     form.set('currency', 'THB');
-    form.set('metadata[order_id]', orderId);
+    if (target.topupId) form.set('metadata[wallet_topup_id]', target.topupId);
+    else if (target.orderId) form.set('metadata[order_id]', target.orderId);
     return form;
   }
 
   return {
     /** สร้างชาร์จ PromptPay แบบ source + charge ในคำขอเดียว คืน URL รูป QR */
-    async createPromptPayCharge(input: {
-      amountSatang: number;
-      orderId: string;
-      expiresAt?: Date;
-    }) {
-      const form = baseForm(input.amountSatang, input.orderId);
+    async createPromptPayCharge(
+      input: ChargeTarget & {
+        amountSatang: number;
+        expiresAt?: Date;
+      },
+    ) {
+      const form = baseForm(input.amountSatang, input);
       form.set('source[type]', 'promptpay');
       if (input.expiresAt)
         form.set('expires_at', input.expiresAt.toISOString());
@@ -123,12 +128,13 @@ export function createOmiseClient({
     },
 
     /** TrueMoney แบบเด้งไปแอป: ลูกค้าต้องถูกพาไปที่ authorize_uri */
-    async createTrueMoneyCharge(input: {
-      amountSatang: number;
-      orderId: string;
-      returnUri: string;
-    }) {
-      const form = baseForm(input.amountSatang, input.orderId);
+    async createTrueMoneyCharge(
+      input: ChargeTarget & {
+        amountSatang: number;
+        returnUri: string;
+      },
+    ) {
+      const form = baseForm(input.amountSatang, input);
       form.set('source[type]', 'truemoney_jumpapp');
       form.set('return_uri', input.returnUri);
       const charge = await request<OmiseCharge>('POST', '/charges', form);

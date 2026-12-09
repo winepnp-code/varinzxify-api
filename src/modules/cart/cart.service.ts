@@ -2,6 +2,7 @@ import { errors } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
 import { applyClearance, liveClearance } from '../products/clearance';
+import { mockGameDeliveryEnabled } from '../orders/game-delivery';
 
 import { cartRepository } from './cart.repository';
 import { addCartItem, updateCartItem } from './dtos/cart.dto';
@@ -38,16 +39,34 @@ export const cartService = {
     const data = addCartItem.parse(input);
     const { data: variant } = await db()
       .from('product_variants')
-      .select('id, active, product:products(requires_uid, status)')
+      .select(
+        'id, active, delivery_mode, delivery_template, provider_sku, provider_requires_server, product:products(requires_uid, status)',
+      )
       .eq('id', data.variant_id)
       .maybeSingle();
     const v = variant as {
       active: boolean;
+      delivery_mode: string;
+      delivery_template: unknown;
+      provider_sku: string | null;
+      provider_requires_server: boolean;
       product: { requires_uid: boolean; status: string };
     } | null;
     if (!v || !v.active || v.product.status !== 'active')
       throw errors.conflict('variant_unavailable', 'แพ็กเกจนี้ปิดขายแล้ว');
-    if (v.product.requires_uid && !data.player_uid)
+    const game = v.delivery_mode === 'provider';
+    if ((game || v.delivery_template) && !('userId' in owner))
+      throw errors.unauthorized();
+    if (game && (!mockGameDeliveryEnabled() || !v.provider_sku))
+      throw errors.unprocessable(
+        'provider_unavailable',
+        'แพ็กเกจเติมเกมยังไม่เปิดใช้งาน',
+      );
+    if (game && data.quantity !== 1)
+      throw errors.badRequest('รายการเติมเกมสั่งได้ 1 หน่วยต่อ UID และเซิร์ฟเวอร์');
+    if (game && v.provider_requires_server && !data.player_server)
+      throw errors.badRequest('กรุณากรอกเซิร์ฟเวอร์ผู้เล่น');
+    if ((game || v.product.requires_uid) && !data.player_uid)
       throw errors.unprocessable('player_uid_required', 'กรุณากรอก UID ผู้เล่น');
     const cartId = await cartRepository.findOrCreate(owner);
     await cartRepository.upsertLine(
@@ -55,6 +74,8 @@ export const cartService = {
       data.variant_id,
       data.quantity,
       data.player_uid ?? '',
+      game ? (data.player_server ?? '') : '',
+      game ? 1 : 10,
     );
     return this.get(owner);
   },
@@ -63,6 +84,13 @@ export const cartService = {
     const data = updateCartItem.parse(input);
     const cartId = await cartRepository.find(owner);
     if (!cartId) throw errors.notFound('ตะกร้า');
+    if (data.quantity > 1) {
+      const item = (await cartRepository.lines(cartId)).find(
+        (line) => line.id === data.item_id,
+      );
+      if (item?.variant.delivery_mode === 'provider')
+        throw errors.badRequest('รายการเติมเกมสั่งได้ 1 หน่วยต่อ UID และเซิร์ฟเวอร์');
+    }
     await cartRepository.setQuantity(cartId, data.item_id, data.quantity);
     return this.get(owner);
   },

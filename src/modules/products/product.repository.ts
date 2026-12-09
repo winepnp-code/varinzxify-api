@@ -1,6 +1,7 @@
 import { rangeOf, unwrap } from '../../common/http/http';
 import type { ProductVariant, SaleType } from '../../database';
 import { db } from '../../database/supabase.service';
+import { mockGameDeliveryEnabled } from '../orders/game-delivery';
 
 import { applyClearance, storefrontClearance } from './clearance';
 
@@ -98,6 +99,7 @@ export const productRepository = {
       .order('sort', { ascending: true })
       .range(...rangeOf(query));
     if (query.category) req = req.eq('cat.slug', query.category);
+    if (query.kind) req = req.eq('kind', query.kind); // ช่องทางขาย (channels.controller.ts)
     if (query.featured) req = req.eq('is_featured', true);
     if (query.q)
       req = req.textSearch(
@@ -162,7 +164,7 @@ export const productRepository = {
         images:product_images(storage_path, alt, width, height, sort),
         variants:product_variants(id, product_id, code, name, account_type, duration_days, original_price_satang, sale_price_satang,
           delivery_mode, stock_counter, low_stock_threshold, devices, warranty, warranty_days, renewable, active, sort,
-          sale_type, lead_days_min, lead_days_max),
+          sale_type, lead_days_min, lead_days_max, delivery_template, provider_sku, provider_requires_server),
         addons:product_addons(id, name, price_satang, active),
         cat:categories!inner(active)`,
       )
@@ -177,7 +179,11 @@ export const productRepository = {
       'images' | 'variants' | 'addons'
     > & {
       images: (ProductImage & { sort: number })[];
-      variants: ProductVariant[];
+      variants: (ProductVariant & {
+        delivery_template: unknown;
+        provider_sku: string | null;
+        provider_requires_server: boolean;
+      })[];
       addons: {
         id: string;
         name: string;
@@ -204,9 +210,14 @@ export const productRepository = {
         .filter((v) => v.active)
         .sort((a, b) => a.sort - b.sort)
         // ราคาลดของค้างสต๊อก (ถ้ามี) ← clearance.ts
-        .map((v) => ({
+        .map(({ delivery_template, provider_sku, ...v }) => ({
           ...applyClearance(v, cl.live),
           available: available.get(v.id) ?? null,
+          delivery_login_required:
+            Boolean(delivery_template) || v.delivery_mode === 'provider',
+          provider_available:
+            v.delivery_mode !== 'provider' ||
+            Boolean(provider_sku && mockGameDeliveryEnabled()),
         })),
       clearance_badge: cl.settings.badge,
       addons: row.addons

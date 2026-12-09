@@ -2,6 +2,7 @@ export interface CartLine {
   id: string;
   quantity: number;
   player_uid: string;
+  player_server: string;
   variant: {
     id: string;
     name: string;
@@ -9,6 +10,7 @@ export interface CartLine {
     original_price_satang: number | null;
     duration_days: number | null;
     active: boolean;
+    delivery_mode: 'inventory' | 'manual' | 'provider';
     /** ราคาลดของค้างสต๊อก (ใส่ใน cart.service ← products/clearance.ts) */
     clearance?: boolean;
     product: {

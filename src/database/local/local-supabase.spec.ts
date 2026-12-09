@@ -17,9 +17,13 @@ process.env.INVENTORY_ENCRYPTION_KEY ??= Buffer.alloc(32, 7).toString('base64');
 delete process.env.SUPABASE_URL;
 delete process.env.NEXT_PUBLIC_SUPABASE_URL;
 
-const { useMemoryDb } = await import('./local-database');
+const { localDb, useMemoryDb } = await import('./local-database');
+const { resetSchemaCache } = await import('./postgrest');
 const { handleLocalSupabase, localSupabaseUrl } = await import('./gateway');
 const { ROUTES, dispatch } = await import('../../app.module');
+const { runGameDelivery } = await import('../../modules/orders/game-delivery');
+const { reconcileWalletCharge } =
+  await import('../../modules/wallet/wallet-gateway.service');
 
 /** the browser's view: HTTP to /local-supabase without service rights */
 const browser = () =>
@@ -88,12 +92,409 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('local supabase', () => {
+  it('delivers a mixed wallet order with frozen copies and one job per game item', async () => {
+    const previous = process.env.GAME_DELIVERY_MOCK;
+    process.env.GAME_DELIVERY_MOCK = 'true';
+    try {
+      const email = 'delivery-form@test.local';
+      const { data, error } = await browser().auth.signUp({
+        email,
+        password: 'delivery-pass-123',
+      });
+      if (error) throw error;
+      const token = data.session!.access_token;
+      const categories = (await call('GET', '/categories')).body!.data as {
+        id: string;
+      }[];
+      const appTemplate = {
+        fields: [{ key: 'code', label: 'โค้ด', required: true }],
+        text: 'โค้ดเดิม {{code}}',
+      };
+      const created = await call('POST', '/admin/products', adminToken, {
+        category_id: categories[0]!.id,
+        slug: 'test-delivery-form',
+        name: 'แบบฟอร์มส่งมอบ',
+        status: 'active',
+        variants: [
+          {
+            ...VARIANT,
+            code: 'app',
+            delivery_mode: 'inventory',
+            delivery_template: appTemplate,
+          },
+          ...['mock_success', 'mock_slow', 'mock_timeout', 'mock_fail'].map(
+            (sku) => ({
+              ...VARIANT,
+              code: sku,
+              delivery_mode: 'provider',
+              provider_sku: sku,
+              provider_requires_server: true,
+            }),
+          ),
+        ],
+      });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      const product = (await call('GET', '/products/test-delivery-form')).body!
+        .data as { variants: { code: string; id: string }[] };
+      const id = (code: string) =>
+        product.variants.find((variant) => variant.code === code)!.id;
+      const appId = id('app');
+      expect(
+        (
+          await call('POST', '/admin/inventory', adminToken, {
+            variant_id: appId,
+            rows: [{ fields: {} }],
+          })
+        ).status,
+      ).toBe(400);
+      const stock = await call('POST', '/admin/inventory', adminToken, {
+        variant_id: appId,
+        rows: [
+          { fields: { code: '0000123' } },
+          { fields: { code: '0000456' } },
+        ],
+      });
+      expect(stock.status, JSON.stringify(stock.body)).toBeLessThan(300);
+      const database = await localDb();
+      await database.query(
+        'update public.product_variants set delivery_template = $2 where id = $1',
+        [appId, JSON.stringify({ ...appTemplate, text: 'โค้ดใหม่ {{code}}' })],
+      );
+      expect(
+        (await call('POST', '/cart', token, { variant_id: appId, quantity: 2 }))
+          .status,
+      ).toBeLessThan(300);
+      expect(
+        (
+          await call('POST', '/cart', token, {
+            variant_id: id('mock_success'),
+            player_uid: '00012345',
+          })
+        ).status,
+      ).toBe(400);
+      for (const sku of [
+        'mock_success',
+        'mock_slow',
+        'mock_timeout',
+        'mock_fail',
+      ]) {
+        const added = await call('POST', '/cart', token, {
+          variant_id: id(sku),
+          player_uid: '00012345',
+          player_server: 'TH-1',
+        });
+        expect(added.status, JSON.stringify(added.body)).toBeLessThan(300);
+      }
+      await database.query(
+        'update public.profiles set balance_satang = 100000 where id = $1',
+        [data.user!.id],
+      );
+      const checkout = await call('POST', '/orders', token, {
+        payment_method: 'wallet',
+        email,
+        accept_terms: true,
+        idempotency_key: crypto.randomUUID(),
+      });
+      expect(checkout.status, JSON.stringify(checkout.body)).toBeLessThan(300);
+      const { order_id } = checkout.body!.data as { order_id: string };
+      const order = (await call('GET', `/orders/${order_id}`, token)).body!
+        .data as {
+        status: string;
+        items: {
+          id: string;
+          quantity: number;
+          player_uid: string | null;
+          player_server: string | null;
+        }[];
+      };
+      expect(order.status).toBe('processing');
+      expect(
+        order.items
+          .filter((item) => item.player_uid)
+          .map((item) => [item.player_uid, item.player_server]),
+      ).toEqual(Array.from({ length: 4 }, () => ['00012345', 'TH-1']));
+      const appItem = order.items.find((item) => item.quantity === 2)!;
+      const secret = await call(
+        'GET',
+        `/order-items/${appItem.id}/delivery`,
+        token,
+      );
+      expect(secret.body?.data).toMatchObject({
+        secrets: expect.arrayContaining(['โค้ดเดิม 0000123', 'โค้ดเดิม 0000456']),
+        units: expect.arrayContaining([
+          {
+            version: 1,
+            text: 'โค้ดเดิม 0000123',
+            fields: [{ label: 'โค้ด', value: '0000123' }],
+          },
+        ]),
+      });
+      const stranger = await browser().auth.signUp({
+        email: 'delivery-stranger@test.local',
+        password: 'stranger-pass-123',
+      });
+      expect(
+        (
+          await call(
+            'GET',
+            `/order-items/${appItem.id}/delivery`,
+            stranger.data.session!.access_token,
+          )
+        ).status,
+      ).toBe(404);
+      for (let pass = 0; pass < 2; pass++) {
+        await database.exec(
+          "update public.game_delivery_jobs set available_at = now() where status = 'processing'",
+        );
+        await Promise.all([runGameDelivery(), runGameDelivery()]);
+      }
+      const { rows: jobs } = await database.query<{
+        sku: string;
+        status: string;
+        attempts: number;
+      }>(
+        'select i.provider_sku as sku, j.status, j.attempts from public.game_delivery_jobs j join public.order_items i on i.id = j.order_item_id where i.order_id = $1 order by sku',
+        [order_id],
+      );
+      expect(jobs).toEqual([
+        { sku: 'mock_fail', status: 'review', attempts: 1 },
+        { sku: 'mock_slow', status: 'succeeded', attempts: 2 },
+        { sku: 'mock_success', status: 'succeeded', attempts: 1 },
+        { sku: 'mock_timeout', status: 'review', attempts: 3 },
+      ]);
+      expect((await call('GET', '/admin/game-delivery', token)).status).toBe(
+        403,
+      );
+      await expect(
+        database.query(
+          "select public.place_order(null, $1, $2::jsonb, 'bank_transfer')",
+          [email, JSON.stringify([{ variant_id: appId, quantity: 1 }])],
+        ),
+      ).rejects.toThrow('delivery_login_required');
+      expect(
+        (
+          await call('POST', '/cart', token, {
+            variant_id: id('mock_success'),
+            player_uid: '00012345',
+            player_server: 'TH-1',
+          })
+        ).status,
+      ).toBeLessThan(300);
+      const complete = await call('POST', '/orders', token, {
+        payment_method: 'wallet',
+        email,
+        accept_terms: true,
+        idempotency_key: crypto.randomUUID(),
+      });
+      expect(complete.status, JSON.stringify(complete.body)).toBeLessThan(300);
+      const completeId = (complete.body!.data as { order_id: string }).order_id;
+      expect(
+        (await call('GET', `/orders/${completeId}`, token)).body?.data,
+      ).toMatchObject({
+        status: 'delivered',
+        items: [{ game_delivery: { status: 'succeeded' } }],
+      });
+    } finally {
+      const database = await localDb();
+      await database.exec(
+        "update public.products set status = 'archived' where slug = 'test-delivery-form'",
+      );
+      if (previous === undefined) delete process.env.GAME_DELIVERY_MOCK;
+      else process.env.GAME_DELIVERY_MOCK = previous;
+    }
+  });
+
+  it('keeps the wallet available before the gateway table is deployed', async () => {
+    const db = await localDb();
+    await db.exec(
+      'alter table public.wallet_gateway_topups rename to wallet_gateway_topups_fixture',
+    );
+    resetSchemaCache(db);
+    try {
+      const result = await call('GET', '/wallet', adminToken);
+      expect(result.status).toBe(200);
+      expect(result.body?.data).toMatchObject({
+        gateway_topups: [],
+        balance_satang: expect.any(Number),
+      });
+    } finally {
+      await db.exec(
+        'alter table public.wallet_gateway_topups_fixture rename to wallet_gateway_topups',
+      );
+      resetSchemaCache(db);
+    }
+  });
+
+  it('credits verified gateway top-ups once and restricts status to the owner', async () => {
+    const { data, error } = await browser().auth.signUp({
+      email: 'gateway-topup@test.local',
+      password: 'gateway-pass-1234',
+    });
+    if (error) throw error;
+    const user = data.user!.id;
+    const userToken = data.session!.access_token;
+    const db = await localDb();
+    for (const method of ['promptpay', 'truemoney'] as const) {
+      const {
+        rows: [entry],
+      } = await db.query<{ id: string }>(
+        'insert into public.wallet_gateway_topups (user_id, amount_satang, method) values ($1, 5000, $2) returning id',
+        [user, method],
+      );
+      const id = entry!.id;
+      const charge = {
+        object: 'charge',
+        id: `chrg_test_${method}`,
+        livemode: false,
+        amount: 5000,
+        currency: 'THB',
+        status: 'successful',
+        paid: true,
+        authorize_uri: null,
+        failure_code: null,
+        failure_message: null,
+        expires_at: null,
+        metadata: { wallet_topup_id: id },
+        source: {
+          id: 'src_test',
+          type: method === 'truemoney' ? 'truemoney_jumpapp' : method,
+          scannable_code: null,
+        },
+      } as const;
+      await expect(
+        reconcileWalletCharge({ ...charge, amount: 5001 }),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining('wallet_gateway_charge_mismatch'),
+      });
+      await reconcileWalletCharge({
+        ...charge,
+        status: 'pending',
+        paid: false,
+      });
+      await Promise.all([
+        reconcileWalletCharge(charge),
+        reconcileWalletCharge(charge),
+      ]);
+      const endpoint = `/wallet/topups/online/${id}/status`;
+      expect((await call('POST', endpoint, adminToken)).status).toBe(404);
+      expect(
+        (await call('POST', endpoint, userToken)).body?.data,
+      ).toMatchObject({ status: 'approved', method });
+    }
+    const wallet = await call('GET', '/wallet', userToken);
+    expect(wallet.body?.data).toMatchObject({
+      balance_satang: 10000,
+      transactions: [
+        { reason: 'topup', delta_satang: 5000 },
+        { reason: 'topup', delta_satang: 5000 },
+      ],
+    });
+  });
+
+  it('answers customer help questions and protects secretary settings and financial previews', async () => {
+    const { data, error } = await browser().auth.signUp({
+      email: 'secretary-customer@test.local',
+      password: 'secretary-pass-1234',
+    });
+    if (error) throw error;
+    const token = data.session!.access_token;
+    const message = { message: 'ชำระเงินแล้ว แต่สถานะยังไม่เปลี่ยน' };
+    expect(
+      (await call('POST', '/secretary/chat', undefined, message)).status,
+    ).toBe(401);
+    const reply = await call('POST', '/secretary/chat', token, message);
+    expect(reply.status).toBe(200);
+    expect(reply.body?.data).toMatchObject({
+      mode: 'guide',
+      answer: expect.any(String),
+    });
+    expect((await call('GET', '/admin/secretary/work', token)).status).toBe(
+      403,
+    );
+    expect((await call('PUT', '/admin/secretary', token, {})).status).toBe(403);
+    const config = {
+      name: 'น้องทดลอง',
+      provider: 'guide',
+      customer_enabled: true,
+      customer_ai: false,
+    };
+    expect(
+      (await call('PUT', '/admin/secretary', adminToken, config)).status,
+    ).toBe(200);
+    expect((await call('GET', '/secretary')).body?.data).toEqual({
+      name: config.name,
+      enabled: true,
+      ai: false,
+      external: false,
+    });
+    expect(
+      (
+        await call('POST', '/admin/secretary/financial', adminToken, {
+          confirmed: true,
+        })
+      ).body?.error?.code,
+    ).toBe('mfa_required');
+    const work = await call('POST', '/admin/secretary/chat', adminToken, {
+      message: 'วันนี้มีคิวงานอะไรบ้าง',
+    });
+    expect(work.body?.data).toMatchObject({
+      mode: 'work',
+      sources: ['คิวงานหลังบ้าน'],
+    });
+  });
+
   it('admin sign-in gives a super admin with every permission', async () => {
     const me = await call('GET', '/me', adminToken);
     expect(me.status).toBe(200);
     const data = me.body!.data as { roles: string[]; permissions: string[] };
     expect(data.roles).toContain('super_admin');
     expect(data.permissions.length).toBe(19);
+  });
+
+  it('allows Super Admin to grant and revoke back-office access by customer code', async () => {
+    const { data, error } = await browser().auth.signUp({
+      email: 'backoffice@test.local',
+      password: 'backoffice-pass-1234',
+    });
+    if (error) throw error;
+    const token = data.session!.access_token;
+    const db = await localDb();
+    const userId = data.user!.id;
+    const {
+      rows: [profile],
+    } = await db.query<{ customer_code: string }>(
+      'select customer_code from public.profiles where id = $1',
+      [userId],
+    );
+    const roleChange = { customer_code: profile!.customer_code, role: 'admin' };
+
+    expect((await call('GET', '/admin/worklist', token)).status).toBe(403);
+    await db.query(
+      "insert into public.user_roles (user_id, role_code) values ($1, 'staff')",
+      [userId],
+    );
+    expect((await call('GET', '/admin/dashboard', token)).status).toBe(403);
+
+    expect(
+      (
+        await call('POST', '/admin/staff', adminToken, {
+          ...roleChange,
+          grant: true,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await call('GET', '/admin/worklist', token)).status).toBe(200);
+    expect((await call('GET', '/admin/staff', token)).status).toBe(403);
+
+    expect(
+      (
+        await call('POST', '/admin/staff', adminToken, {
+          ...roleChange,
+          grant: false,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await call('GET', '/admin/worklist', token)).status).toBe(403);
   });
 
   it('every GET endpoint without path params answers without a server error', async () => {
@@ -744,23 +1145,58 @@ describe('local supabase', () => {
     expect(theme.status, JSON.stringify(theme.body)).toBe(200);
     // ตั้งค่าหน้าตา & การเคลื่อนไหว: ส่งบางช่องได้ ช่องที่เหลือใช้ค่าเริ่มต้น
     const ui = await call('PUT', '/admin/settings/ui', adminToken, {
-      loader: 'liquid-fill',
+      loader: 'nebula',
       toast_position: 'bottom-right',
       motion: 'calm',
+      button_effect: 'shine',
+      check_effect: 'bounce',
+      menu_icon: 'offset',
+      menu_motion: 'fold',
     });
     expect(ui.status, JSON.stringify(ui.body)).toBe(200);
+    expect((await call('GET', '/settings')).body?.data).toMatchObject({
+      settings: {
+        ui: {
+          loader: 'nebula',
+          button_effect: 'shine',
+          check_effect: 'bounce',
+          menu_icon: 'offset',
+          menu_motion: 'fold',
+        },
+      },
+    });
     expect(
       (await call('PUT', '/admin/settings/ui', adminToken, { motion: 'wild' }))
         .status,
     ).toBe(400);
-    const effects = await call('PUT', '/admin/settings/effects', adminToken, {
+    const effectSettings = {
       enabled: true,
       allow_customer: true,
       schedule: [
         { effect: 'snow', from: '12-01', to: '12-31', label: 'หน้าหนาว' },
       ],
+    };
+    const effects = await call('PUT', '/admin/settings/effects', adminToken, {
+      ...effectSettings,
+      manual_effect: 'krathong',
     });
     expect(effects.status, JSON.stringify(effects.body)).toBe(200);
+    const selected = await call('GET', '/admin/settings/effects', adminToken);
+    expect(selected.body?.data).toMatchObject({
+      ...effectSettings,
+      manual_effect: 'krathong',
+    });
+    const reset = await call('PUT', '/admin/settings/effects', adminToken, {
+      ...effectSettings,
+      manual_effect: null,
+    });
+    expect(reset.status).toBe(200);
+    expect(
+      (await call('GET', '/admin/settings/effects', adminToken)).body?.data,
+    ).toMatchObject({
+      ...effectSettings,
+      manual_effect: null,
+    });
     expect(
       (
         await call('PUT', '/admin/settings/effects', adminToken, {
@@ -1381,6 +1817,82 @@ describe('local supabase', () => {
         .find((s) => s.key === 'stuck_stock')!
         .items.some((i) => i.id === v.old!.id),
     ).toBe(true);
+  });
+
+  // ช่องทางขาย (modules/channels): เปิด/ปิดโหมด, หน้าแรก, สินค้าแยกตามชนิด (เกม/ฟอนต์)
+  it('channels: admin turns modes on/off, picks home, and each catalog lists only its kind', async () => {
+    type Ch = { home: string; items: { key: string; kind: string | null }[] };
+    const list = async () => (await call('GET', '/channels')).body!.data as Ch;
+    // ค่าเริ่มต้นจาก migration: ฟอนต์ปิด ที่เหลือเปิด
+    let ch = await list();
+    expect(ch.home).toBe('shop');
+    expect(ch.items.map((c) => c.key)).toEqual(['shop', 'topup', 'games']);
+    expect((await call('GET', '/channels/fonts/products')).status).toBe(403);
+    expect((await call('GET', '/channels/nope/products')).status).toBe(404);
+    expect((await call('GET', '/channels/topup/products')).status).toBe(404); // ไม่ใช่แคตตาล็อก
+
+    // ตรวจค่าที่ส่งมา: หน้าแรกต้องเป็น key ที่มีจริง
+    const put = (v: object) =>
+      call('PUT', '/admin/settings/channels', adminToken, v);
+    expect((await put({ home: 'casino' })).status).toBe(400);
+    expect(
+      (
+        await put({
+          home: 'fonts',
+          shop: true,
+          topup: true,
+          games: true,
+          fonts: true,
+        })
+      ).status,
+    ).toBe(200);
+    ch = await list();
+    expect(ch.home).toBe('fonts');
+    expect(ch.items.find((c) => c.key === 'fonts')!.kind).toBe('font');
+
+    // สินค้าฟอนต์ไปโผล่เฉพาะช่องทางฟอนต์
+    const cats = (await call('GET', '/categories')).body!.data as {
+      id: string;
+    }[];
+    const created = await call('POST', '/admin/products', adminToken, {
+      category_id: cats[0]!.id,
+      slug: 'thai-font-test',
+      name: 'ฟอนต์ไทยทดสอบ',
+      kind: 'font',
+      status: 'active',
+      variants: [
+        {
+          code: 'personal',
+          name: 'ใช้ส่วนตัว',
+          sale_price_satang: 19900,
+          delivery_mode: 'manual',
+          stock_counter: 100,
+        },
+      ],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const slugs = async (path: string) =>
+      ((await call('GET', path)).body!.data as { slug: string }[]).map(
+        (p) => p.slug,
+      );
+    expect(await slugs('/channels/fonts/products')).toEqual(['thai-font-test']);
+    expect(await slugs('/channels/games/products')).not.toContain(
+      'thai-font-test',
+    );
+    expect(await slugs('/products?kind=font')).toEqual(['thai-font-test']);
+
+    // ปิดระบบกระเป๋าเงิน → ช่องทางเติมเงินหายตาม · ปิดช่องทางหน้าแรก → กลับไปร้านค้า
+    const features = (await call('GET', '/admin/settings/features', adminToken))
+      .body!.data as Record<string, boolean>;
+    await call('PUT', '/admin/settings/features', adminToken, {
+      ...features,
+      wallet: false,
+    });
+    await put({ home: 'fonts', shop: true, topup: true, games: true, fonts: false });
+    ch = await list();
+    expect(ch.home).toBe('shop');
+    expect(ch.items.map((c) => c.key)).toEqual(['shop', 'games']);
+    await call('PUT', '/admin/settings/features', adminToken, features);
   });
 
   it('a browser cannot reach the database or create upload links directly', async () => {

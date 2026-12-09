@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { HOME_SECTIONS } from '../../../database';
+import { CHANNEL_KEYS } from '../../channels/channel.registry';
 
 const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'รูปแบบสีต้องเป็น #RRGGBB');
 const url = z.url().nullable();
@@ -25,6 +26,33 @@ export const CONTACT_TYPES = [
   'custom',
 ] as const;
 
+/**
+ * ธนาคาร/วอลเล็ตที่แอดมินเลือกได้ในบัญชีรับเงิน → ไอคอนและชื่อไทยอยู่ฝั่งเว็บ
+ * (varinzxify-client/src/lib/banks.ts) ต้องมีรหัสครบเท่ากัน
+ */
+export const BANK_CODES = [
+  'kbank',
+  'scb',
+  'bbl',
+  'ktb',
+  'bay',
+  'ttb',
+  'gsb',
+  'baac',
+  'ghb',
+  'uob',
+  'cimb',
+  'kkp',
+  'lhb',
+  'tisco',
+  'icbc',
+  'ibank',
+  'tcrb',
+  'promptpay',
+  'truemoney',
+  'other',
+] as const;
+
 /** เอฟเฟคเทศกาลที่หน้าเว็บวาดได้ */
 export const EFFECTS = [
   'snow',
@@ -47,6 +75,24 @@ export const TOAST_POSITIONS = [
   'bottom-right',
 ] as const;
 export const MOTION_LEVELS = ['full', 'calm', 'off'] as const;
+export const BUTTON_EFFECTS = [
+  'classic',
+  'lift',
+  'shine',
+  'press',
+  'trace',
+  'icon',
+  'tint',
+  'pulse',
+] as const;
+export const CHECK_EFFECTS = [
+  'native',
+  'rounded',
+  'outline',
+  'bounce',
+] as const;
+export const MENU_ICONS = ['classic', 'cross', 'offset', 'compact'] as const;
+export const MENU_MOTIONS = ['slide', 'fold', 'pop', 'stagger'] as const;
 
 export const settingSchemas = {
   // หน้าตา & การเคลื่อนไหว: แอดมินเลือกที่ /admin/settings/ui → เว็บอ่านใน layout.tsx (UiProvider)
@@ -60,6 +106,10 @@ export const settingSchemas = {
     toast_position: z.enum(TOAST_POSITIONS).default('top'),
     toast_duration: z.number().int().min(2000).max(10_000).default(4000),
     motion: z.enum(MOTION_LEVELS).default('full'),
+    button_effect: z.enum(BUTTON_EFFECTS).default('classic'),
+    check_effect: z.enum(CHECK_EFFECTS).default('native'),
+    menu_icon: z.enum(MENU_ICONS).default('classic'),
+    menu_motion: z.enum(MENU_MOTIONS).default('slide'),
     route_progress: z.boolean().default(true),
     overlay_blur: z.boolean().default(true),
   }),
@@ -73,6 +123,15 @@ export const settingSchemas = {
     subtitle: z.string().trim().max(120).default('พร้อมส่งทันที ราคาพิเศษช่วงนี้'),
     badge: z.string().trim().min(1).max(24).default('พร้อมส่งทันที'),
     max_items: z.number().int().min(4).max(24).default(8),
+  }),
+  // ช่องทางขาย / โหมดหน้าเว็บ: แอดมินตั้งที่ /admin/settings/channels
+  // รายชื่อช่องทางอยู่ที่ modules/channels/channel.registry.ts → หน้าเว็บใช้ lib/channels.ts
+  channels: z.object({
+    home: z.enum(CHANNEL_KEYS).default('shop'), // โหมดที่เป็นหน้าแรก (shop = หน้าแรกแบบเดิม)
+    shop: z.boolean().default(true), // ร้านค้า /products
+    topup: z.boolean().default(true), // เติมเงิน /topup
+    games: z.boolean().default(true), // เติมเกม /games
+    fonts: z.boolean().default(false), // ขายฟอนต์ /fonts
   }),
   store: z.object({
     name: z.string().min(1).max(60),
@@ -114,6 +173,7 @@ export const settingSchemas = {
   effects: z.object({
     enabled: z.boolean(),
     allow_customer: z.boolean(),
+    manual_effect: z.enum(EFFECTS).nullable().optional(),
     schedule: z
       .array(
         z.object({
@@ -133,6 +193,52 @@ export const settingSchemas = {
     promptpay: z.boolean(),
     truemoney: z.boolean(),
     bank_transfer: z.boolean(),
+    // บัญชีรับโอนหลายบัญชี: หน้าชำระเงินแสดงพร้อมไอคอนธนาคาร + ปุ่มคัดลอกเลข
+    // และใช้ตรวจบัญชีผู้รับในสลิป (modules/payments/slip-check.ts)
+    // ว่าง = ใช้ bank_name / account_name / account_no ด้านบนแบบเดิม
+    accounts: z
+      .array(
+        z
+          .object({
+            bank: z.enum(BANK_CODES),
+            account_name: z.string().trim().min(1, 'กรอกชื่อบัญชี').max(80),
+            // เก็บเฉพาะตัวเลข: ลูกค้าคัดลอกไปวางในแอปธนาคารได้ทันที
+            account_no: z.string().trim(),
+            note: z.string().trim().max(120).default(''),
+            enabled: z.boolean().default(true),
+          })
+          .transform((account) => {
+            if (account.bank !== 'truemoney') return account;
+            const account_no = account.account_no
+              .normalize('NFKC')
+              .replace(/[๐-๙]/g, (digit) =>
+                String(digit.charCodeAt(0) - 0x0e50),
+              )
+              .replace(/[\s\p{Pd}]/gu, '');
+            return { ...account, account_no };
+          })
+          .superRefine(({ bank, account_no }, ctx) => {
+            const valid =
+              bank === 'truemoney'
+                ? /^\d+$/.test(account_no)
+                : /^\d{6,20}$/.test(account_no);
+            if (!valid)
+              ctx.addIssue({
+                code: 'custom',
+                path: ['account_no'],
+                message:
+                  bank === 'truemoney'
+                    ? 'กรอกเบอร์มือถือ เลขบัตรประชาชน หรือชุดตัวเลขสำหรับ TrueMoney'
+                    : 'เลขบัญชีต้องเป็นตัวเลข 6–20 หลัก',
+              });
+          }),
+      )
+      .max(10)
+      .default([]),
+    // โน้ตกำกับสลิป (ไม่บังคับ): ว่าง = ไม่แสดงปุ่มคัดลอกโน้ต
+    slip_note: z.string().trim().max(200).default(''),
+    // ต่อท้ายโน้ตด้วยเลขคำสั่งซื้อ ช่วยจับคู่สลิปกับออเดอร์
+    slip_note_order_no: z.boolean().default(true),
   }),
   star_rules: z.object({
     satang_per_star: z.number().int().min(100),

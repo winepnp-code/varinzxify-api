@@ -40,8 +40,8 @@ export const cartRepository = {
       await db()
         .from('cart_items')
         .select(
-          `id, quantity, player_uid,
-          variant:product_variants(id, name, sale_price_satang, original_price_satang, duration_days, active,
+          `id, quantity, player_uid, player_server,
+          variant:product_variants(id, name, sale_price_satang, original_price_satang, duration_days, active, delivery_mode,
             product:products(slug, name, requires_uid, status))`,
         )
         .eq('cart_id', cartId)
@@ -55,6 +55,8 @@ export const cartRepository = {
     variantId: string,
     quantity: number,
     playerUid: string,
+    playerServer = '',
+    maximum = 10,
   ) {
     const { data } = await db()
       .from('cart_items')
@@ -62,13 +64,14 @@ export const cartRepository = {
       .eq('cart_id', cartId)
       .eq('variant_id', variantId)
       .eq('player_uid', playerUid)
+      .eq('player_server', playerServer)
       .maybeSingle();
     const current = data as { id: string; quantity: number } | null;
     if (current) {
       unwrap(
         await db()
           .from('cart_items')
-          .update({ quantity: Math.min(10, current.quantity + quantity) })
+          .update({ quantity: Math.min(maximum, current.quantity + quantity) })
           .eq('id', current.id)
           .select('id')
           .single(),
@@ -82,6 +85,7 @@ export const cartRepository = {
             variant_id: variantId,
             quantity,
             player_uid: playerUid,
+            player_server: playerServer,
           })
           .select('id')
           .single(),
@@ -121,6 +125,8 @@ export const cartRepository = {
         line.variant.id,
         line.quantity,
         line.player_uid,
+        line.player_server,
+        line.variant.delivery_mode === 'provider' ? 1 : 10,
       );
     }
     await db().from('carts').delete().eq('id', from);

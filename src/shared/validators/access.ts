@@ -50,6 +50,7 @@ export const SETTING_KEYS = [
   'effects',
   'ui',
   'stock_push',
+  'channels',
   'maintenance',
   'slip_verify',
   'tax',

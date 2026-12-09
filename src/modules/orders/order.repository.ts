@@ -1,15 +1,33 @@
 import { rangeOf, unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
-import type { OrderView } from './types/order.type';
+import { oneGameDelivery } from './game-delivery';
+import type { OrderItemView, OrderView } from './types/order.type';
 
 export const ORDER_VIEW = `id, order_no, kind, email, status, subtotal_satang, discount_satang, amount_satang, payment_method,
   reserved_until, paid_at, delivered_at, created_at, user_id,
-  items:order_items(id, quantity, unit_price_satang, player_uid, delivered_at, delivery_note,
+  items:order_items(id, quantity, unit_price_satang, player_uid, player_server, delivered_at, delivery_note,
+    requires_delivery_login, delivery_mode_snapshot, game_delivery:game_delivery_jobs(status),
     variant:product_variants(name, duration_days, lead_days_min, lead_days_max, product:products(slug, name))),
   payments(id, method, status, qr_url, authorize_uri, expires_at)`;
 
 type Row = OrderView & { user_id: string | null };
+type GameStatus = NonNullable<OrderItemView['game_delivery']>;
+type RawRow = Omit<Row, 'items'> & {
+  items: (Omit<OrderItemView, 'game_delivery'> & {
+    game_delivery: GameStatus | GameStatus[] | null;
+  })[];
+};
+
+function normalizeOrder(row: RawRow): Row {
+  return {
+    ...row,
+    items: row.items.map((item) => ({
+      ...item,
+      game_delivery: oneGameDelivery(item.game_delivery),
+    })),
+  };
+}
 
 export const orderRepository = {
   async placeOrder(args: {
@@ -19,6 +37,8 @@ export const orderRepository = {
       variant_id: string;
       quantity: number;
       player_uid?: string;
+      player_server?: string;
+      provider_test?: boolean;
       renewal_of?: string;
     }[];
     paymentMethod: string;
@@ -46,7 +66,7 @@ export const orderRepository = {
       .eq('id', id)
       .maybeSingle();
     if (error) throw error;
-    return data as unknown as Row | null;
+    return data ? normalizeOrder(data as unknown as RawRow) : null;
   },
 
   async byNoAndEmail(orderNo: string, email: string): Promise<Row | null> {
@@ -57,7 +77,7 @@ export const orderRepository = {
       .eq('email', email.toLowerCase())
       .maybeSingle();
     if (error) throw error;
-    return data as unknown as Row | null;
+    return data ? normalizeOrder(data as unknown as RawRow) : null;
   },
 
   async listForUser(userId: string, page: { page: number; pageSize: number }) {
@@ -68,7 +88,10 @@ export const orderRepository = {
       .order('created_at', { ascending: false })
       .range(...rangeOf(page));
     if (error) throw error;
-    return { items: (data ?? []) as unknown as Row[], total: count ?? 0 };
+    return {
+      items: ((data ?? []) as unknown as RawRow[]).map(normalizeOrder),
+      total: count ?? 0,
+    };
   },
 
   async listAdmin(q: {

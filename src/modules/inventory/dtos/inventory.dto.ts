@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { deliveryFields, type DeliveryTemplate } from './delivery-template';
 
 export const inventoryRow = z.object({
   secret: z.string().trim().min(1, 'ข้อมูลส่งมอบว่าง').max(2000),
@@ -8,8 +9,52 @@ export const inventoryRow = z.object({
 export const inventoryImport = z.object({
   variant_id: z.uuid(),
   batch_label: z.string().trim().max(60).optional(),
-  rows: z.array(inventoryRow).min(1).max(5000),
+  rows: z
+    .array(
+      z.union([
+        z.object({
+          fields: deliveryFields,
+          account_expires_at: z.iso.date().optional(),
+        }),
+        inventoryRow,
+      ]),
+    )
+    .min(1)
+    .max(5000),
 });
+export type InventoryImportInput = z.input<typeof inventoryImport>;
+
+export function parseStructuredInventoryCsv(
+  text: string,
+  template: DeliveryTemplate,
+): InventoryImportInput['rows'] {
+  const [header, ...body] = parseCsv(text.replace(/^\uFEFF/, ''));
+  const keys = header?.map((name) => name.trim()) ?? [];
+  const allowed = new Set(template.fields.map(({ key }) => key));
+  if (
+    keys.length === 0 ||
+    new Set(keys).size !== keys.length ||
+    keys.some((key) => key !== 'account_expires_at' && !allowed.has(key)) ||
+    template.fields.some(({ key, required }) => required && !keys.includes(key))
+  ) {
+    throw new Error('หัวคอลัมน์ CSV ต้องใช้คีย์ตามแบบฟอร์มและมีช่องบังคับครบ');
+  }
+  return body
+    .filter((cells) => cells.some((cell) => cell.trim()))
+    .map((cells, index) => {
+      if (cells.length > keys.length)
+        throw new Error(`แถวที่ ${index + 2} มีข้อมูลเกินจำนวนคอลัมน์`);
+      return {
+        fields: Object.fromEntries(
+          keys.flatMap((key, i) =>
+            key === 'account_expires_at' ? [] : [[key, cells[i] ?? '']],
+          ),
+        ),
+        account_expires_at:
+          cells[keys.indexOf('account_expires_at')]?.trim() || undefined,
+      };
+    });
+}
 
 /**
  * แปลง CSV (หัวคอลัมน์ secret[,account_expires_at]) เป็นแถว — รองรับค่าที่ครอบด้วย " และ "" ภายใน

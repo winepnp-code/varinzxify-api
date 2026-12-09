@@ -3,6 +3,7 @@ import { db } from '../../database/supabase.service';
 import { sendOrderReceipt } from '../../shared/mail/email.service';
 
 import { orderRepository } from './order.repository';
+import { runGameDelivery } from './game-delivery';
 
 /**
  * งานหลังเงินเข้า (เรียกจาก webhook และการอนุมัติสลิป) — ทำซ้ำได้โดยไม่เกิดผลซ้ำ
@@ -13,6 +14,12 @@ import { orderRepository } from './order.repository';
 export async function afterOrderPaid(orderId: string) {
   const order = await orderRepository.byId(orderId);
   if (!order) return;
+  if (order.items.some((item) => item.delivery_mode_snapshot === 'provider')) {
+    await runGameDelivery().catch(() =>
+      logger.warn('game_delivery.pending', { orderId }),
+    );
+    return; // ช่องทางจำลองใช้กับคำสั่งซื้อทดสอบเท่านั้น
+  }
 
   await sendOrderReceipt({
     to: order.email,

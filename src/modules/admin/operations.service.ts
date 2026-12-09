@@ -12,6 +12,7 @@ import {
 import { db } from '../../database/supabase.service';
 import { invalidate } from '../../shared/cache/cache';
 import { sendOrderReceipt } from '../../shared/mail/email.service';
+import { oneGameDelivery } from '../orders/game-delivery';
 import { spentByUser } from '../users/user.service';
 
 import { toCsv } from './csv';
@@ -182,7 +183,7 @@ export const opsService = {
   /* ------------------------------ สต๊อก */
   async inventoryOverview(actor: Actor | null) {
     requirePermission(actor, 'inventory.manage');
-    return unwrap(await db().rpc('inventory_overview')) as {
+    const rows = unwrap(await db().rpc('inventory_overview')) as {
       variant_id: string;
       product_name: string;
       variant_name: string;
@@ -193,6 +194,22 @@ export const opsService = {
       low_stock_threshold: number;
       active: boolean;
     }[];
+    const templates = unwrap(
+      await db()
+        .from('product_variants')
+        .select('id, delivery_template')
+        .not('delivery_template', 'is', null),
+    );
+    const byId = new Map(
+      templates.map((row) => [
+        row.id,
+        row.delivery_template as import('../inventory/dtos/delivery-template').DeliveryTemplate,
+      ]),
+    );
+    return rows.map((row) => ({
+      ...row,
+      delivery_template: byId.get(row.variant_id) ?? null,
+    }));
   },
 
   async setStockCounter(
@@ -245,12 +262,13 @@ export const opsService = {
   /* ------------------------------ คำสั่งซื้อ */
   async orderDetail(actor: Actor | null, id: string) {
     requirePermission(actor, 'orders.manage');
-    return unwrap(
+    const order = unwrap(
       await db()
         .from('orders')
         .select(
           `*, customer:profiles(customer_code, display_name),
-          items:order_items(id, quantity, unit_price_satang, unit_cost_satang, player_uid, delivered_at, delivery_note,
+          items:order_items(id, quantity, unit_price_satang, unit_cost_satang, player_uid, player_server, delivered_at, delivery_note,
+            game_delivery:game_delivery_jobs(status, attempts, provider_reference, review_reason),
             variant:product_variants(name, delivery_mode, product:products(name))),
           payments(id, method, provider, provider_charge_id, status, amount_satang, created_at,
             slips:payment_slips(id, status, storage_path, auto_verified, review_reason, verify_result, created_at)),
@@ -259,7 +277,14 @@ export const opsService = {
         .eq('id', id)
         .single(),
       'คำสั่งซื้อ',
-    ) as Record<string, unknown>;
+    ) as Record<string, unknown> & { items: Record<string, unknown>[] };
+    return {
+      ...order,
+      items: order.items.map((item) => ({
+        ...item,
+        game_delivery: oneGameDelivery(item.game_delivery),
+      })),
+    };
   },
 
   async cancelOrder(actor: Actor | null, id: string) {
@@ -688,6 +713,8 @@ export const opsService = {
     grant: boolean,
   ) {
     const a = requirePermission(actor, 'staff.manage');
+    if (grant && role === 'staff')
+      throw errors.badRequest('กำหนดสิทธิ์หลังบ้านด้วยบทบาท Admin');
     const { data } = await db()
       .from('profiles')
       .select('id')
@@ -704,11 +731,14 @@ export const opsService = {
           .select('user_id'),
       );
     else
-      await db()
-        .from('user_roles')
-        .delete()
-        .eq('user_id', userId)
-        .eq('role_code', role);
+      unwrap(
+        await db()
+          .from('user_roles')
+          .delete()
+          .eq('user_id', userId)
+          .eq('role_code', role)
+          .select('user_id'),
+      );
   },
 
   async permissionMatrix(actor: Actor | null) {
@@ -730,7 +760,9 @@ export const opsService = {
     grant: boolean,
   ) {
     requirePermission(actor, 'staff.manage');
-    const r = z.enum(['admin', 'staff']).parse(role); // super_admin มีทุกสิทธิ์เสมอ แก้ไม่ได้
+    const r = z.literal('admin').parse(role);
+    if (permission === 'staff.manage')
+      throw errors.badRequest('เฉพาะ Super Admin ที่จัดการสิทธิ์หลังบ้านได้');
     if (grant)
       unwrap(
         await db()

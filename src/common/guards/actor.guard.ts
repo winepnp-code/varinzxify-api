@@ -12,6 +12,7 @@ export interface Actor {
   permissions: ReadonlySet<Permission>;
   /** พนักงานที่ยังไม่ยืนยัน 2FA ในเซสชันนี้: สิทธิ์หลังบ้านถูกระงับจนกว่าจะยืนยัน */
   mfaRequired: boolean;
+  aal?: 'aal1' | 'aal2' | null;
 }
 
 /** ค่าเริ่มต้นบังคับ 2FA สำหรับพนักงาน (ปิดได้ชั่วคราวด้วย STAFF_REQUIRE_MFA=false ตอนตั้งค่าครั้งแรก) */
@@ -37,13 +38,22 @@ export async function loadActor(
     role_code: RoleCode;
     roles: { role_permissions: { permission_code: Permission }[] } | null;
   }[];
-  const staff = rows.some((r) => r.role_code !== 'customer');
+  const staff = rows.some(
+    ({ role_code }) => role_code === 'super_admin' || role_code === 'admin',
+  );
   const mfaRequired = staff && staffMfa() && aal !== 'aal2';
   const permissions = new Set<Permission>();
   for (const r of rows) {
-    if (mfaRequired && r.role_code !== 'customer') continue; // ระงับสิทธิ์พนักงานจนกว่าจะผ่าน 2FA
-    for (const p of r.roles?.role_permissions ?? [])
+    if (
+      mfaRequired ||
+      (r.role_code !== 'super_admin' && r.role_code !== 'admin')
+    )
+      continue;
+    for (const p of r.roles?.role_permissions ?? []) {
+      if (p.permission_code === 'staff.manage' && r.role_code !== 'super_admin')
+        continue;
       permissions.add(p.permission_code);
+    }
   }
   return {
     userId,
@@ -51,6 +61,7 @@ export async function loadActor(
     roles: rows.map((r) => r.role_code),
     permissions,
     mfaRequired,
+    aal,
   };
 }
 

@@ -5,6 +5,12 @@ export interface OrderItemView {
   quantity: number;
   unit_price_satang: number;
   player_uid: string | null;
+  player_server?: string | null;
+  requires_delivery_login?: boolean;
+  delivery_mode_snapshot?: 'inventory' | 'manual' | 'provider' | null;
+  game_delivery?: {
+    status: 'queued' | 'processing' | 'succeeded' | 'review';
+  } | null;
   delivered_at: string | null;
   delivery_note: string | null;
   variant: {

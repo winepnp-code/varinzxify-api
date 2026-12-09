@@ -3,6 +3,7 @@ import { errors } from '../../common/http/http';
 import { routes } from '../../common/router/router';
 import { inventoryService } from '../inventory';
 import { orderService } from '../orders';
+import { gameDeliveryQueue, runGameDelivery } from '../orders/game-delivery';
 import { paymentService } from '../payments';
 import { productService } from '../products';
 import { reviewService } from '../reviews';
@@ -22,6 +23,15 @@ import { worklistService } from './worklist.service';
  * hiding menus in the web UI is never what protects these.
  */
 const r = routes('/admin');
+r.get('/game-delivery', async (c) => gameDeliveryQueue(await c.actor()));
+r.post(
+  '/game-delivery/run',
+  async (c) => {
+    requirePermission(await c.actor(), 'orders.manage');
+    return runGameDelivery();
+  },
+  { rate: 'write' },
+);
 
 type Body = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');

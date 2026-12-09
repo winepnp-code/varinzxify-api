@@ -3,7 +3,7 @@ import {
   requireActor,
   requirePermission,
 } from '../../common/guards/actor.guard';
-import { errors } from '../../common/http/http';
+import { errors, unwrap } from '../../common/http/http';
 import { logger } from '../../common/logger/logger';
 import { requireEnv } from '../../config/env.validation';
 import { db } from '../../database/supabase.service';
@@ -12,9 +12,31 @@ import {
   encryptSecret,
 } from '../../shared/security/services/crypto.service';
 
-import { inventoryImport, parseInventoryCsv } from './dtos/inventory.dto';
+import {
+  inventoryImport,
+  parseInventoryCsv,
+  parseStructuredInventoryCsv,
+  type InventoryImportInput,
+} from './dtos/inventory.dto';
+import {
+  deliveryTemplate,
+  formatDelivery,
+  storedDelivery,
+} from './dtos/delivery-template';
 import { inventoryRepository } from './inventory.repository';
 import type { DeliveredSecret } from './types/inventory.type';
+
+async function templateFor(variantId: string) {
+  const variant = unwrap(
+    await db()
+      .from('product_variants')
+      .select('delivery_template')
+      .eq('id', variantId)
+      .single(),
+    'แพ็กเกจ',
+  ) as { delivery_template: unknown };
+  return deliveryTemplate.nullish().parse(variant.delivery_template);
+}
 
 export const inventoryService = {
   /** นำเข้าสต๊อกทีละรายการหรือหลายรายการ — เข้ารหัสก่อนบันทึกทุกแถว */
@@ -22,14 +44,32 @@ export const inventoryService = {
     const a = requirePermission(actor, 'inventory.manage');
     const data = inventoryImport.parse(input);
     const key = requireEnv('INVENTORY_ENCRYPTION_KEY');
+    const template = await templateFor(data.variant_id);
     const inserted = await inventoryRepository.insertMany(
-      data.rows.map((r) => ({
-        variant_id: data.variant_id,
-        secret_ciphertext: encryptSecret(r.secret, key),
-        account_expires_at: r.account_expires_at ?? null,
-        batch_label: data.batch_label ?? null,
-        created_by: a.userId,
-      })),
+      data.rows.map((r, index) => {
+        let secret: string;
+        if ('fields' in r && template) {
+          try {
+            secret = JSON.stringify(formatDelivery(template, r.fields));
+          } catch (error) {
+            throw errors.badRequest(
+              `ชุดที่ ${index + 1} ${error instanceof Error ? error.message : 'ข้อมูลไม่ถูกต้อง'}`,
+            );
+          }
+        } else if ('secret' in r && !template) secret = r.secret;
+        else
+          throw errors.badRequest(
+            template ? 'แพ็กเกจนี้ต้องนำเข้าตามแบบฟอร์ม' : 'แพ็กเกจนี้ยังไม่มีแบบฟอร์ม',
+          );
+        return {
+          variant_id: data.variant_id,
+          secret_ciphertext: encryptSecret(secret, key),
+          structured_delivery: 'fields' in r,
+          account_expires_at: r.account_expires_at ?? null,
+          batch_label: data.batch_label ?? null,
+          created_by: a.userId,
+        };
+      }),
     );
     // ส่งของให้คิวพรีออเดอร์ / รายการที่รอสต๊อกทันที (ตามลำดับเวลาชำระเงิน)
     const { data: fulfilled, error: fulErr } = await db().rpc(
@@ -53,6 +93,22 @@ export const inventoryService = {
     batchLabel?: string,
   ) {
     requirePermission(actor, 'inventory.manage');
+    const template = await templateFor(variantId);
+    if (template) {
+      let rows: InventoryImportInput['rows'];
+      try {
+        rows = parseStructuredInventoryCsv(csv, template);
+      } catch (error) {
+        throw errors.badRequest(
+          error instanceof Error ? error.message : 'รูปแบบ CSV ไม่ถูกต้อง',
+        );
+      }
+      return this.import(actor, {
+        variant_id: variantId,
+        batch_label: batchLabel,
+        rows,
+      });
+    }
     const { rows, errors: rowErrors } = parseInventoryCsv(csv);
     if (rowErrors.length)
       throw errors.badRequest('ไฟล์ CSV มีข้อผิดพลาด', rowErrors.slice(0, 50));
@@ -91,11 +147,18 @@ export const inventoryService = {
         actor: a.userId,
         orderItemId,
       });
+    const units = secrets.map((s) => {
+      const text = decryptSecret(s.secret_ciphertext, key);
+      return s.structured_delivery
+        ? storedDelivery.parse(JSON.parse(text))
+        : { fields: [], text };
+    });
     return {
       order_item_id: item.id,
       product_name: item.variant.product.name,
       variant_name: item.variant.name,
-      secrets: secrets.map((s) => decryptSecret(s.secret_ciphertext, key)),
+      secrets: units.map((unit) => unit.text),
+      units,
       account_expires_at: secrets[0]?.account_expires_at ?? null,
     };
   },
@@ -110,11 +173,27 @@ export const inventoryService = {
     const key = requireEnv('INVENTORY_ENCRYPTION_KEY');
     const { data: item, error } = await db()
       .from('order_items')
-      .select('id, variant_id, order_id')
+      .select(
+        'id, variant_id, order_id, delivered_at, delivery_mode_snapshot, order:orders(paid_at,status)',
+      )
       .eq('id', orderItemId)
       .single();
     if (error || !item) throw errors.notFound('รายการ');
-    const row = item as { id: string; variant_id: string; order_id: string };
+    const row = item as unknown as {
+      id: string;
+      variant_id: string;
+      order_id: string;
+      delivered_at: string | null;
+      delivery_mode_snapshot: string | null;
+      order: { paid_at: string | null; status: string };
+    };
+    if (
+      row.delivery_mode_snapshot === 'provider' ||
+      row.delivered_at ||
+      !row.order.paid_at ||
+      !['processing', 'paid'].includes(row.order.status)
+    )
+      throw errors.conflict('cannot_deliver', 'รายการนี้ส่งมอบด้วยตนเองไม่ได้');
     const { error: insErr } = await db()
       .from('inventory')
       .insert({

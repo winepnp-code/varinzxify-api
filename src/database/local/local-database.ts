@@ -1,9 +1,17 @@
 import { randomBytes, scryptSync } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
 import { join } from 'node:path';
 
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
+
+import { resetSchemaCache } from './postgrest';
 
 /**
  * ฐานข้อมูลสำหรับพัฒนาบนเครื่อง (ใช้เมื่อยังไม่ได้ตั้งค่า SUPABASE_URL)
@@ -14,20 +22,45 @@ import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 export const LOCAL_DATA_DIR =
   process.env.LOCAL_DATA_DIR ?? join(process.cwd(), '.local-data');
 const SUPABASE_DIR = join(process.cwd(), 'supabase');
+const MIGRATIONS_DIR = join(SUPABASE_DIR, 'migrations');
 
 const globalForDb = globalThis as unknown as {
   __localDb?: Promise<PGlite>;
 };
+let migratedForModule: Promise<PGlite> | undefined;
+let migrationsStamp = 0;
+let checkAfter = 0;
 
 /** ฐานข้อมูลตัวเดียวทั้งโปรเซส (รอดจาก hot reload ของ next dev) */
 export function localDb(): Promise<PGlite> {
-  globalForDb.__localDb ??= open();
-  return globalForDb.__localDb;
+  const existing = globalForDb.__localDb;
+  const now = Date.now();
+  if (existing && existing === migratedForModule && now < checkAfter)
+    return existing;
+  checkAfter = now + 1500;
+  const stamp = statSync(MIGRATIONS_DIR).mtimeMs;
+  if (existing && existing === migratedForModule && migrationsStamp === stamp)
+    return existing;
+  migrationsStamp = stamp;
+
+  // เมื่อ Next โหลดโมดูลใหม่ ให้ตรวจ migration บน connection เดิมก่อนตอบ API
+  const checked = existing
+    ? existing.then(async (db) => {
+        await migrate(db);
+        return db;
+      })
+    : open();
+  migratedForModule = globalForDb.__localDb = checked;
+  void checked.catch(() => {
+    if (globalForDb.__localDb === checked) globalForDb.__localDb = existing;
+  });
+  return checked;
 }
 
 /** สำหรับเทสต์: ฐานข้อมูลในหน่วยความจำ */
 export function useMemoryDb(): Promise<PGlite> {
-  globalForDb.__localDb = open('memory://');
+  migrationsStamp = statSync(MIGRATIONS_DIR).mtimeMs;
+  migratedForModule = globalForDb.__localDb = open('memory://');
   return globalForDb.__localDb;
 }
 
@@ -94,15 +127,14 @@ async function migrate(db: PGlite) {
       await db.query<{ name: string }>('select name from local_meta.migrations')
     ).rows.map((r) => r.name),
   );
-  const dir = join(SUPABASE_DIR, 'migrations');
-  const files = readdirSync(dir)
+  const files = readdirSync(MIGRATIONS_DIR)
     .filter((f) => f.endsWith('.sql'))
     .sort();
   const fresh = done.size === 0;
   for (const file of files) {
     if (done.has(file)) continue;
     await db.transaction(async (tx) => {
-      await tx.exec(readFileSync(join(dir, file), 'utf8'));
+      await tx.exec(readFileSync(join(MIGRATIONS_DIR, file), 'utf8'));
       await tx.query('insert into local_meta.migrations (name) values ($1)', [
         file,
       ]);
@@ -112,6 +144,7 @@ async function migrate(db: PGlite) {
     await db.exec(readFileSync(join(SUPABASE_DIR, 'seed.sql'), 'utf8'));
     await seedAdmin(db);
   }
+  resetSchemaCache(db);
 }
 
 export function hashPassword(password: string): string {

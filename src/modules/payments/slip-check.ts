@@ -97,6 +97,7 @@ export async function checkSlip(slipId: string): Promise<SlipCheckOutcome> {
   const pay = ((payRow as { value?: unknown } | null)?.value ?? {}) as {
     account_no?: string;
     promptpay_id?: string;
+    accounts?: { account_no?: string; enabled?: boolean }[];
   };
   if (!verifier || cfg.auto_approve === false) return pending('ตรวจด้วยเจ้าหน้าที่');
 
@@ -154,7 +155,14 @@ export async function checkSlip(slipId: string): Promise<SlipCheckOutcome> {
 
   const decision = acceptSlip(s, {
     expectedAmountSatang: slip.payment.order.amount_satang,
-    receiverAccounts: [pay.account_no ?? '', pay.promptpay_id ?? ''],
+    // บัญชีผู้รับที่ยอมรับ: บัญชีเดิม + พร้อมเพย์ + ทุกบัญชีที่เปิดแสดงในหน้าชำระเงิน
+    receiverAccounts: [
+      pay.account_no ?? '',
+      pay.promptpay_id ?? '',
+      ...(pay.accounts ?? [])
+        .filter((a) => a.enabled !== false)
+        .map((a) => a.account_no ?? ''),
+    ],
     orderCreatedAt: new Date(slip.payment.order.created_at),
     maxAgeMinutes: cfg.max_age_minutes ?? 1440,
   });

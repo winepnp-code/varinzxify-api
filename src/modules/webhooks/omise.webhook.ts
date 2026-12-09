@@ -5,6 +5,7 @@ import { verifyOmiseSignature } from '../../shared/payments';
 import { getOmise } from '../../shared/payments/services/omise.service';
 import { afterOrderPaid } from '../orders/order.fulfillment';
 import { paymentRepository } from '../payments/payment.repository';
+import { reconcileWalletCharge } from '../wallet/wallet-gateway.service';
 
 interface OmiseEvent {
   object: 'event';
@@ -39,6 +40,9 @@ export async function handleOmiseWebhook(request: Request): Promise<Response> {
 
     const payment = await paymentRepository.byChargeId(event.data.id);
     if (!payment) {
+      const charge = await getOmise().retrieveCharge(event.data.id);
+      if (charge.id === event.data.id && (await reconcileWalletCharge(charge)))
+        return json({ ok: true });
       logger.warn('omise.unknown_charge', { charge: event.data.id });
       return json({ ignored: true });
     }

@@ -7,7 +7,10 @@ import {
   encryptSecret,
 } from '../../shared/security/services/crypto.service';
 
-import { parseInventoryCsv } from './dtos/inventory.dto';
+import {
+  parseInventoryCsv,
+  parseStructuredInventoryCsv,
+} from './dtos/inventory.dto';
 
 describe('encryptSecret', () => {
   const key = randomBytes(32).toString('base64');
@@ -35,6 +38,23 @@ describe('encryptSecret', () => {
 });
 
 describe('parseInventoryCsv', () => {
+  it('อ่านโค้ดแบบมีเลขศูนย์นำหน้าและตรวจหัว CSV ตามแม่แบบ', () => {
+    const template = {
+      fields: [{ key: 'code', label: 'โค้ด', required: true }],
+      text: '{{code}}',
+    };
+    expect(
+      parseStructuredInventoryCsv(
+        'code,account_expires_at\n"000,123",2027-01-02',
+        template,
+      ),
+    ).toEqual([
+      { fields: { code: '000,123' }, account_expires_at: '2027-01-02' },
+    ]);
+    expect(() =>
+      parseStructuredInventoryCsv('password\n123', template),
+    ).toThrow('หัวคอลัมน์');
+  });
   it('อ่านคอลัมน์และค่าที่มีจุลภาค/เครื่องหมายคำพูด', () => {
     const csv =
       'secret,account_expires_at\r\n"a@x.com, pass ""1""",2027-01-31\nb@x.com:pw,\n\n';

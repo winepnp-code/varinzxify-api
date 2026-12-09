@@ -37,10 +37,14 @@ export type WorkSectionKey =
   | 'stuck_stock'
   | 'best_sellers';
 
-/** ทีมงานทุกระดับ (มีสิทธิ์หลังบ้านอย่างน้อย 1 อย่าง) */
+/** ตรวจสิทธิ์เข้า Dashboard ก่อนกรองข้อมูลตามสิทธิ์รายเมนู */
 function requireStaff(actor: Actor | null) {
   const a = requireActor(actor);
-  if (a.permissions.size === 0) throw errors.forbidden();
+  if (
+    a.mfaRequired ||
+    !a.roles.some((role) => role === 'super_admin' || role === 'admin')
+  )
+    throw errors.forbidden();
   return a;
 }
 

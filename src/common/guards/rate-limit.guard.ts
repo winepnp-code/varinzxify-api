@@ -11,6 +11,7 @@ export const LIMITS = {
   checkout: { limit: 10, windowSeconds: 60 },
   auth: { limit: 5, windowSeconds: 60 },
   claim: { limit: 5, windowSeconds: 600 },
+  secretary: { limit: 8, windowSeconds: 60 },
   /** การเขียนทั่วไปจากหน้าเว็บ (ตะกร้า รีวิว แจ้งปัญหา แลกรางวัล) */
   write: { limit: 30, windowSeconds: 60 },
   /** อัปโหลด/ส่งสลิป — กันการเดาหรือยิงซ้ำไปยังผู้ให้บริการตรวจสลิป (มีค่าใช้จ่ายต่อครั้ง) */

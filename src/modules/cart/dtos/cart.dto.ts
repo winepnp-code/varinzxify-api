@@ -6,6 +6,7 @@ export const addCartItem = z.object({
   variant_id: z.uuid(),
   quantity: z.number().int().min(1).max(10).default(1),
   player_uid: playerUidSchema.optional(),
+  player_server: z.string().trim().min(1).max(60).optional(),
 });
 
 export const updateCartItem = z.object({
