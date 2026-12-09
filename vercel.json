@@ -18,6 +18,10 @@
       "schedule": "*/15 * * * *"
     },
     {
+      "path": "/api/cron/outbox",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/recheck-slips",
       "schedule": "*/5 * * * *"
     },

@@ -4,6 +4,7 @@ import { db } from '../database/supabase.service';
 import { checkSlip } from '../modules/payments/slip-check';
 import { runWepaySync } from '../modules/game-topup/wepay-sync';
 import { runGameDelivery } from '../modules/orders/game-delivery';
+import { runOutbox } from '../modules/premium/premium.outbox';
 
 /**
  * Background jobs — เรียกผ่าน Vercel Cron (varinzxify-api/vercel.json) ที่ /api/cron/<job>
@@ -19,6 +20,9 @@ export const jobs = {
     if (error) throw error;
     return { released: data as number };
   },
+
+  /** คิวแจ้งเตือน (อีเมลใบเสร็จ + แจ้งเตือนในเว็บ) ที่ส่งไม่สำเร็จ/ยังไม่ส่ง — ทุก 1 นาที (premium/premium.outbox.ts) */
+  outbox: () => runOutbox({ limit: 50 }),
 
   /** หน่วยสต๊อกแอปพรีเมียมในชุดที่เลยวันหมดอายุ → หมดอายุ — ทุก 15 นาที (modules/premium) */
   async 'premium-expire'() {

@@ -3177,6 +3177,156 @@ describe('local supabase', () => {
     await database.exec("update public.products set status = 'archived' where id in (select id from public.products where slug like 'netflix-share%')");
   });
 
+  it('premium phase 2: notify queue survives failures, claim swaps in a replacement, notify a set', async () => {
+    const database = await localDb();
+    const { jobs } = await import('../../jobs');
+    const { outboxHandlers } = await import('../../modules/premium/premium.outbox');
+    const { rows: cat } = await database.query<{ id: string }>(
+      "insert into public.categories (slug, name) values ('premium-p2', 'พรีเมียม 2') returning id",
+    );
+    const { rows: prod } = await database.query<{ id: string }>(
+      "insert into public.products (category_id, slug, name, status) values ($1, 'yt-family', 'YouTube Family', 'active') returning id",
+      [cat[0]!.id],
+    );
+    const productId = prod[0]!.id;
+    const { rows: vr } = await database.query<{ id: string }>(
+      `insert into public.product_variants (product_id, code, name, sale_price_satang, duration_days)
+       values ($1, 'yt30', 'ครอบครัว 30 วัน', 3000, 30) returning id`,
+      [productId],
+    );
+    const variantId = vr[0]!.id;
+    const tpl = await call('POST', '/admin/premium/templates', adminToken, {
+      name: 'YouTube',
+      fields: [
+        { key: 'email', kind: 'email', label: 'อีเมล', required: true },
+        { key: 'password', kind: 'password', label: 'รหัสผ่าน', required: true },
+        { key: 'screen', kind: 'slot', label: 'จอ' },
+        { key: 'expires', kind: 'expires_at', label: 'หมดอายุ' },
+      ],
+    });
+    const templateId = (tpl.body!.data as { id: string }).id;
+    await call('PUT', `/admin/premium/variants/${variantId}/setup`, adminToken, {
+      form_template_id: templateId,
+      expiry_mode: 'fixed',
+      claim_days: 7,
+    });
+    const far = new Date(Date.now() + 120 * 86_400_000).toISOString().slice(0, 16);
+    const saved = await call('POST', '/admin/premium/stock', adminToken, {
+      variant_id: variantId,
+      receipt: { client_key: crypto.randomUUID() },
+      forms: [
+        { client_key: crypto.randomUUID(), values: { email: 'a@yt.test', password: 'PwA', expires: far }, slots: [1, 2] },
+        { client_key: crypto.randomUUID(), values: { email: 'b@yt.test', password: 'PwB', expires: far }, slots: [1] },
+      ],
+    });
+    expect((saved.body!.data as { saved: { ready: number } }).saved.ready).toBe(3);
+    const available = async () =>
+      ((await call('GET', `/premium/products/${productId}`)).body!.data as { available: number }[])[0]!.available;
+
+    const { data: signed } = await browser().auth.signUp({ email: 'p2-buyer@test.local', password: 'premium-pass-123' });
+    const buyer = { token: signed.session!.access_token, id: signed.user!.id };
+    await database.query('update public.profiles set balance_satang = 10000 where id = $1', [buyer.id]);
+
+    // ---- แจ้งเตือนล้มเหลว: ซื้อสำเร็จ ส่งมอบได้ งานค้างในคิวรอลองใหม่ ----
+    const original = outboxHandlers.order_paid!;
+    outboxHandlers.order_paid = () => Promise.reject(new Error('mail server down'));
+    const bought = await call('POST', '/premium/buy', buyer.token, {
+      variant_id: variantId,
+      quantity: 1,
+      idempotency_key: crypto.randomUUID(),
+    });
+    outboxHandlers.order_paid = original;
+    expect(bought.status, JSON.stringify(bought.body)).toBe(201);
+    const orderId = (bought.body!.data as { order_id: string }).order_id;
+    const delivery = async () =>
+      (await call('GET', `/premium/orders/${orderId}/delivery`, buyer.token)).body!.data as {
+        items: { can_claim: boolean; units: { unit_id: string; under_review: boolean; fields: { key: string; value: string }[] }[] }[];
+      };
+    expect((await delivery()).items[0]!.units).toHaveLength(1);
+    const outbox = async () =>
+      (
+        await database.query<{ status: string; attempts: number; last_error: string | null }>(
+          "select status, attempts, last_error from public.outbox where kind = 'order_paid' and ref_id = $1",
+          [orderId],
+        )
+      ).rows[0]!;
+    expect(await outbox()).toMatchObject({ status: 'pending', attempts: 1, last_error: 'mail server down' });
+    const notes = async () =>
+      Number(
+        (
+          await database.query<{ n: string }>(
+            "select count(*) as n from public.notifications where user_id = $1 and link = $2",
+            [buyer.id, `/account/orders/${orderId}`],
+          )
+        ).rows[0]!.n,
+      );
+    expect(await notes()).toBe(0);
+    // ถึงเวลาลองใหม่ → cron outbox ส่งสำเร็จ
+    await database.query("update public.outbox set next_at = now() where ref_id = $1", [orderId]);
+    expect(await jobs.outbox()).toMatchObject({ done: 1, failed: 0 });
+    expect(await outbox()).toMatchObject({ status: 'done', attempts: 2 });
+    expect(await notes()).toBe(1);
+    expect(await jobs.outbox()).toMatchObject({ done: 0 }); // ไม่ส่งซ้ำ
+
+    // ---- แจ้งเคลม: หน่วยเดิมรอตรวจ + ได้หน่วยทดแทนจากชุดอื่นทันที ----
+    const first = (await delivery()).items[0]!;
+    expect(first.can_claim).toBe(true);
+    const firstUnit = first.units[0]!;
+    const firstEmail = firstUnit.fields.find((f) => f.key === 'email')!.value;
+    const { data: other } = await browser().auth.signUp({ email: 'p2-other@test.local', password: 'premium-pass-123' });
+    expect(
+      (await call('POST', `/premium/units/${firstUnit.unit_id}/claim`, other.session!.access_token, { reason: 'ขอดูหน่อย' })).status,
+    ).toBe(404);
+    const claim = await call('POST', `/premium/units/${firstUnit.unit_id}/claim`, buyer.token, { reason: 'รหัสผ่านถูกเปลี่ยน' });
+    expect(claim.status, JSON.stringify(claim.body)).toBe(201);
+    expect(claim.body!.data).toMatchObject({ replaced: true });
+    const afterClaim = (await delivery()).items[0]!.units;
+    expect(afterClaim.map((u) => u.under_review)).toEqual([false, true]);
+    // หน่วยทดแทนมาจากชุดอื่นก่อน (อีเมลบัญชีคนละตัว)
+    expect(afterClaim[0]!.fields.find((f) => f.key === 'email')!.value).not.toBe(firstEmail);
+    expect(afterClaim[1]!.fields).toEqual([]); // หน่วยที่แจ้งเคลมไม่แสดงค่าเดิม
+    expect(await available()).toBe(1);
+    expect(
+      (await call('POST', `/premium/units/${firstUnit.unit_id}/claim`, buyer.token, { reason: 'ซ้ำ' })).body?.error?.code,
+    ).toBe('claim_exists');
+    const { rows: claims } = await database.query<{ status: string }>(
+      'select c.status from public.warranty_claims c join public.order_items oi on oi.id = c.order_item_id where oi.order_id = $1',
+      [orderId],
+    );
+    expect(claims.map((c) => c.status)).toEqual(['replaced']);
+
+    // เคลมหน่วยทดแทน → ได้หน่วยสุดท้าย · เคลมอีกครั้งตอนของหมด → รอทีมงาน (ไม่ทดแทน)
+    const second = await call('POST', `/premium/units/${afterClaim[0]!.unit_id}/claim`, buyer.token, { reason: 'เข้าไม่ได้' });
+    expect(second.body!.data).toMatchObject({ replaced: true });
+    expect(await available()).toBe(0);
+    const third = (await delivery()).items[0]!.units[0]!;
+    const noStock = await call('POST', `/premium/units/${third.unit_id}/claim`, buyer.token, { reason: 'ยังเข้าไม่ได้' });
+    expect(noStock.body!.data).toMatchObject({ replaced: false });
+    expect((await delivery()).items[0]!.units.every((u) => u.under_review)).toBe(true);
+
+    // ---- แจ้งลูกค้าทั้งชุด (ชุดแรกมีออเดอร์นี้ออเดอร์เดียว แม้ได้ 2 หน่วย) ----
+    const units = (await call('GET', `/admin/premium/units?variant=${variantId}`, adminToken)).body!.data as {
+      sets: { id: string; form_no: number }[];
+    };
+    // ชุดของหน่วยแรกที่ซื้อ: ได้ 2 หน่วยในออเดอร์เดียว (หน่วยแรก + หน่วยทดแทนรอบที่สอง)
+    const setA = units.sets.find((x) => x.form_no === (firstEmail === 'a@yt.test' ? 1 : 2))!;
+    const notified = await call('POST', `/admin/premium/sets/${setA.id}/notify`, adminToken, {
+      title: 'บัญชี YouTube มีปัญหา',
+      message: 'ทีมงานกำลังแก้ไข ขออภัยในความไม่สะดวก',
+    });
+    expect(notified.body!.data).toMatchObject({ notified: 1 });
+    expect((await call('POST', `/admin/premium/sets/${setA.id}/notify`, buyer.token, { title: 'x', message: 'y' })).status).toBe(403);
+
+    // พ้นระยะเคลม → ปฏิเสธ
+    await database.query("update public.orders set paid_at = now() - interval '8 days' where id = $1", [orderId]);
+    expect((await delivery()).items[0]!.can_claim).toBe(false);
+    await database.query("update public.inventory set status = 'delivered' where id = $1", [third.unit_id]);
+    expect(
+      (await call('POST', `/premium/units/${third.unit_id}/claim`, buyer.token, { reason: 'ช้าไป' })).body?.error?.code,
+    ).toBe('claim_closed');
+    await database.exec("update public.products set status = 'archived' where slug = 'yt-family'");
+  });
+
   it('wePAY connection set in back office: encrypted, locked on save, unlock needs owner + phrase', async () => {
     const { clearWepayCredentialsCache } =
       await import('../../modules/game-topup/wepay.credentials');

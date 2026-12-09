@@ -11,7 +11,8 @@ import { runGameDelivery } from './game-delivery';
  * 2) แจ้งเตือนในระบบ
  * 3) สินค้าโหมด provider (เติมเกม) → คิวส่งให้ผู้ให้บริการ (ดู jobs/deliver-provider)
  */
-export async function afterOrderPaid(orderId: string) {
+export async function afterOrderPaid(orderId: string, opts: { strict?: boolean } = {}) {
+  // strict = โยนข้อผิดพลาดออกไป (คิว outbox จะลองใหม่ → premium/premium.outbox.ts) · ปกติ = log แล้วไปต่อ
   const order = await orderRepository.byId(orderId);
   if (!order) return;
   if (order.items.some((item) => item.delivery_mode_snapshot === 'provider')) {
@@ -30,11 +31,14 @@ export async function afterOrderPaid(orderId: string) {
       name: `${i.variant.product.name} · ${i.variant.name}`,
       quantity: i.quantity,
     })),
-  }).catch((err) => logger.error('receipt.failed', { orderId, err }));
+  }).catch((err) => {
+    logger.error('receipt.failed', { orderId, err });
+    if (opts.strict) throw err;
+  });
 
   if (order.user_id) {
     const delivered = order.status === 'delivered';
-    await db()
+    const { error } = await db()
       .from('notifications')
       .insert({
         user_id: order.user_id,
@@ -47,5 +51,6 @@ export async function afterOrderPaid(orderId: string) {
           : 'ทีมงานกำลังเตรียมส่งมอบ จะแจ้งเตือนอีกครั้งเมื่อเสร็จ',
         link: `/account/orders/${order.id}`,
       });
+    if (error && opts.strict) throw error;
   }
 }

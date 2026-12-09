@@ -8,6 +8,7 @@ import { premiumKinds, premiumService } from './premium.service';
  *   GET  /api/v1/premium/products/:id            ข้อมูลก่อนซื้อของแพ็กเกจพรีเมียมในสินค้า (สาธารณะ ไม่มีค่าความลับ)
  *   POST /api/v1/premium/buy                     ซื้อทันทีด้วยยอดเงิน { variant_id, quantity, inputs, idempotency_key }
  *   GET  /api/v1/premium/orders/:id/delivery     ข้อมูลรับสินค้าทั้งออเดอร์ (เจ้าของ/แอดมิน orders.manage · คนอื่น 404)
+ *   POST /api/v1/premium/units/:id/claim         แจ้งเคลมหน่วย { reason } → ส่งหน่วยทดแทนอัตโนมัติถ้ามีของ (เจ้าของเท่านั้น)
  * หลังบ้าน:
  *   GET  /api/v1/admin/premium/kinds                      ชนิดช่องที่ใช้ได้
  *   GET|POST /api/v1/admin/premium/templates              แม่แบบฟอร์ม (products.manage)
@@ -19,6 +20,7 @@ import { premiumKinds, premiumService } from './premium.service';
  *   GET  /api/v1/admin/premium/units?variant=&receipt=&status=&expires_before=   หน่วยรายจอ
  *   GET|PUT /api/v1/admin/premium/sets/:id                ดู/แก้ชุด
  *   POST /api/v1/admin/premium/sets/:id/pause             พักขาย/เปิดขายทั้งชุด + ออเดอร์ที่ได้รับผลกระทบ
+ *   POST /api/v1/admin/premium/sets/:id/notify            แจ้งเตือนลูกค้าทุกคนที่ได้หน่วยจากชุดนี้ { title, message }
  *   POST /api/v1/admin/premium/products/:id/copy          คัดลอกสินค้าเป็นร่าง
  * คลังกฎใช้ทรัพยากรหลังบ้านทั่วไป: /api/v1/admin/resources/rule_sets (admin/resources.ts)
  */
@@ -32,6 +34,17 @@ r.post(
 );
 r.get('/premium/orders/:id/delivery', async (c) =>
   premiumService.delivery(await c.actor(), c.param('id')),
+);
+
+r.post(
+  '/premium/units/:id/claim',
+  async (c) => premiumService.claim(await c.actor(), c.param('id'), await c.body(), c.ip),
+  { status: 201 },
+);
+r.post(
+  '/admin/premium/sets/:id/notify',
+  async (c) => premiumService.notifySet(await c.actor(), c.param('id'), await c.body()),
+  { rate: 'write' },
 );
 
 r.get('/admin/premium/kinds', async () => premiumKinds());

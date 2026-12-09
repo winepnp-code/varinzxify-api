@@ -125,6 +125,17 @@ export const setPauseInput = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
+/** POST /admin/premium/sets/:id/notify — แจ้งลูกค้าทุกคนที่ได้หน่วยจากชุดนี้ (แจ้งเตือนในเว็บ) */
+export const setNotifyInput = z.object({
+  title: z.string().trim().min(1).max(120),
+  message: z.string().trim().min(1).max(1000),
+});
+
+/** POST /premium/units/:id/claim — ลูกค้าแจ้งว่าหน่วยที่ได้รับใช้งานไม่ได้ */
+export const unitClaimInput = z.object({
+  reason: z.string().trim().min(3, 'กรุณาบอกอาการสั้นๆ').max(1000),
+});
+
 /** POST /premium/buy — ซื้อทันทีด้วยยอดเงิน (idempotency_key ใหม่ต่อการตั้งใจซื้อ 1 ครั้ง) */
 export const buyNowInput = z.object({
   variant_id: z.uuid(),

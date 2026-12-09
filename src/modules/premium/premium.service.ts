@@ -12,7 +12,6 @@ import {
   decryptSecret,
   encryptSecret,
 } from '../../shared/security/services/crypto.service';
-import { afterOrderPaid } from '../orders/order.fulfillment';
 
 import {
   buyNowInput,
@@ -20,12 +19,15 @@ import {
   formTemplateInput,
   isSecretKind,
   premiumUnitPayload,
+  setNotifyInput,
   setPauseInput,
   setUpdateInput,
   stockSaveInput,
   type TemplateField,
+  unitClaimInput,
   variantSetupInput,
 } from './dtos/premium.dto';
+import { runOutbox } from './premium.outbox';
 import { buildUnits, type StockForm } from './premium.stock';
 
 /**
@@ -441,6 +443,47 @@ export const premiumService = {
     return { units: moved.length, affected_orders: await this.affectedOrders(setId) };
   },
 
+  /** แจ้งลูกค้าทุกคนที่เคยได้หน่วยจากชุดนี้ (แจ้งเตือนในเว็บ ลิงก์ไปออเดอร์) — ข้อความไม่ใส่ค่าความลับ */
+  async notifySet(actor: Actor | null, setId: string, input: unknown) {
+    const a = requirePermission(actor, 'inventory.manage');
+    const data = setNotifyInput.parse(input);
+    const { data: units } = await db()
+      .from('inventory')
+      .select('id, delivered_order_item_id')
+      .eq('set_id', setId)
+      .not('delivered_order_item_id', 'is', null);
+    const rows = (units ?? []) as { id: string; delivered_order_item_id: string }[];
+    if (!rows.length) return { notified: 0 };
+    const { data: items } = await db()
+      .from('order_items')
+      .select('id, order:orders(id, user_id)')
+      .in('id', [...new Set(rows.map((r) => r.delivered_order_item_id))]);
+    // 1 ออเดอร์ = 1 แจ้งเตือน (ลูกค้าที่ซื้อหลายจอในชุดเดียวกันไม่ได้หลายข้อความ)
+    const orders = new Map<string, string>();
+    for (const it of (items ?? []) as unknown as { order: { id: string; user_id: string | null } }[])
+      if (it.order?.user_id) orders.set(it.order.id, it.order.user_id);
+    if (orders.size)
+      unwrap(
+        await db()
+          .from('notifications')
+          .insert(
+            [...orders].map(([orderId, userId]) => ({
+              user_id: userId,
+              type: 'order',
+              title: data.title,
+              body: data.message,
+              link: `/account/orders/${orderId}`,
+            })),
+          )
+          .select('id'),
+      );
+    await db()
+      .from('inventory_events')
+      .insert(rows.map((r) => ({ inventory_id: r.id, set_id: setId, kind: 'notified', note: data.title, actor_id: a.userId })));
+    logger.info('premium.set_notified', { actor: a.userId, set: setId, orders: orders.size });
+    return { notified: orders.size };
+  },
+
   async affectedOrders(setId: string) {
     const { data } = await db()
       .from('inventory')
@@ -602,10 +645,27 @@ export const premiumService = {
     if (order.user_id !== a.userId) throw errors.notFound('คำสั่งซื้อ');
     if (!result!.existing) {
       logger.info('premium.bought', { user: a.userId, order: order.id, variant: data.variant_id, qty: data.quantity });
-      // อีเมล/แจ้งเตือน: ล้มเหลวได้โดยไม่กระทบเงิน/สต๊อก (ลูกค้ายังรับสินค้าผ่านเว็บได้)
-      await afterOrderPaid(order.id).catch((err) => logger.warn('premium.notify_failed', { order: order.id, err: String(err) }));
+      // อีเมล/แจ้งเตือน: อยู่ในคิว outbox แล้ว (ใส่ในธุรกรรมซื้อ) → ส่งทันทีถ้าทำได้ ไม่ได้ก็ให้ cron ลองใหม่
+      // ล้มเหลวไม่กระทบเงิน/สต๊อก ลูกค้ายังรับสินค้าผ่านเว็บได้ (premium.outbox.ts)
+      await runOutbox({ ref: order.id, limit: 1 }).catch((err) =>
+        logger.warn('premium.notify_deferred', { order: order.id, err: String(err) }),
+      );
     }
     return { order_id: order.id, order_no: order.order_no, status: order.status, amount_satang: order.amount_satang, existing: result!.existing };
+  },
+
+  /** POST /premium/units/:id/claim — แจ้งเคลม: หน่วยเดิมรอตรวจ + ส่งหน่วยทดแทนอัตโนมัติถ้ามีของ (DB premium_claim_unit) */
+  async claim(actor: Actor | null, unitId: string, input: unknown, ip: string) {
+    const a = requireActor(actor);
+    const limit = await rateLimit('write', a.userId ?? ip);
+    if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
+    const data = unitClaimInput.parse(input);
+    if (!UUID.test(unitId)) throw errors.notFound('รายการ');
+    const res = unwrap(
+      await db().rpc('premium_claim_unit', { p_user: a.userId, p_unit: unitId, p_reason: data.reason }),
+    ) as { ticket_no: string; replaced: boolean; replacement_id: string | null; order_id: string };
+    logger.info('premium.claimed', { user: a.userId, unit: unitId, replaced: res.replaced });
+    return { ticket_no: res.ticket_no, replaced: res.replaced, order_id: res.order_id };
   },
 
   /** GET /premium/orders/:id/delivery — ข้อมูลรับสินค้าทั้งออเดอร์ (เจ้าของ หรือแอดมิน orders.manage) */
@@ -649,9 +709,9 @@ export const premiumService = {
           const { data: units } = delivered
             ? await db()
                 .from('inventory')
-                .select('id, slot, secret_ciphertext, account_expires_at')
+                .select('id, slot, status, secret_ciphertext, account_expires_at')
                 .eq('delivered_order_item_id', it.id)
-                .eq('status', 'delivered')
+                .in('status', ['delivered', 'review'])
                 .order('slot', { ascending: true })
                 .order('created_at')
             : { data: [] };
@@ -669,13 +729,26 @@ export const premiumService = {
                 ? new Date(new Date(order.paid_at).getTime() + it.snapshot.claim_days * 86_400_000).toISOString()
                 : null,
             rules: it.snapshot.rules.filter((r) => r.phase === 'after' || r.phase === 'both'),
-            units: ((units ?? []) as { id: string; slot: number | null; secret_ciphertext: string; account_expires_at: string | null }[]).map(
-              (u, n) => {
-                const p = premiumUnitPayload.parse(JSON.parse(decryptSecret(u.secret_ciphertext, key())));
+            // แจ้งเคลมได้ถึงเมื่อไร (ปุ่มแจ้งเคลมในการ์ด)
+            can_claim: Boolean(
+              it.snapshot.claim_days && order.paid_at &&
+                new Date(order.paid_at).getTime() + it.snapshot.claim_days * 86_400_000 > Date.now(),
+            ),
+            // หน่วยที่ใช้งานได้ก่อน · หน่วยที่แจ้งเคลมแล้ว (review) ไว้ท้าย ไม่แสดงค่าเดิม
+            units: (
+              (units ?? []) as { id: string; slot: number | null; status: string; secret_ciphertext: string; account_expires_at: string | null }[]
+            )
+              .sort((x, y) => Number(x.status === 'review') - Number(y.status === 'review'))
+              .map((u, n) => {
+                const review = u.status === 'review';
+                const p = review
+                  ? { fields: [] as { key?: string; kind?: string; label: string; value: string }[] }
+                  : premiumUnitPayload.parse(JSON.parse(decryptSecret(u.secret_ciphertext, key())));
                 return {
                   unit_id: u.id,
                   no: n + 1,
                   slot: u.slot,
+                  under_review: review,
                   account_expires_at: u.account_expires_at,
                   fields: p.fields.map((f) => ({
                     key: f.key ?? '',
@@ -685,8 +758,7 @@ export const premiumService = {
                     secret: secretKeys.has(f.key ?? '') || isSecretKind(f.kind ?? ''),
                   })),
                 };
-              },
-            ),
+              }),
           };
         }),
       ),
