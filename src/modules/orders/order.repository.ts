@@ -1,4 +1,4 @@
-import { rangeOf, unwrap } from '../../common/http/http';
+import { errors, rangeOf, unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
 import { oneGameDelivery } from './game-delivery';
@@ -8,7 +8,7 @@ export const ORDER_VIEW = `id, order_no, kind, email, status, subtotal_satang, d
   reserved_until, paid_at, delivered_at, created_at, user_id,
   items:order_items(id, quantity, unit_price_satang, player_uid, player_server, delivered_at, delivery_note,
     requires_delivery_login, delivery_mode_snapshot, game_delivery:game_delivery_jobs(status),
-    variant:product_variants(name, duration_days, lead_days_min, lead_days_max, product:products(slug, name))),
+    variant:product_variants(name, duration_days, lead_days_min, lead_days_max, form_template_id, product:products(slug, name))),
   payments(id, method, status, qr_url, authorize_uri, expires_at)`;
 
 type Row = OrderView & { user_id: string | null };
@@ -47,6 +47,18 @@ export const orderRepository = {
     idempotencyKey: string;
     holdMinutes: number;
   }): Promise<string> {
+    // แพ็กเกจแอปพรีเมียม (มีแม่แบบฟอร์ม) ขายผ่าน "ซื้อทันที" เท่านั้น — เส้นทางตะกร้านี้จองสต๊อก 15 นาที (modules/premium)
+    const { data: premium } = await db()
+      .from('product_variants')
+      .select('id')
+      .in('id', args.items.map((i) => i.variant_id))
+      .not('form_template_id', 'is', null)
+      .limit(1);
+    if (premium?.length)
+      throw errors.unprocessable(
+        'premium_buy_now_only',
+        'แพ็กเกจแอปพรีเมียมซื้อได้ด้วยปุ่ม "ซื้อทันที" ที่หน้าสินค้า กรุณานำออกจากตะกร้า',
+      );
     return unwrap(
       await db().rpc('place_order', {
         p_user: args.userId,

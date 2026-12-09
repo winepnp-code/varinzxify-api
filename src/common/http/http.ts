@@ -88,6 +88,14 @@ const DB_ERRORS: Record<string, [number, string]> = {
   provider_locked: [409, 'การเชื่อมต่อถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข'],
   // กล่องอีเมลรับรหัส (migrations/20261218000000_mail_codes.sql → mail_inbox_guard)
   mail_inbox_locked: [409, 'กล่องอีเมลถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข'],
+  // ซื้อทันที แอปพรีเมียม (migrations/20261220000100_premium_stock.sql → buy_now)
+  not_instant: [422, 'แพ็กเกจนี้ไม่ได้ขายแบบซื้อทันที'],
+  idempotency_required: [400, 'คำขอไม่สมบูรณ์ กรุณากดซื้อใหม่'],
+  login_required: [401, 'กรุณาเข้าสู่ระบบก่อนซื้อ'],
+  payment_failed: [409, 'ชำระเงินไม่สำเร็จ ยังไม่มีการหักเงิน'],
+  delivery_failed: [409, 'ส่งมอบสินค้าไม่สำเร็จ ยังไม่มีการหักเงิน'],
+  receipt_mismatch: [409, 'รอบรับเข้านี้เป็นของแพ็กเกจอื่น'],
+  premium_buy_now_only: [422, 'แพ็กเกจนี้ซื้อได้ด้วยปุ่ม "ซื้อทันที" ที่หน้าสินค้าเท่านั้น'],
 };
 
 export function fromDbError(

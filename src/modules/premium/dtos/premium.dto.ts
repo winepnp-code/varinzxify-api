@@ -1,0 +1,150 @@
+import { z } from 'zod';
+
+/**
+ * ชนิดช่องของแม่แบบฟอร์มแอปพรีเมียม (หน้าเว็บมีชื่อไทย/ไอคอนของตัวเองใน lib/premium.ts — ต้องตรงกัน)
+ *   secret = ค่าความลับ แสดงเฉพาะเจ้าของออเดอร์/แอดมิน และไม่คัดลอกเมื่อ "คัดลอกฟอร์ม"
+ */
+export const FIELD_KINDS = {
+  email: { label: 'อีเมล', secret: false, buyer: true },
+  password: { label: 'รหัสผ่าน', secret: true, buyer: false },
+  slot: { label: 'จอ/ที่', secret: false, buyer: false },
+  pin: { label: 'PIN', secret: true, buyer: false },
+  expires_at: { label: 'วันและเวลาหมดอายุ', secret: false, buyer: false },
+  invite_link: { label: 'ลิงก์เชิญ', secret: true, buyer: false },
+  code: { label: 'โค้ดเปิดใช้งาน', secret: true, buyer: false },
+  note: { label: 'หมายเหตุสำหรับลูกค้า', secret: false, buyer: true },
+  text: { label: 'ข้อความ', secret: false, buyer: true },
+} as const;
+export type FieldKind = keyof typeof FIELD_KINDS;
+export const FIELD_KIND_KEYS = Object.keys(FIELD_KINDS) as [
+  FieldKind,
+  ...FieldKind[],
+];
+export const isSecretKind = (k: string) =>
+  FIELD_KINDS[k as FieldKind]?.secret ?? false;
+
+/**
+ * 1 ช่องของแม่แบบ
+ *   audience: stock = แอดมินกรอกตอนเพิ่มสต๊อก · buyer = ลูกค้ากรอกก่อนซื้อ (เช่น อีเมลลูกค้าสำหรับเปิดสิทธิ์)
+ *   deliver : ช่อง stock ที่ส่งให้ลูกค้าหลังซื้อ (ปิด = ใช้ในหลังบ้านเท่านั้น)
+ *   per_slot: PIN แยกตามจอ
+ */
+export const templateField = z.object({
+  key: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/, 'คีย์ใช้ a-z 0-9 _'),
+  kind: z.enum(FIELD_KIND_KEYS),
+  label: z.string().trim().min(1).max(60),
+  required: z.boolean().default(false),
+  audience: z.enum(['stock', 'buyer']).default('stock'),
+  deliver: z.boolean().default(true),
+  per_slot: z.boolean().default(false),
+});
+export type TemplateField = z.infer<typeof templateField>;
+
+export const formTemplateInput = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    fields: z.array(templateField).min(1).max(20),
+  })
+  .superRefine(({ fields }, ctx) => {
+    const keys = new Set(fields.map((f) => f.key));
+    if (keys.size !== fields.length)
+      ctx.addIssue({ code: 'custom', path: ['fields'], message: 'คีย์ช่องซ้ำกัน' });
+    for (const kind of ['slot', 'expires_at'] as const)
+      if (fields.filter((f) => f.kind === kind).length > 1)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['fields'],
+          message: `มีช่อง "${FIELD_KINDS[kind].label}" ได้ช่องเดียว`,
+        });
+    fields.forEach((f, i) => {
+      if (f.audience === 'buyer' && !FIELD_KINDS[f.kind].buyer)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['fields', i, 'audience'],
+          message: `ช่อง "${f.label}" ให้ลูกค้ากรอกไม่ได้`,
+        });
+      if (f.per_slot && f.kind !== 'pin')
+        ctx.addIssue({
+          code: 'custom',
+          path: ['fields', i, 'per_slot'],
+          message: 'แยกตามจอได้เฉพาะช่อง PIN',
+        });
+    });
+  });
+export type FormTemplateInput = z.input<typeof formTemplateInput>;
+
+/** PUT /admin/premium/variants/:id/setup — ผูกแพ็กเกจกับแม่แบบ + กฎ (เรียงตามลำดับที่ส่ง) */
+export const variantSetupInput = z.object({
+  form_template_id: z.uuid().nullable(),
+  rule_set_ids: z.array(z.uuid()).max(20).default([]),
+  expiry_mode: z.enum(['none', 'fixed', 'from_paid']).default('none'),
+  claim_days: z.number().int().min(0).max(365).nullable().default(null),
+});
+
+const slotNo = z.number().int().min(1).max(10);
+const clientKey = z.string().min(8).max(100);
+
+/** 1 ฟอร์ม = 1 ชุด · slots ว่าง = "ไม่มีหมายเลขจอ" (สร้าง 1 หน่วย) */
+export const stockFormInput = z
+  .object({
+    client_key: clientKey,
+    values: z.record(z.string(), z.string().max(2000)).default({}),
+    slots: z.array(slotNo).max(10).default([]),
+    pins: z.record(z.string(), z.string().max(60)).default({}),
+  })
+  .refine((f) => new Set(f.slots).size === f.slots.length, {
+    message: 'เลือกจอซ้ำในฟอร์มเดียวกัน',
+    path: ['slots'],
+  });
+
+/** POST /admin/premium/stock — เพิ่มสต๊อกหลายฟอร์มในรอบรับเข้าเดียว (dry_run = ดูสรุปก่อนบันทึก) */
+export const stockSaveInput = z.object({
+  variant_id: z.uuid(),
+  dry_run: z.boolean().default(false),
+  receipt: z.object({
+    client_key: clientKey,
+    received_at: z.iso.date().optional(),
+    source: z.string().trim().max(120).optional(),
+    cost_satang: z.number().int().min(0).max(1_000_000_000).default(0),
+    note: z.string().trim().max(1000).optional(),
+    customer_note: z.string().trim().max(1000).optional(),
+  }),
+  forms: z.array(stockFormInput).min(1).max(50),
+});
+export type StockSaveInput = z.input<typeof stockSaveInput>;
+
+/** PUT /admin/premium/sets/:id — แก้ข้อมูลชุด (หน่วยที่ยังไม่ขาย) */
+export const setUpdateInput = z.object({
+  values: z.record(z.string(), z.string().max(2000)).default({}),
+  pins: z.record(z.string(), z.string().max(60)).default({}),
+});
+
+/** POST /admin/premium/sets/:id/pause — พักขาย/เปิดขายทั้งชุด */
+export const setPauseInput = z.object({
+  paused: z.boolean(),
+  note: z.string().trim().max(300).optional(),
+});
+
+/** POST /premium/buy — ซื้อทันทีด้วยยอดเงิน (idempotency_key ใหม่ต่อการตั้งใจซื้อ 1 ครั้ง) */
+export const buyNowInput = z.object({
+  variant_id: z.uuid(),
+  quantity: z.number().int().min(1).max(10),
+  inputs: z.record(z.string(), z.string().trim().max(300)).default({}),
+  idempotency_key: z.string().min(8).max(100),
+});
+
+/** ค่าที่เข้ารหัสเก็บในแต่ละหน่วย (inventory.secret_ciphertext) — ใช้รูปแบบ version 1 เดิม + key/kind/slot */
+export const premiumUnitPayload = z.object({
+  version: z.literal(1),
+  slot: z.number().nullable().optional(),
+  fields: z.array(
+    z.object({
+      key: z.string().optional(),
+      kind: z.string().optional(),
+      label: z.string(),
+      value: z.string(),
+    }),
+  ),
+  text: z.string(),
+});
+export type PremiumUnitPayload = z.infer<typeof premiumUnitPayload>;

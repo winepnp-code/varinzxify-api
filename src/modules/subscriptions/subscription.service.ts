@@ -10,7 +10,7 @@ export const subscriptionService = {
       await db()
         .from('subscriptions')
         .select(
-          'id, order_item_id, starts_at, expires_at, status, variant:product_variants(id, name, renewable, sale_price_satang, product:products(slug, name))',
+          'id, order_item_id, starts_at, expires_at, status, item:order_items(order_id), variant:product_variants(id, name, renewable, sale_price_satang, product:products(slug, name))',
         )
         .eq('user_id', a.userId)
         .order('expires_at', { ascending: true }),
@@ -20,6 +20,8 @@ export const subscriptionService = {
       starts_at: string;
       expires_at: string;
       status: string;
+      /** ออเดอร์ต้นทาง → หน้าเว็บลิงก์ไปดูข้อมูลการใช้งาน */
+      item: { order_id: string } | null;
       variant: {
         id: string;
         name: string;

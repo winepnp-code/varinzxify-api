@@ -18,6 +18,8 @@ export interface OrderItemView {
     duration_days: number | null;
     lead_days_min: number | null;
     lead_days_max: number | null;
+    /** มีค่า = แพ็กเกจแอปพรีเมียม (ข้อมูลรับสินค้าอยู่ที่ /premium/orders/:id/delivery) */
+    form_template_id?: string | null;
     product: { slug: string; name: string };
   };
 }

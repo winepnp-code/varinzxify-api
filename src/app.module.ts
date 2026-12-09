@@ -15,6 +15,8 @@ import { membershipController } from './modules/memberships/membership.controlle
 import { orderController } from './modules/orders/order.controller';
 import { paymentController } from './modules/payments/payment.controller';
 import { productController } from './modules/products/product.controller';
+// แอปพรีเมียม: แม่แบบ/คลังกฎ/สต๊อกรายจอ/ซื้อทันที → modules/premium/README.md
+import { premiumController } from './modules/premium/premium.controller';
 import { reviewController } from './modules/reviews/review.controller';
 import { rewardController } from './modules/rewards/reward.controller';
 import { secretaryController } from './modules/secretary/secretary-controller';
@@ -31,6 +33,7 @@ export const ROUTES = [
   ...productController,
   ...channelController,
   ...gameTopupController,
+  ...premiumController,
   ...mailCodeController,
   ...reviewController,
   ...cartController,

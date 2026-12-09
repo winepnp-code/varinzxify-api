@@ -439,6 +439,55 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     invalidate: 'cms:v1:*',
     softDeleteColumn: 'active',
   },
+  // คลังกฎและวิธีใช้งาน (แอปพรีเมียม) — เลือกหลายชุดต่อแพ็กเกจที่ /admin/premium/variants/[id]
+  // แก้ข้อความ → version +1 อัตโนมัติ · ออเดอร์เก่าเก็บสำเนาตอนซื้อไว้แล้ว (modules/premium)
+  rule_sets: {
+    key: 'rule_sets',
+    table: 'rule_sets',
+    label: 'คลังกฎและวิธีใช้งาน',
+    permission: 'products.manage',
+    fields: [
+      { name: 'title', label: 'ชื่อชุดกฎ', type: 'text', required: true, list: true },
+      {
+        name: 'body',
+        label: 'ข้อความ',
+        type: 'textarea',
+        required: true,
+        help: 'เช่น วิธีเข้าสู่ระบบ วิธีใช้ลิงก์เชิญ เงื่อนไขหมดอายุ ขั้นตอนเคลม',
+      },
+      {
+        name: 'phase',
+        label: 'แสดงเมื่อ',
+        type: 'select',
+        required: true,
+        list: true,
+        options: [
+          { value: 'before', label: 'ก่อนซื้อ' },
+          { value: 'after', label: 'หลังซื้อ' },
+          { value: 'both', label: 'ทั้งสองช่วง' },
+        ],
+      },
+      { name: 'sort', label: 'ลำดับ', type: 'number', list: true },
+      { name: 'version', label: 'ฉบับที่', type: 'number', list: true, help: 'เพิ่มเองเมื่อแก้ข้อความ' },
+      {
+        name: 'active',
+        label: 'ใช้งาน',
+        type: 'boolean',
+        list: true,
+        toggle: ['ใช้', 'ปิด'],
+      },
+    ],
+    schema: z.object({
+      title: z.string().trim().min(1).max(120),
+      body: z.string().trim().min(1).max(5000),
+      phase: z.enum(['before', 'after', 'both']).default('after'),
+      sort: z.number().int().default(0),
+      active: z.boolean().default(true),
+    }),
+    search: ['title', 'body'],
+    order: { column: 'sort', ascending: true },
+    invalidate: 'cms:v1:*',
+  },
   membership_plans: {
     key: 'membership_plans',
     table: 'membership_plans',

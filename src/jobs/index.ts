@@ -20,6 +20,13 @@ export const jobs = {
     return { released: data as number };
   },
 
+  /** หน่วยสต๊อกแอปพรีเมียมในชุดที่เลยวันหมดอายุ → หมดอายุ — ทุก 15 นาที (modules/premium) */
+  async 'premium-expire'() {
+    const { data, error } = await db().rpc('expire_stock_units');
+    if (error) throw error;
+    return { expired: data as number };
+  },
+
   /** ตัดดาวหมดอายุ — วันละครั้ง */
   async 'expire-stars'() {
     const { data, error } = await db().rpc('expire_stars');
