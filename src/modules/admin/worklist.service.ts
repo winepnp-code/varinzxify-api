@@ -67,6 +67,8 @@ export interface WorkCounts {
   stuck_stock: number;
   /** คำขอใบกำกับภาษีรอตรวจ (tax_requests.status = pending ← modules/invoices/tax.service.ts) */
   tax_requests: number;
+  /** งานเติมเกมที่ต้องให้ทีมงานตรวจ (game_delivery_jobs.status = review ← modules/game-topup) */
+  game_review: number;
 }
 
 /** ป้ายตัวเลขแต่ละคิว → สิทธิ์ที่ต้องมีจึงเห็น */
@@ -83,6 +85,7 @@ const COUNT_PERMISSION: Record<keyof WorkCounts, Permission> = {
   low_stock: 'inventory.manage',
   stuck_stock: 'inventory.manage',
   tax_requests: 'payments.manage',
+  game_review: 'orders.manage',
 };
 
 const fmtDate = (d: Date) =>
@@ -122,17 +125,22 @@ export const worklistService = {
   /** จำนวนงานค้าง (ป้ายตัวเลขบนเมนู) — คิวที่ไม่มีสิทธิ์เป็น 0 */
   async counts(actor: Actor | null): Promise<WorkCounts> {
     const a = requireStaff(actor);
-    const [{ data, error }, tax] = await Promise.all([
+    const [{ data, error }, tax, game] = await Promise.all([
       db().rpc('admin_worklist_counts'),
       db()
         .from('tax_requests')
         .select('id', { count: 'exact', head: true })
         .eq('status', 'pending'),
+      db()
+        .from('game_delivery_jobs')
+        .select('order_item_id', { count: 'exact', head: true })
+        .eq('status', 'review'),
     ]);
     if (error) throw error;
     const row: Record<string, number | string> = {
       ...(((data ?? []) as Record<string, number | string>[])[0] ?? {}),
       tax_requests: tax.count ?? 0,
+      game_review: game.count ?? 0,
     };
     return Object.fromEntries(
       (Object.keys(COUNT_PERMISSION) as (keyof WorkCounts)[]).map((k) => [

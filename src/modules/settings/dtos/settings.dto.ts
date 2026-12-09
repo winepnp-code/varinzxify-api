@@ -305,6 +305,13 @@ export const settingSchemas = {
     // ← approve_tax_request() ในฐานข้อมูล และ modules/invoices/tax.service.ts
     min_topup_satang: z.number().int().min(0).max(100_000_00).default(100_000),
   }),
+  // เติมเกมผ่าน wePAY (ไม่แสดงหน้าร้าน) → modules/game-topup/README.md · หลังบ้าน /admin/game-topup
+  // รหัสผ่าน wePAY ไม่อยู่ที่นี่ (อยู่ใน env ฝั่ง API เท่านั้น)
+  game_topup: z.object({
+    enabled: z.boolean().default(false), // เปิดขายจริง (ต้องตั้ง env WEPAY_* ครบด้วย)
+    markup_percent: z.number().min(0).max(100).default(5), // กำไรจากราคาทุน wePAY ตอนนำเข้าเกม
+    review_after_minutes: z.number().int().min(5).max(1440).default(30), // รอผลนานเกินนี้ → ส่งให้ทีมงานตรวจ
+  }),
 } as const;
 
 export const sectionsUpdate = z

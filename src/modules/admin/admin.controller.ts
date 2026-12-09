@@ -23,7 +23,9 @@ import { worklistService } from './worklist.service';
  * hiding menus in the web UI is never what protects these.
  */
 const r = routes('/admin');
-r.get('/game-delivery', async (c) => gameDeliveryQueue(await c.actor()));
+r.get('/game-delivery', async (c) =>
+  gameDeliveryQueue(await c.actor(), c.query.recent === '1'),
+);
 r.post(
   '/game-delivery/run',
   async (c) => {

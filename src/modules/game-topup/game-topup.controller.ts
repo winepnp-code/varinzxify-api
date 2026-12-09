@@ -1,0 +1,49 @@
+import { routes } from '../../common/router/router';
+
+import { gameTopupService } from './game-topup.service';
+
+/**
+ * API ช่องทางเติมเกม (แยกจากร้านค้า ใช้เชื่อมกับเว็บ/แอปอื่นได้) — รายละเอียดใน README.md
+ *   GET  /api/v1/game-topup/games              เกมที่เปิดขาย (สาธารณะ)
+ *   GET  /api/v1/game-topup/games/:slug        แพ็กเกจ + เซิร์ฟเวอร์ + วิธีกรอก UID (สาธารณะ)
+ *   POST /api/v1/game-topup/orders             สั่งเติม + จ่ายด้วยยอดเงิน (ต้องเข้าระบบ)
+ *   GET  /api/v1/game-topup/orders/:id         สถานะเติมเกม (เจ้าของเท่านั้น)
+ * หลังบ้าน:
+ *   GET  /api/v1/admin/game-topup/provider     สถานะเชื่อม wePAY + ยอดเงิน (orders.manage)
+ *   GET  /api/v1/admin/game-topup/catalog      เกมทั้งหมดจาก wePAY (products.manage)
+ *   POST /api/v1/admin/game-topup/import       นำเข้า/อัปเดตเกมเป็นสินค้า (products.manage)
+ *   POST /api/v1/admin/game-topup/jobs/:item   ลองใหม่ / ยืนยันสำเร็จ / คืนเงิน (orders.manage)
+ * webhook ผลจาก wePAY: POST /api/webhooks/wepay (wepay.callback.ts)
+ */
+const r = routes('');
+
+r.get('/game-topup/games', () => gameTopupService.games());
+r.get('/game-topup/games/:slug', (c) => gameTopupService.game(c.param('slug')));
+r.post(
+  '/game-topup/orders',
+  async (c) => gameTopupService.order(await c.actor(), await c.body(), c.ip),
+  { status: 201, rate: 'checkout' },
+);
+r.get('/game-topup/orders/:id', async (c) =>
+  gameTopupService.status(await c.actor(), c.param('id')),
+);
+
+r.get('/admin/game-topup/provider', async (c) =>
+  gameTopupService.provider(await c.actor()),
+);
+r.get('/admin/game-topup/catalog', async (c) =>
+  gameTopupService.catalog(await c.actor()),
+);
+r.post(
+  '/admin/game-topup/import',
+  async (c) => gameTopupService.importGame(await c.actor(), await c.body()),
+  { rate: 'write' },
+);
+r.post(
+  '/admin/game-topup/jobs/:item',
+  async (c) =>
+    gameTopupService.jobAction(await c.actor(), c.param('item'), await c.body()),
+  { rate: 'write' },
+);
+
+export const gameTopupController = r.list;

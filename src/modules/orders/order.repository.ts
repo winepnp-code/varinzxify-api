@@ -39,6 +39,7 @@ export const orderRepository = {
       player_uid?: string;
       player_server?: string;
       provider_test?: boolean;
+      provider_live?: boolean; // เติมเกมจริงผ่าน wePAY (modules/game-topup)
       renewal_of?: string;
     }[];
     paymentMethod: string;

@@ -1,0 +1,68 @@
+# ช่องทางเติมเกม (game-topup) ผ่าน wePAY
+
+> สำหรับเจ้าของร้านและ AI · แผนต่อยอดอยู่ที่ `docs/ROADMAP.md` หัวข้อ 2.5
+
+## ภาพรวม
+ลูกค้าเลือกเกม → เลือกแพ็กเกจ → กรอก UID (+ เซิร์ฟเวอร์/โซน) → ยืนยัน → **จ่ายด้วยยอดเงินในกระเป๋าทันที**
+→ ระบบส่งรายการให้ wePAY → wePAY แจ้งผลกลับ (webhook) → **สำเร็จ = ส่งมอบ** / **ล้มเหลว = คืนเงินเข้ากระเป๋าอัตโนมัติ**
+
+ไม่มีตะกร้า/ชำระเงินแยก ใช้ระบบเดิมทั้งหมด (กติกา CLAUDE.md ข้อ 3):
+- เกม 1 เกม = สินค้า `kind = 'game'` · แพ็กเกจ = variant โหมด `provider`
+- `provider_sku` = `wepay.gtopup.<รหัสเกม>.<ราคาทุนบาท>` เช่น `wepay.gtopup.ROV-M.90` (wePAY แยกแพ็กเกจด้วยราคา)
+- คำสั่งซื้อผ่าน `place_order` เดิม (ส่งธง `provider_live`) · คิว `game_delivery_jobs` เดิม
+
+## ไฟล์
+| ไฟล์ | หน้าที่ |
+| --- | --- |
+| `wepay.client.ts` | เรียก API wePAY (ยอดเงิน, สั่งเติม, ถามผล, รายชื่อเกม) + ความหมายรหัสตอบกลับ + ตรวจรูปแบบ UID |
+| `game-topup.rules.ts` | รูปแบบ provider_sku, ค่าตั้ง `game_topup`, ขายได้ไหม, ตรวจ UID ก่อนรับเงิน |
+| `game-provider.ts` | ขั้นตอนส่ง/ถามผลกับ wePAY ต่องาน 1 ชิ้น (คิวเรียก) |
+| `../orders/game-delivery.ts` | คิวส่งของ: หยิบงาน → ผู้ให้บริการ → `settle_game_delivery` |
+| `wepay.callback.ts` | webhook `POST /api/webhooks/wepay?key=…` |
+| `game-topup.service.ts` / `game-topup.controller.ts` | API ช่องทางเติมเกม + หลังบ้าน |
+| `supabase/migrations/20261216000000_game_topup.sql` | ตาราง `game_topup_games`, `provider_callbacks`, ฟังก์ชัน `settle_game_delivery`, `claim_game_delivery(p_live)` |
+
+## API (ใต้ `/api/v1`)
+| เมธอด | เส้นทาง | สิทธิ์ | หมายเหตุ |
+| --- | --- | --- | --- |
+| GET | `/game-topup/games` | สาธารณะ | `{ live, items: [{ slug, name, image, from_satang, packages }] }` |
+| GET | `/game-topup/games/:slug` | สาธารณะ | แพ็กเกจ, `servers`, `needs_server`, `uid_hint` |
+| POST | `/game-topup/orders` | ลูกค้า | `{ variant_id, player_uid, player_server?, coupon_code?, idempotency_key }` → 201 `{ order_id, order_no, status }` · UID ผิดรูปแบบ 422 · ยังไม่เปิด 422 · ยอดเงินไม่พอ = ยกเลิกคำสั่งซื้อ |
+| GET | `/game-topup/orders/:id` | เจ้าของ | สถานะต่อรายการ `queued/processing/review/succeeded/refunded` · คนอื่น 404 |
+| GET | `/admin/game-topup/provider` | orders.manage | ตั้งค่าครบไหม, env ที่ขาด, เปิดขายไหม, ยอดเงิน wePAY (ไม่เปิดเผยรหัสลับ) |
+| GET | `/admin/game-topup/catalog` | products.manage | เกมทั้งหมดจาก wePAY + นำเข้าแล้วหรือยัง |
+| POST | `/admin/game-topup/import` | products.manage | `{ company_id, category_id?, markup_percent?, status? }` ราคาขาย = ทุน × (1 + กำไร%) ปัดขึ้น · นำเข้าซ้ำ = อัปเดต/ปิดแพ็กเกจที่เลิกขาย |
+| POST | `/admin/game-topup/jobs/:item` | orders.manage | `{ action: retry\|succeed\|refund, note? }` (ยืนยัน/คืนเงินต้องมีหมายเหตุ) |
+| GET | `/admin/game-delivery?recent=1` | orders.manage | คิวงาน (ไม่ส่ง recent = งานที่ยังไม่จบ) |
+| POST | `/api/webhooks/wepay?key=SECRET` | wePAY | ตอบ `SUCCEED\|…` / `ERROR\|…` ตามเอกสาร wePAY |
+
+## สถานะงาน และเงิน
+| ผลจาก wePAY | ระบบทำ |
+| --- | --- |
+| `00000` รับรายการ | `processing` เก็บ transaction_id รอ webhook (ถามผลเองทุก ~1 นาทีถ้า webhook ไม่มา) |
+| `30016` dest_ref ซ้ำ | รอผลรายการเดิม (ไม่ตัดเงินซ้ำ) |
+| `100xx` ขัดข้อง / เน็ตหลุด | ลองใหม่ด้วย dest_ref เดิม |
+| `200xx`, `30005/30006/30019/30020` ตั้งค่าร้าน/ยอด wePAY ไม่พอ | `review` ทีมงานแก้แล้วกด "ลองใหม่" |
+| `300xx` อื่น (UID/แพ็กเกจผิด) | `refunded` คืนเงินเข้ากระเป๋าทันที |
+| webhook / get_output `status=2` | `succeeded` ส่งมอบ + แจ้งเตือน |
+| webhook / get_output `status=4` | `refunded` คืนเงินอัตโนมัติ (ครั้งเดียว) |
+| รอเกิน `review_after_minutes` | `review` (ไม่คืนเงินเอง เพราะยังไม่รู้ผลจริง) |
+
+`settle_game_delivery()` ทำในธุรกรรมเดียว ล็อกแถว และงานที่จบแล้วไม่เปลี่ยนอีก → ไม่คืนเงิน/ส่งมอบซ้ำแม้ webhook มาหลายครั้ง
+
+## ความปลอดภัย
+- รหัส wePAY อยู่ใน env ฝั่ง API เท่านั้น (`WEPAY_USERNAME`, `WEPAY_PASSWORD`) ไม่อยู่ในฐานข้อมูล ไม่ส่งไปหน้าเว็บ
+- webhook ไม่มีลายเซ็น → ต้องมี `?key=WEPAY_CALLBACK_SECRET` + dest_ref ต้องเป็นของเรา + **ถามผลซ้ำจาก wePAY (`get_output`) ต้องตรงกัน** จึงเชื่อ
+- ตรวจ UID ตาม regex ของเกม (จาก wePAY) ก่อนตัดเงิน · หน้าเว็บให้ยืนยัน UID ก่อนจ่าย (เติมผิดคนเรียกคืนไม่ได้)
+- ทุก webhook บันทึกใน `provider_callbacks` · ดูสถานะคำสั่งซื้อได้เฉพาะเจ้าของ (คนอื่น 404)
+
+## ตั้งค่าใช้งานจริง (เจ้าของร้าน)
+1. สมัครตัวแทน wePAY → เปิดใช้ API → แจ้ง **IP ของเซิร์ฟเวอร์ API** ให้ wePAY อนุญาต (ไม่งั้นได้รหัส 20005)
+2. ตั้ง env ฝั่ง API: `WEPAY_USERNAME`, `WEPAY_PASSWORD`, `WEPAY_CALLBACK_SECRET` (สุ่ม ≥ 16 ตัว) และ `API_URL` = URL สาธารณะของ API (ใช้สร้าง callback)
+3. หลังบ้าน `/admin/game-topup` → ตรวจว่า "ตั้งค่าครบ" และเห็นยอดเงิน → นำเข้าเกม (เลือกหมวด, % กำไร)
+4. `/admin/settings/game_topup` → เปิด "ขายจริง"
+5. cron `/api/cron/deliver-game` ทุกนาที (มีใน `vercel.json`) ช่วยถามผลรายการที่ webhook ไม่มา
+6. เติมเงินบัญชี wePAY ให้พอเสมอ (ไม่พอ = งานค้างตรวจ)
+
+## เทสต์
+`src/database/local/local-supabase.spec.ts` → "game top-up via wePAY: …" (wePAY จำลอง: นำเข้า, ตรวจ UID, ตัดเงิน, กดซ้ำ, webhook รหัสผิด/ปลอม/สำเร็จ/ซ้ำ, ปฏิเสธทันที → คืนเงิน, ล้มเหลวภายหลัง → คืนเงินครั้งเดียว, เกมที่ต้องเลือกเซิร์ฟเวอร์)

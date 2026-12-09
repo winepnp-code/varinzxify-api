@@ -2088,6 +2088,277 @@ describe('local supabase', () => {
     expect((await call('GET', '/admin/tax/requests', token)).status).toBe(403);
   });
 
+  it('game top-up via wePAY: import, wallet order, confirmed callback, auto refund on failure', async () => {
+    // ---- wePAY จำลอง (ดัก fetch เฉพาะโดเมน wepay.test) ----
+    const { clearWepayCatalogCache } = await import('../../modules/game-topup/wepay.client');
+    const { handleWepayCallback } = await import('../../modules/game-topup/wepay.callback');
+    const SECRET = 'test-callback-secret-1234567890';
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      WEPAY_USERNAME: 'shop',
+      WEPAY_PASSWORD: 'pw',
+      WEPAY_CALLBACK_SECRET: SECRET,
+      WEPAY_API_URL: 'https://wepay.test',
+    });
+    clearWepayCatalogCache();
+    const paid: Record<string, string>[] = [];
+    const txnStatus = new Map<string, { dest: string; status: string }>();
+    let nextTxn = 5000;
+    const catalog = {
+      data: {
+        gtopup: [
+          {
+            company_id: 'ROV-M',
+            company_name: 'RoV Mobile',
+            denomination: [
+              { price: 10, description: '<b>10 บาท</b> ได้รับ 11 คูปอง</small>', product_availability: true },
+              { price: 90.02, description: '<b>Pass</b> 90 บาท', product_availability: true },
+            ],
+            gameservers: [],
+            refs_format: { ref1: '/^\\d{5,20}$/' },
+          },
+          {
+            company_id: 'GENSHIN',
+            company_name: 'Genshin Impact',
+            denomination: [{ price: 35, description: '60 Crystals', product_availability: true }],
+            gameservers: [{ value: 'AS', name: 'Asia' }],
+            refs_format: { ref1: '/^[1-9]{1}[0-9]{1,9} [A-Z]{2}$/' },
+          },
+        ],
+      },
+    };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith('https://wepay.test')) return realFetch(input, init);
+      if (url.includes('comp_export')) return Response.json(catalog);
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      expect(form.get('username')).toBe('shop');
+      if (form.get('type') === 'balance_inquiry')
+        return Response.json({ code: '00000', ledger_balance: '1234.50', available_balance: 1234.5 });
+      if (form.get('type') === 'get_output') {
+        const t = txnStatus.get(form.get('transaction_id') ?? '');
+        if (!t || t.status === '0') return Response.json({ code: '30004' });
+        return Response.json({
+          code: '00000',
+          output: `dest_ref=${t.dest}&transaction_id=${form.get('transaction_id')}&sms=ok&status=${t.status}&operator_trxnsid=X1`,
+        });
+      }
+      paid.push(Object.fromEntries(form.entries()));
+      if ((form.get('pay_to_ref1') ?? '').startsWith('99999')) return Response.json({ code: '30009' });
+      const txn = String(nextTxn++);
+      txnStatus.set(txn, { dest: form.get('dest_ref')!, status: '0' });
+      return Response.json({ code: '00000', transaction_id: Number(txn), bill_id: 1, balance: 100 });
+    }) as typeof fetch;
+    const callback = (query: string, body: Record<string, string>) =>
+      handleWepayCallback(
+        new Request(`http://localhost:3001/api/webhooks/wepay?${query}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(body).toString(),
+        }),
+      ).then(async (r) => ({ status: r.status, text: await r.text() }));
+
+    try {
+      const categories = (await call('GET', '/categories')).body!.data as { id: string }[];
+      // ---- หลังบ้าน: ดูรายชื่อเกมจาก wePAY แล้วนำเข้า ----
+      const cat = (await call('GET', '/admin/game-topup/catalog', adminToken)).body!.data as {
+        company_id: string;
+        needs_server: boolean;
+      }[];
+      expect(cat.map((g) => [g.company_id, g.needs_server])).toEqual([
+        ['ROV-M', false],
+        ['GENSHIN', true],
+      ]);
+      expect(
+        (await call('POST', '/admin/game-topup/import', adminToken, { company_id: 'ROV-M' })).status,
+      ).toBe(400); // ครั้งแรกต้องเลือกหมวด
+      const imported = await call('POST', '/admin/game-topup/import', adminToken, {
+        company_id: 'ROV-M',
+        category_id: categories[0]!.id,
+        status: 'active',
+        markup_percent: 5,
+      });
+      expect(imported.status, JSON.stringify(imported.body)).toBe(200);
+      expect(imported.body!.data).toMatchObject({ slug: 'topup-rov-m', packages: 2 });
+
+      // ยังไม่เปิดขายจริง → หน้าร้านเห็นเกมแต่สั่งไม่ได้
+      const game = (await call('GET', '/game-topup/games/topup-rov-m')).body!.data as {
+        live: boolean;
+        needs_server: boolean;
+        packages: { variant_id: string; name: string; price_satang: number }[];
+      };
+      expect(game.live).toBe(false);
+      expect(game.needs_server).toBe(false);
+      expect(game.packages.map((p) => p.price_satang)).toEqual([1050, 9453]); // ทุน + 5% ปัดขึ้น
+      expect(game.packages[0]!.name).toBe('10 บาท ได้รับ 11 คูปอง');
+
+      const { data: signup } = await browser().auth.signUp({
+        email: 'gamer@test.local',
+        password: 'gamer-pass-123',
+      });
+      const token = signup.session!.access_token;
+      const database = await localDb();
+      await database.query('update public.profiles set balance_satang = 5000 where id = $1', [
+        signup.user!.id,
+      ]);
+      const balance = async () =>
+        Number(
+          (
+            await database.query<{ b: string }>(
+              'select balance_satang as b from public.profiles where id = $1',
+              [signup.user!.id],
+            )
+          ).rows[0]!.b,
+        );
+      const order = (uid: string, key = crypto.randomUUID()) =>
+        call('POST', '/game-topup/orders', token, {
+          variant_id: game.packages[0]!.variant_id,
+          player_uid: uid,
+          idempotency_key: key,
+        });
+      expect((await order('123456789')).status).toBe(422); // ยังไม่เปิดขาย
+
+      expect(
+        (
+          await call('PUT', '/admin/settings/game_topup', adminToken, {
+            enabled: true,
+            markup_percent: 5,
+            review_after_minutes: 30,
+          })
+        ).status,
+      ).toBeLessThan(300);
+      const provider = (await call('GET', '/admin/game-topup/provider', adminToken)).body!.data as {
+        live: boolean;
+        balance_baht: number;
+        callback_url: string;
+      };
+      expect(provider).toMatchObject({ live: true, balance_baht: 1234.5 });
+      expect(provider.callback_url).not.toContain(SECRET); // ไม่เปิดเผยรหัสลับ
+      expect((await call('GET', '/admin/game-topup/provider', token)).status).toBe(403);
+
+      // UID ผิดรูปแบบของเกม → ไม่รับเงิน
+      const bad = await order('abc');
+      expect(bad.status).toBe(422);
+      expect(bad.body?.error?.code).toBe('player_uid_invalid');
+      expect(await balance()).toBe(5000);
+
+      // ---- สั่งสำเร็จ: ตัดเงิน ส่งให้ wePAY ทันที ----
+      const key = crypto.randomUUID();
+      const ok = await order('123456789', key);
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      const okOrder = ok.body!.data as { order_id: string; status: string };
+      expect(okOrder.status).toBe('processing');
+      expect(await balance()).toBe(5000 - 1050);
+      expect(paid).toHaveLength(1);
+      expect(paid[0]).toMatchObject({
+        type: 'gtopup',
+        pay_to_company: 'ROV-M',
+        pay_to_amount: '10',
+        pay_to_ref1: '123456789',
+      });
+      expect(paid[0]!.dest_ref).toMatch(/^VZ[A-F0-9]{18}$/);
+      expect(paid[0]!.resp_url).toContain(`key=${SECRET}`);
+      // กดซ้ำด้วย key เดิม → คำสั่งซื้อเดิม ไม่ตัดเงิน/ส่งซ้ำ
+      const again = await order('123456789', key);
+      expect((again.body!.data as { order_id: string }).order_id).toBe(okOrder.order_id);
+      expect(await balance()).toBe(5000 - 1050);
+      expect(paid).toHaveLength(1);
+
+      // ---- webhook: รหัสลับผิด / ยังยืนยันกับ wePAY ไม่ได้ / สำเร็จ / ซ้ำ ----
+      const body = { dest_ref: paid[0]!.dest_ref!, transaction_id: '5000', status: '2', sms: 'success' };
+      expect((await callback('key=wrong', body)).status).toBe(403);
+      expect((await callback(`key=${SECRET}`, body)).text).toBe('ERROR|UNCONFIRMED'); // wePAY ยังบอกว่ากำลังทำ
+      txnStatus.get('5000')!.status = '2';
+      expect((await callback(`key=${SECRET}`, body)).text).toMatch(/^SUCCEED/);
+      expect((await callback(`key=${SECRET}`, body)).text).toMatch(/^SUCCEED\|ALREADY/);
+      const done = (await call('GET', `/game-topup/orders/${okOrder.order_id}`, token)).body!.data as {
+        order_status: string;
+        items: { status: string; player_uid: string }[];
+      };
+      expect(done).toMatchObject({
+        order_status: 'delivered',
+        items: [{ status: 'succeeded', player_uid: '123456789' }],
+      });
+      const stranger = await browser().auth.signUp({
+        email: 'gamer-stranger@test.local',
+        password: 'stranger-pass-123',
+      });
+      expect(
+        (await call('GET', `/game-topup/orders/${okOrder.order_id}`, stranger.data.session!.access_token)).status,
+      ).toBe(404);
+
+      // ---- wePAY ปฏิเสธทันที (UID ไม่มีจริง) → คืนเงินอัตโนมัติ ----
+      const rejected = await order('999999999');
+      expect(rejected.status).toBe(201);
+      const rejectedId = (rejected.body!.data as { order_id: string }).order_id;
+      expect(await balance()).toBe(5000 - 1050);
+      expect(
+        ((await call('GET', `/game-topup/orders/${rejectedId}`, token)).body!.data as {
+          order_status: string;
+          items: { status: string; refunded_satang: number }[];
+        }),
+      ).toMatchObject({ order_status: 'refunded', items: [{ status: 'refunded', refunded_satang: 1050 }] });
+
+      // ---- wePAY รับแล้วแจ้งภายหลังว่าล้มเหลว → คืนเงินครั้งเดียว ----
+      const later = await order('123456780');
+      const laterId = (later.body!.data as { order_id: string }).order_id;
+      expect(await balance()).toBe(5000 - 2100);
+      const laterPay = paid.at(-1)!;
+      txnStatus.get('5001')!.status = '4';
+      const fail = { dest_ref: laterPay.dest_ref!, transaction_id: '5001', status: '4', sms: 'no' };
+      expect((await callback(`key=${SECRET}`, fail)).text).toMatch(/^SUCCEED/);
+      expect((await callback(`key=${SECRET}`, fail)).text).toMatch(/^SUCCEED\|ALREADY/);
+      expect(await balance()).toBe(5000 - 1050);
+      expect(
+        ((await call('GET', `/orders/${laterId}`, token)).body!.data as { status: string }).status,
+      ).toBe('refunded');
+      // ทุกครั้งที่ wePAY เรียกเข้ามาถูกบันทึกไว้ตรวจย้อนหลัง
+      const { rows: logs } = await database.query<{ n: string }>(
+        "select count(*) as n from public.provider_callbacks where provider = 'wepay'",
+      );
+      expect(Number(logs[0]!.n)).toBeGreaterThanOrEqual(5);
+
+      // ---- เกมที่ต้องเลือกเซิร์ฟเวอร์ ----
+      await call('POST', '/admin/game-topup/import', adminToken, {
+        company_id: 'GENSHIN',
+        category_id: categories[0]!.id,
+        status: 'active',
+      });
+      const genshin = (await call('GET', '/game-topup/games/topup-genshin')).body!.data as {
+        servers: { value: string }[];
+        packages: { variant_id: string }[];
+      };
+      expect(genshin.servers).toEqual([{ value: 'AS', name: 'Asia' }]);
+      const g = (server?: string) =>
+        call('POST', '/game-topup/orders', token, {
+          variant_id: genshin.packages[0]!.variant_id,
+          player_uid: '812345678',
+          ...(server ? { player_server: server } : {}),
+          idempotency_key: crypto.randomUUID(),
+        });
+      expect((await g()).status).toBe(400);
+      expect((await g('EU')).status).toBe(400);
+      expect((await g('AS')).status).toBe(201);
+      expect(paid.at(-1)!.pay_to_ref1).toBe('812345678 AS');
+      expect(((await call('GET', '/game-topup/games')).body!.data as { items: unknown[] }).items).toHaveLength(2);
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const k of ['WEPAY_USERNAME', 'WEPAY_PASSWORD', 'WEPAY_CALLBACK_SECRET', 'WEPAY_API_URL'])
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      await call('PUT', '/admin/settings/game_topup', adminToken, {
+        enabled: false,
+        markup_percent: 5,
+        review_after_minutes: 30,
+      });
+      const database = await localDb();
+      await database.exec(
+        "update public.products set status = 'archived' where slug in ('topup-rov-m', 'topup-genshin')",
+      );
+    }
+  });
+
   it('a browser cannot reach the database or create upload links directly', async () => {
     const b = browser();
     const { error } = await b.from('profiles').select('*');

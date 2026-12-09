@@ -170,6 +170,12 @@ export interface PrivateSettings {
     /** ยอดเติมขั้นต่ำต่อรายการที่ขอใบกำกับได้ (ไม่มี = 100000 สตางค์) */
     min_topup_satang?: number;
   };
+  /** เติมเกมผ่าน wePAY → modules/game-topup */
+  game_topup: {
+    enabled: boolean;
+    markup_percent: number;
+    review_after_minutes: number;
+  };
 }
 
 export type SettingKey = keyof StoreSettings | keyof PrivateSettings;

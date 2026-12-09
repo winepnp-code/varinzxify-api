@@ -54,6 +54,7 @@ export const SETTING_KEYS = [
   'maintenance',
   'slip_verify',
   'tax',
+  'game_topup',
 ] as const;
 export type SettingKey = (typeof SETTING_KEYS)[number];
 

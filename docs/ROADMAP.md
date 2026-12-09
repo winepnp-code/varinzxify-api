@@ -26,7 +26,7 @@
 | สินค้า / หมวด / ตะกร้า / สั่งซื้อ / ชำระเงิน | ✅ | products, categories, cart, orders, payments | `/products`, `/cart`, `/orders`, `/payments` |
 | ช่องทางขาย (ร้านค้า · เติมเงิน · เติมเกม · ฟอนต์) | ✅ | channels | `/channels` — ดู `src/modules/channels/README.md` |
 | กระเป๋าเงิน (สลิป + PromptPay/TrueMoney อัตโนมัติ) | ✅ | wallet | `/wallet` |
-| ส่งของเกมผ่านผู้ให้บริการ (ตัวจำลอง) | 🟡 | orders/game-delivery.ts | `/admin/game-delivery` — ยังไม่มีผู้ให้บริการจริง |
+| เติมเกมผ่าน wePAY (ช่องทางแยก) | ✅ ระยะ 1 | game-topup, orders/game-delivery.ts | `/game-topup/...` — ดูหัวข้อ 2.5 และ `src/modules/game-topup/README.md` |
 | ใบกำกับภาษีจากการเติมเงิน | ✅ ระยะที่ 1 | invoices | `/tax/...` — ดูหัวข้อ 2 |
 | เอฟเฟกต์เทศกาล (หิมะ ซากุระ ฯลฯ) + ตัวโหลด/ปุ่ม | 🟡 | settings (`effects`, `ui`) | ยังไม่มีเอฟเฟกต์จิ้มจอ/ลายเส้นลอย — ดูหัวข้อ 3 |
 | เลขาส่วนตัว | ✅ | secretary | `/admin/secretary` |
@@ -77,6 +77,28 @@
 - API ใหม่: `GET /tax/invoices/:id/pdf` → signed URL อายุ 5 นาที (เจ้าของเท่านั้น)
 - แจ้งเจ้าของร้านเมื่อมีคำขอใหม่ผ่าน Telegram (หัวข้อ 5)
 - ใบลดหนี้/ยกเลิกใบ: `POST /admin/tax/invoices/:id/void { reason }` → `voided_at` + ออกใบแทน (ห้ามลบใบที่ออกแล้ว)
+
+---
+
+## 2.5 เติมเกมผ่าน wePAY (ช่องทางแยก)
+
+รายละเอียด API/สถานะ/ความปลอดภัย/วิธีตั้งค่า: `src/modules/game-topup/README.md`
+
+### ระยะที่ 1 ✅ (ทำแล้ว)
+- เติมเกม (`gtopup`) จ่ายด้วยยอดเงินในกระเป๋า → ส่ง wePAY → webhook ยืนยันซ้ำด้วย `get_output` → สำเร็จ/คืนเงินอัตโนมัติ
+- หน้าร้าน `/games` (รายชื่อเกม), `/games/[slug]` (แพ็กเกจ + UID + ยืนยัน), `/games/orders/[id]` (สถานะอัปเดตเอง)
+- หลังบ้าน `/admin/game-topup` (สถานะเชื่อม, ยอดเงิน wePAY, นำเข้าเกม + % กำไร), `/admin/game-delivery` (ลองใหม่/ยืนยัน/คืนเงิน)
+- cron `deliver-game` ทุกนาที · บันทึก webhook ทุกครั้งใน `provider_callbacks`
+
+### ระยะที่ 2 ⬜
+- **บัตรเงินสด/บัตรเกม (`cashcard`)**: wePAY ส่งรหัสบัตรมาใน `sms` → เข้ารหัสเก็บแบบเดียวกับสต๊อก (`inventory` + `INVENTORY_ENCRYPTION_KEY`) แล้วแสดงในหน้าคำสั่งซื้อ
+  ต้องเพิ่ม: `provider_sku` = `wepay.cashcard.<รหัส>.<ราคา>`, `pay_to_ref1 = 0000000000`, ช่องเก็บรหัสที่ได้ต่อ order_item
+- **เติมเงินมือถือ (`mtopup`)** + ดึงเงินคืนเมื่อเติมผิดเบอร์ (`mtopup_refund_api.php` ภายใน 2 วัน)
+- แจ้งเจ้าของร้านทาง Telegram เมื่อ: งานค้างตรวจ, ยอดเงิน wePAY ต่ำกว่าที่ตั้ง (งาน cron ใหม่ `wepay-balance`)
+- รายงานกำไร/ต้นทุนเติมเกมรายวัน (cost_satang ของ order_items มีอยู่แล้ว)
+- จ่ายด้วยช่องทางอื่นนอกจากกระเป๋า (PromptPay อัตโนมัติ) → `place_order` ยังบังคับ wallet สำหรับเติมเกม
+- ผู้ให้บริการสำรอง: เพิ่ม object ใหม่ใน `game-topup/game-provider.ts` + รูปแบบ provider_sku ใหม่ แล้วเลือกใน `pickProvider()`
+- ซิงก์แพ็กเกจ/ราคาอัตโนมัติวันละครั้ง (ตอนนี้แอดมินกด "อัปเดตราคา/แพ็กเกจ" เอง)
 
 ---
 

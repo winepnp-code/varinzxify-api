@@ -14,7 +14,7 @@ import { assertFeature, assertOrdersOpen } from '../settings/feature-gate';
 import { adminOrderQuery, checkoutInput, orderLookup } from './dtos/order.dto';
 import { orderPermissions } from './order.permissions';
 import { orderRepository } from './order.repository';
-import { mockGameDeliveryEnabled } from './game-delivery';
+import { providerFlag } from '../game-topup/game-topup.rules';
 import type { CheckoutResult, OrderView } from './types/order.type';
 
 const HOLD_MINUTES = 15;
@@ -22,6 +22,19 @@ const HOLD_MINUTES = 15;
 function strip<T extends { user_id?: unknown }>(row: T): Omit<T, 'user_id'> {
   const { user_id: _u, ...rest } = row;
   return rest;
+}
+
+/** provider_sku ของแพ็กเกจเติมเกมในตะกร้า → ธงที่ส่งเข้า place_order */
+async function gameFlags(variantIds: string[]) {
+  const { data } = await db()
+    .from('product_variants')
+    .select('id, provider_sku')
+    .in('id', variantIds)
+    .eq('delivery_mode', 'provider');
+  const out = new Map<string, { provider_live?: boolean; provider_test?: boolean }>();
+  for (const v of (data ?? []) as { id: string; provider_sku: string | null }[])
+    out.set(v.id, await providerFlag(v.provider_sku));
+  return out;
 }
 
 export const orderService = {
@@ -43,6 +56,8 @@ export const orderService = {
     if (!cart.lines.length)
       throw errors.unprocessable('cart_empty', 'ตะกร้าว่าง');
 
+    // แพ็กเกจเติมเกม: บอก place_order ว่าขายจริง (provider_live) หรือทดสอบ (provider_test)
+    const flags = await gameFlags(cart.lines.map((l) => l.variant.id));
     const orderId = await orderRepository.placeOrder({
       userId: actor?.userId ?? null,
       email: data.email,
@@ -51,7 +66,7 @@ export const orderService = {
         quantity: l.quantity,
         ...(l.player_uid ? { player_uid: l.player_uid } : {}),
         ...(l.player_server ? { player_server: l.player_server } : {}),
-        ...(mockGameDeliveryEnabled() ? { provider_test: true } : {}),
+        ...(flags.get(l.variant.id) ?? {}),
       })),
       paymentMethod: data.payment_method,
       couponCode: data.coupon_code,

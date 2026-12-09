@@ -1,7 +1,7 @@
 import { rangeOf, unwrap } from '../../common/http/http';
 import type { ProductVariant, SaleType } from '../../database';
 import { db } from '../../database/supabase.service';
-import { mockGameDeliveryEnabled } from '../orders/game-delivery';
+import { providerSellable } from '../game-topup/game-topup.rules';
 
 import { applyClearance, storefrontClearance } from './clearance';
 
@@ -191,6 +191,11 @@ export const productRepository = {
         active: boolean;
       }[];
     };
+    // แพ็กเกจเติมเกมขายได้ไหม (wePAY เปิดจริง / โหมดทดสอบ) → game-topup.rules.ts
+    const sellable = new Map<string, boolean>();
+    for (const v of row.variants)
+      if (v.delivery_mode === 'provider')
+        sellable.set(v.id, await providerSellable(v.provider_sku));
     const [{ data: stock }, cl] = await Promise.all([
       db().rpc('public_variant_stock', { p_product: row.id }),
       storefrontClearance(),
@@ -217,7 +222,7 @@ export const productRepository = {
             Boolean(delivery_template) || v.delivery_mode === 'provider',
           provider_available:
             v.delivery_mode !== 'provider' ||
-            Boolean(provider_sku && mockGameDeliveryEnabled()),
+            Boolean(provider_sku && sellable.get(v.id)),
         })),
       clearance_badge: cl.settings.badge,
       addons: row.addons
