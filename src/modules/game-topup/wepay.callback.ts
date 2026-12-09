@@ -1,5 +1,5 @@
 /**
- * POST /api/webhooks/wepay?key=<WEPAY_CALLBACK_SECRET>  (src/app/api/webhooks/wepay/route.ts)
+ * POST /api/webhooks/wepay?key=<รหัสลับ webhook> (สุ่มตอนตั้งค่าในหลังบ้าน หรือ env WEPAY_CALLBACK_SECRET)  (src/app/api/webhooks/wepay/route.ts)
  *
  * wePAY ส่งผลเติมเกมมาแบบ form (dest_ref, transaction_id, status 2/4, sms, operator_trxnsid)
  * และต้องได้คำตอบที่มีคำว่า SUCCEED หรือ ERROR (ไม่งั้น wePAY ส่งซ้ำ)
@@ -15,6 +15,7 @@ import { db } from '../../database/supabase.service';
 import { safeEqual } from '../../shared/security/services/crypto.service';
 
 import { parseResult, wepay } from './wepay.client';
+import { wepayCredentials } from './wepay.credentials';
 
 const text = (body: string, status = 200) =>
   new Response(body, {
@@ -33,7 +34,7 @@ async function log(destRef: string | null, payload: unknown, result: string) {
 }
 
 export async function handleWepayCallback(request: Request): Promise<Response> {
-  const secret = process.env.WEPAY_CALLBACK_SECRET ?? '';
+  const secret = (await wepayCredentials().catch(() => null))?.callbackSecret ?? '';
   const given = new URL(request.url).searchParams.get('key') ?? '';
   if (secret.length < 16 || !safeEqual(given, secret)) {
     logger.warn('wepay.callback_bad_key');

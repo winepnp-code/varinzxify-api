@@ -29,7 +29,11 @@
 | GET | `/game-topup/games/:slug` | สาธารณะ | แพ็กเกจ, `servers`, `needs_server`, `uid_hint` |
 | POST | `/game-topup/orders` | ลูกค้า | `{ variant_id, player_uid, player_server?, coupon_code?, idempotency_key }` → 201 `{ order_id, order_no, status }` · UID ผิดรูปแบบ 422 · ยังไม่เปิด 422 · ยอดเงินไม่พอ = ยกเลิกคำสั่งซื้อ |
 | GET | `/game-topup/orders/:id` | เจ้าของ | สถานะต่อรายการ `queued/processing/review/succeeded/refunded` · คนอื่น 404 |
-| GET | `/admin/game-topup/provider` | orders.manage | ตั้งค่าครบไหม, env ที่ขาด, เปิดขายไหม, ยอดเงิน wePAY (ไม่เปิดเผยรหัสลับ) |
+| GET | `/admin/game-topup/provider` | orders.manage | ตั้งค่าครบไหม (`source`: env/admin), เปิดขายไหม, ยอดเงิน wePAY (ไม่เปิดเผยรหัสลับ) |
+| GET | `/admin/game-topup/connection` | orders.manage | การเชื่อมต่อ: ชื่อผู้ใช้ (ปิดบางส่วน), `server_ip`, `current_ip` (IP ขาออกตอนนี้), `ip_match`, `locked`, `can_edit` · ไม่คืนรหัสผ่าน |
+| PUT | `/admin/game-topup/connection` | super_admin | `{ username, password, server_ip }` → เข้ารหัสเก็บ + **ล็อกทันที** · ล็อกอยู่ 409 `provider_locked` · ตั้งผ่าน env อยู่ 409 `managed_by_env` |
+| POST | `/admin/game-topup/connection/unlock` | super_admin | `{ confirm: "ปลดล็อก" }` พิมพ์ผิด 400 · แจ้งเตือน super_admin ทุกคน + audit log |
+| POST | `/admin/game-topup/connection/test` | orders.manage | เช็กยอดเงิน wePAY → `{ ok, balance_baht, message }` |
 | GET | `/admin/game-topup/catalog` | products.manage | เกมทั้งหมดจาก wePAY + นำเข้าแล้วหรือยัง |
 | POST | `/admin/game-topup/import` | products.manage | `{ company_id, category_id?, markup_percent?, status? }` ราคาขาย = ทุน × (1 + กำไร%) ปัดขึ้น · นำเข้าซ้ำ = อัปเดต/ปิดแพ็กเกจที่เลิกขาย |
 | POST | `/admin/game-topup/jobs/:item` | orders.manage | `{ action: retry\|succeed\|refund, note? }` (ยืนยัน/คืนเงินต้องมีหมายเหตุ) |
@@ -51,14 +55,17 @@
 `settle_game_delivery()` ทำในธุรกรรมเดียว ล็อกแถว และงานที่จบแล้วไม่เปลี่ยนอีก → ไม่คืนเงิน/ส่งมอบซ้ำแม้ webhook มาหลายครั้ง
 
 ## ความปลอดภัย
-- รหัส wePAY อยู่ใน env ฝั่ง API เท่านั้น (`WEPAY_USERNAME`, `WEPAY_PASSWORD`) ไม่อยู่ในฐานข้อมูล ไม่ส่งไปหน้าเว็บ
-- webhook ไม่มีลายเซ็น → ต้องมี `?key=WEPAY_CALLBACK_SECRET` + dest_ref ต้องเป็นของเรา + **ถามผลซ้ำจาก wePAY (`get_output`) ต้องตรงกัน** จึงเชื่อ
+- รหัส wePAY มาจาก 2 ทาง (`wepay.credentials.ts`): env ฝั่ง API (ล็อกถาวร มาก่อน) หรือเจ้าของตั้งในหลังบ้าน → ตาราง `provider_credentials` (รหัสผ่าน/รหัสลับเข้ารหัส AES-GCM ด้วย `INVENTORY_ENCRYPTION_KEY`) · ไม่ส่งไปหน้าเว็บ
+- **ล็อก**: บันทึกแล้วล็อกทันที · แก้ได้เมื่อ super_admin ปลดล็อก (พิมพ์ "ปลดล็อก") · trigger `provider_credentials_guard` กันแก้ตอนล็อกที่ระดับฐานข้อมูลอีกชั้น · `audit_logs` บันทึกทุกครั้งโดยตัดรหัสผ่านออก
+- webhook ไม่มีลายเซ็น → ต้องมี `?key=รหัสลับ` (env `WEPAY_CALLBACK_SECRET` หรือสุ่มเก็บไว้ตอนบันทึกในหลังบ้าน) + dest_ref ต้องเป็นของเรา + **ถามผลซ้ำจาก wePAY (`get_output`) ต้องตรงกัน** จึงเชื่อ
 - ตรวจ UID ตาม regex ของเกม (จาก wePAY) ก่อนตัดเงิน · หน้าเว็บให้ยืนยัน UID ก่อนจ่าย (เติมผิดคนเรียกคืนไม่ได้)
 - ทุก webhook บันทึกใน `provider_callbacks` · ดูสถานะคำสั่งซื้อได้เฉพาะเจ้าของ (คนอื่น 404)
 
 ## ตั้งค่าใช้งานจริง (เจ้าของร้าน)
 1. สมัครตัวแทน wePAY → เปิดใช้ API → แจ้ง **IP ของเซิร์ฟเวอร์ API** ให้ wePAY อนุญาต (ไม่งั้นได้รหัส 20005)
-2. ตั้ง env ฝั่ง API: `WEPAY_USERNAME`, `WEPAY_PASSWORD`, `WEPAY_CALLBACK_SECRET` (สุ่ม ≥ 16 ตัว) และ `API_URL` = URL สาธารณะของ API (ใช้สร้าง callback)
+2. หลังบ้าน `/admin/game-topup` การ์ด "เชื่อมต่อ wePAY" (super_admin) → กรอกชื่อผู้ใช้ / รหัสผ่าน / IP (กด "ใช้ IP ตอนนี้" ได้) → บันทึก = ล็อก
+   (หรือตั้ง env `WEPAY_USERNAME`, `WEPAY_PASSWORD`, `WEPAY_CALLBACK_SECRET`, `WEPAY_SERVER_IP` แทน) · ตั้ง `API_URL` = URL สาธารณะของ API (ใช้สร้าง callback)
+   ⚠ เซิร์ฟเวอร์ต้องมี **IP ขาออกคงที่** (Vercel ปกติไม่คงที่ → ใช้ Static IP / proxy / VPS) หน้าหลังบ้านเตือนเมื่อ IP ตอนนี้ไม่ตรงกับที่ลงทะเบียน
 3. หลังบ้าน `/admin/game-topup` → ตรวจว่า "ตั้งค่าครบ" และเห็นยอดเงิน → นำเข้าเกม (เลือกหมวด, % กำไร)
 4. `/admin/settings/game_topup` → เปิด "ขายจริง"
 5. cron `/api/cron/deliver-game` ทุกนาที (มีใน `vercel.json`) ช่วยถามผลรายการที่ webhook ไม่มา
@@ -66,3 +73,4 @@
 
 ## เทสต์
 `src/database/local/local-supabase.spec.ts` → "game top-up via wePAY: …" (wePAY จำลอง: นำเข้า, ตรวจ UID, ตัดเงิน, กดซ้ำ, webhook รหัสผิด/ปลอม/สำเร็จ/ซ้ำ, ปฏิเสธทันที → คืนเงิน, ล้มเหลวภายหลัง → คืนเงินครั้งเดียว, เกมที่ต้องเลือกเซิร์ฟเวอร์)
+และ "wePAY connection set in back office: …" (เข้ารหัส, ล็อกตอนบันทึก, ล็อกระดับฐานข้อมูล, ปลดล็อกต้อง super_admin + คำยืนยัน, audit ไม่มีรหัสผ่าน)

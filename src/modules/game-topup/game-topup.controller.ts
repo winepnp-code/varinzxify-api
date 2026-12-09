@@ -1,5 +1,6 @@
 import { routes } from '../../common/router/router';
 
+import { wepayConnection } from './game-topup.connection';
 import { gameTopupService } from './game-topup.service';
 
 /**
@@ -10,7 +11,11 @@ import { gameTopupService } from './game-topup.service';
  *   GET  /api/v1/game-topup/orders/:id         สถานะเติมเกม (เจ้าของเท่านั้น)
  * หลังบ้าน:
  *   GET  /api/v1/admin/game-topup/provider     สถานะเชื่อม wePAY + ยอดเงิน (orders.manage)
- *   GET  /api/v1/admin/game-topup/catalog      เกมทั้งหมดจาก wePAY (products.manage)
+ *   GET  /api/v1/admin/game-topup/connection          เชื่อม wePAY ที่ตั้งในหลังบ้าน (ไม่คืนรหัสผ่าน) — game-topup.connection.ts
+ *   PUT  /api/v1/admin/game-topup/connection          บันทึก ชื่อผู้ใช้/รหัสผ่าน/IP แล้วล็อกทันที (super_admin)
+ *   POST /api/v1/admin/game-topup/connection/unlock   ปลดล็อก ต้องพิมพ์ "ปลดล็อก" (super_admin)
+ *   POST /api/v1/admin/game-topup/connection/test     ทดสอบเชื่อมต่อ (เช็กยอดเงิน)
+ *   GET  /api/v1/admin/game-topup/catalog     เกมทั้งหมดจาก wePAY (products.manage)
  *   POST /api/v1/admin/game-topup/import       นำเข้า/อัปเดตเกมเป็นสินค้า (products.manage)
  *   POST /api/v1/admin/game-topup/jobs/:item   ลองใหม่ / ยืนยันสำเร็จ / คืนเงิน (orders.manage)
  * webhook ผลจาก wePAY: POST /api/webhooks/wepay (wepay.callback.ts)
@@ -30,6 +35,24 @@ r.get('/game-topup/orders/:id', async (c) =>
 
 r.get('/admin/game-topup/provider', async (c) =>
   gameTopupService.provider(await c.actor()),
+);
+r.get('/admin/game-topup/connection', async (c) =>
+  wepayConnection.status(await c.actor()),
+);
+r.put(
+  '/admin/game-topup/connection',
+  async (c) => wepayConnection.save(await c.actor(), await c.body()),
+  { rate: 'write' },
+);
+r.post(
+  '/admin/game-topup/connection/unlock',
+  async (c) => wepayConnection.unlock(await c.actor(), await c.body()),
+  { rate: 'write' },
+);
+r.post(
+  '/admin/game-topup/connection/test',
+  async (c) => wepayConnection.test(await c.actor()),
+  { rate: 'write' },
 );
 r.get('/admin/game-topup/catalog', async (c) =>
   gameTopupService.catalog(await c.actor()),

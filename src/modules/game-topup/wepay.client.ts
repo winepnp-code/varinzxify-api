@@ -7,50 +7,51 @@
  *   client_api.json.php  type=get_output        → ถามผลย้อนหลังด้วย transaction_id (ใช้ยืนยัน webhook)
  *   comp_export.php?json                         → รายชื่อเกม/แพ็กเกจ/เซิร์ฟเวอร์/รูปแบบ UID (สาธารณะ)
  *
- * รหัสผ่าน wePAY อยู่ใน env ฝั่ง API (WEPAY_USERNAME / WEPAY_PASSWORD) ห้ามส่งไปหน้าเว็บ
+ * รหัสผ่าน wePAY มาจาก wepay.credentials.ts (ตั้งในหลังบ้านแบบล็อก หรือ env) ห้ามส่งไปหน้าเว็บ
  * ผู้ใช้: game-provider.ts (คิวส่งของ), wepay.callback.ts (webhook), game-topup.service.ts (หลังบ้าน)
  */
 import { logger } from '../../common/logger/logger';
+
+import { wepayCredentials } from './wepay.credentials';
 
 const TIMEOUT_MS = 20_000;
 
 const base = () =>
   (process.env.WEPAY_API_URL || 'https://www.wepay.in.th').replace(/\/$/, '');
 
-/** ตั้งค่าครบพอจะใช้จริงไหม (ชื่อผู้ใช้ + รหัสผ่าน + รหัสลับ webhook + URL API สาธารณะ) */
-export function wepayConfigured() {
-  return missingWepayEnv().length === 0;
+/** ตั้งค่าครบพอจะใช้จริงไหม (หลังบ้าน /admin/game-topup หรือ env) */
+export async function wepayConfigured() {
+  return (await wepayCredentials()) !== null;
 }
 
-/** ชื่อ env ที่ยังขาด (หน้าแอดมินแสดงให้เจ้าของร้านตั้งค่า) — ไม่คืนค่าจริง */
-export function missingWepayEnv() {
-  const e = process.env;
-  return [
-    ['WEPAY_USERNAME', e.WEPAY_USERNAME],
-    ['WEPAY_PASSWORD', e.WEPAY_PASSWORD],
-    ['WEPAY_CALLBACK_SECRET', (e.WEPAY_CALLBACK_SECRET ?? '').length >= 16 ? 'ok' : ''],
-  ]
-    .filter(([, v]) => !v)
-    .map(([k]) => k as string);
-}
-
-/** URL ที่ wePAY เรียกกลับมาแจ้งผล (มีรหัสลับใน query กันคนอื่นปลอมผล) */
-export function wepayCallbackUrl() {
-  const api = (
+/** URL สาธารณะของ API (wePAY ต้องเรียกเข้ามาได้ — localhost ใช้จริงไม่ได้) */
+export function publicApiUrl() {
+  return (
     process.env.NEXT_PUBLIC_API_URL ||
     process.env.API_URL ||
     'http://localhost:3001'
   ).replace(/\/$/, '');
-  return `${api}/api/webhooks/wepay?key=${encodeURIComponent(process.env.WEPAY_CALLBACK_SECRET ?? '')}`;
+}
+
+/** URL ที่ wePAY เรียกกลับมาแจ้งผล (มีรหัสลับใน query กันคนอื่นปลอมผล) */
+export function wepayCallbackUrl(secret: string) {
+  return `${publicApiUrl()}/api/webhooks/wepay?key=${encodeURIComponent(secret)}`;
+}
+
+async function creds() {
+  const c = await wepayCredentials();
+  if (!c) throw new Error('ยังไม่ได้ตั้งค่าการเชื่อมต่อ wePAY');
+  return c;
 }
 
 async function post(path: string, params: Record<string, string>) {
+  const c = await creds();
   const res = await fetch(`${base()}/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      username: process.env.WEPAY_USERNAME ?? '',
-      password: process.env.WEPAY_PASSWORD ?? '',
+      username: c.username,
+      password: c.password,
       ...params,
     }).toString(),
     signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -147,7 +148,7 @@ export const wepay = {
   }) {
     const r = await postJson({
       type: args.type,
-      resp_url: wepayCallbackUrl(),
+      resp_url: wepayCallbackUrl((await creds()).callbackSecret),
       dest_ref: args.destRef,
       pay_to_amount: args.amount,
       pay_to_company: args.company,

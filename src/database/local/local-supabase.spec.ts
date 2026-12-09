@@ -2359,6 +2359,120 @@ describe('local supabase', () => {
     }
   });
 
+  it('wePAY connection set in back office: encrypted, locked on save, unlock needs owner + phrase', async () => {
+    const { clearWepayCredentialsCache } = await import('../../modules/game-topup/wepay.credentials');
+    const { clearServerIpCache } = await import('../../modules/game-topup/game-topup.connection');
+    const { handleWepayCallback } = await import('../../modules/game-topup/wepay.callback');
+    const saved = { ...process.env };
+    const keys = ['WEPAY_USERNAME', 'WEPAY_PASSWORD', 'WEPAY_CALLBACK_SECRET', 'WEPAY_API_URL', 'WEPAY_SERVER_IP', 'SERVER_IP_ECHO_URL'];
+    // ไม่ใช้ env → ต้องมาจากหลังบ้าน
+    for (const k of ['WEPAY_USERNAME', 'WEPAY_PASSWORD', 'WEPAY_CALLBACK_SECRET', 'WEPAY_SERVER_IP']) delete process.env[k];
+    process.env.WEPAY_API_URL = 'https://wepay.test';
+    process.env.SERVER_IP_ECHO_URL = 'https://wepay.test/ip';
+    clearWepayCredentialsCache();
+    clearServerIpCache();
+    const resp_urls: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith('https://wepay.test')) return realFetch(input, init);
+      if (url.endsWith('/ip')) return Response.json({ ip: '203.0.113.7' });
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      if (form.get('username') !== 'myshop' || form.get('password') !== 'S3cret-pass')
+        return Response.json({ code: '20003' });
+      if (form.get('resp_url')) resp_urls.push(form.get('resp_url')!);
+      return Response.json({ code: '00000', ledger_balance: '50.00', available_balance: 50 });
+    }) as typeof fetch;
+
+    try {
+      const db = await localDb();
+      // ยังไม่ตั้ง
+      let st = (await call('GET', '/admin/game-topup/connection', adminToken)).body!.data as Record<string, unknown>;
+      expect(st).toMatchObject({ source: 'none', configured: false, locked: false, can_edit: true, current_ip: '203.0.113.7' });
+
+      // admin (ไม่ใช่ super_admin) ตั้งไม่ได้
+      const su = await browser().auth.signUp({ email: 'wepay-admin@test.local', password: 'wepay-admin-1234' });
+      if (su.error) throw su.error;
+      await db.query("insert into public.user_roles (user_id, role_code) values ($1, 'admin')", [su.data.user!.id]);
+      const adminOnly = su.data.session!.access_token;
+      const input = { username: 'myshop', password: 'S3cret-pass', server_ip: '203.0.113.7' };
+      expect((await call('PUT', '/admin/game-topup/connection', adminOnly, input)).status).toBe(403);
+      expect((await call('PUT', '/admin/game-topup/connection', adminToken, { ...input, server_ip: 'abc' })).status).toBe(400);
+
+      // บันทึก → ล็อกทันที
+      expect((await call('PUT', '/admin/game-topup/connection', adminToken, input)).status).toBe(200);
+      const res = await call('GET', '/admin/game-topup/connection', adminToken);
+      expect(JSON.stringify(res.body)).not.toContain('S3cret-pass');
+      st = res.body!.data as Record<string, unknown>;
+      expect(st).toMatchObject({ source: 'admin', configured: true, locked: true, server_ip: '203.0.113.7', ip_match: true });
+      expect(st.username).not.toBe('myshop');
+      const {
+        rows: [row],
+      } = await db.query<{ password_enc: string }>("select password_enc from public.provider_credentials where provider = 'wepay'");
+      expect(row!.password_enc).not.toContain('S3cret-pass');
+
+      // ใช้งานได้จริง: ยอดเงิน + webhook ตรวจรหัสลับที่สุ่มไว้
+      const test = (await call('POST', '/admin/game-topup/connection/test', adminToken, {})).body!.data as { ok: boolean; balance_baht: number };
+      expect(test).toMatchObject({ ok: true, balance_baht: 50 });
+      const prov = (await call('GET', '/admin/game-topup/provider', adminToken)).body!.data as { configured: boolean; source: string };
+      expect(prov).toMatchObject({ configured: true, source: 'admin' });
+      const bad = await handleWepayCallback(
+        new Request('http://localhost:3001/api/webhooks/wepay?key=wrong-key-123456789', { method: 'POST', body: new URLSearchParams({ dest_ref: 'X' }) }),
+      );
+      expect(await bad.text()).toBe('ERROR|ACCESS_DENIED');
+      const { decryptSecret } = await import('../../shared/security/services/crypto.service');
+      const {
+        rows: [sec],
+      } = await db.query<{ callback_secret_enc: string }>(
+        "select callback_secret_enc from public.provider_credentials where provider = 'wepay'",
+      );
+      const key = decryptSecret(sec!.callback_secret_enc, process.env.INVENTORY_ENCRYPTION_KEY!);
+      expect(key.length).toBeGreaterThanOrEqual(32);
+      const good = await handleWepayCallback(
+        new Request(`http://localhost:3001/api/webhooks/wepay?key=${key}`, { method: 'POST', body: new URLSearchParams({ dest_ref: 'VZNOPE' }) }),
+      );
+      expect(await good.text()).not.toBe('ERROR|ACCESS_DENIED');
+
+      // ล็อกอยู่ → แก้ไม่ได้ (ทั้ง API และฐานข้อมูล)
+      expect((await call('PUT', '/admin/game-topup/connection', adminToken, input)).status).toBe(409);
+      await expect(db.query("update public.provider_credentials set server_ip = '1.1.1.1' where provider = 'wepay'")).rejects.toThrow(/provider_locked/);
+      await expect(
+        db.query("update public.provider_credentials set locked = false, server_ip = '1.1.1.1' where provider = 'wepay'"),
+      ).rejects.toThrow(/provider_locked/);
+
+      // ปลดล็อก: admin ไม่ได้ · พิมพ์ผิดไม่ได้ · super_admin + "ปลดล็อก" ได้
+      expect((await call('POST', '/admin/game-topup/connection/unlock', adminOnly, { confirm: 'ปลดล็อก' })).status).toBe(403);
+      expect((await call('POST', '/admin/game-topup/connection/unlock', adminToken, { confirm: 'unlock' })).status).toBe(400);
+      expect((await call('POST', '/admin/game-topup/connection/unlock', adminToken, { confirm: 'ปลดล็อก' })).status).toBe(200);
+      expect(((await call('GET', '/admin/game-topup/connection', adminToken)).body!.data as { locked: boolean }).locked).toBe(false);
+      expect(
+        (await call('PUT', '/admin/game-topup/connection', adminToken, { ...input, server_ip: '198.51.100.9' })).status,
+      ).toBe(200);
+      st = (await call('GET', '/admin/game-topup/connection', adminToken)).body!.data as Record<string, unknown>;
+      expect(st).toMatchObject({ locked: true, server_ip: '198.51.100.9', ip_match: false });
+
+      // audit log ไม่มีรหัสผ่าน/รหัสลับ
+      const { rows: audits } = await db.query<{ t: string }>(
+        "select coalesce(before::text,'') || coalesce(after::text,'') as t from public.audit_logs where table_name = 'provider_credentials'",
+      );
+      expect(audits.length).toBeGreaterThanOrEqual(3);
+      for (const a of audits) expect(a.t).not.toMatch(/password_enc|callback_secret_enc|S3cret/);
+      // แจ้งเตือน super_admin ตอนปลดล็อก
+      const { rows: notes } = await db.query("select 1 from public.notifications where title = 'การเชื่อมต่อ wePAY ถูกปลดล็อก'");
+      expect(notes.length).toBeGreaterThan(0);
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const k of keys)
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      const db = await localDb();
+      // ล้างแถวทดสอบ (ข้าม trigger ล็อกด้วยการลบ)
+      await db.exec("delete from public.provider_credentials where provider = 'wepay'");
+      clearWepayCredentialsCache();
+      clearServerIpCache();
+    }
+  });
+
   it('a browser cannot reach the database or create upload links directly', async () => {
     const b = browser();
     const { error } = await b.from('profiles').select('*');

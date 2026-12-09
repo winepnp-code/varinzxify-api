@@ -34,12 +34,8 @@ import {
   wepaySku,
   wepayVariantCode,
 } from './game-topup.rules';
-import {
-  missingWepayEnv,
-  needsServer,
-  wepay,
-  wepayConfigured,
-} from './wepay.client';
+import { needsServer, publicApiUrl, wepay } from './wepay.client';
+import { wepayCredentials } from './wepay.credentials';
 
 type GameRow = {
   company_id: string;
@@ -253,10 +249,12 @@ export const gameTopupService = {
   async provider(actor: Actor | null) {
     requirePermission(actor, 'orders.manage');
     const settings = await gameTopupSettings();
-    const configured = wepayConfigured();
+    // รหัส wePAY: จาก env หรือที่ตั้งในหลังบ้าน (wepay.credentials.ts) — ไม่ครบ = null
+    const creds = await wepayCredentials().catch(() => null);
+    const configured = Boolean(creds);
     let balance: number | null = null;
     let balance_error: string | null = null;
-    if (process.env.WEPAY_USERNAME && process.env.WEPAY_PASSWORD) {
+    if (creds) {
       try {
         balance = (await wepay.balance()).available;
       } catch (err) {
@@ -266,10 +264,10 @@ export const gameTopupService = {
     const { count } = await db()
       .from('game_topup_games')
       .select('company_id', { count: 'exact', head: true });
-    const api = (process.env.NEXT_PUBLIC_API_URL || process.env.API_URL || 'http://localhost:3001').replace(/\/$/, '');
+    const api = publicApiUrl();
     return {
       configured,
-      missing_env: missingWepayEnv(),
+      source: creds?.source ?? null,
       enabled: settings.enabled,
       live: configured && settings.enabled,
       settings,

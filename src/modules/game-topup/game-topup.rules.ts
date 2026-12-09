@@ -63,9 +63,9 @@ export async function gameTopupSettings(): Promise<GameTopupSettings> {
   };
 }
 
-/** ขายเติมเกมจริงได้ไหม = แอดมินเปิด + ตั้ง env wePAY ครบ */
+/** ขายเติมเกมจริงได้ไหม = แอดมินเปิด + ตั้งการเชื่อมต่อ wePAY แล้ว (หลังบ้านหรือ env) */
 export async function gameTopupLive() {
-  return wepayConfigured() && (await gameTopupSettings()).enabled;
+  return (await gameTopupSettings()).enabled && (await wepayConfigured());
 }
 
 /** แพ็กเกจโหมด provider นี้ขายได้ตอนนี้ไหม (wepay = ต้องเปิดจริง · อื่นๆ = โหมดทดสอบเท่านั้น) */
