@@ -48,6 +48,7 @@ export const SETTING_KEYS = [
   'legal',
   'home_text',
   'effects',
+  'ui',
   'maintenance',
   'slip_verify',
   'tax',

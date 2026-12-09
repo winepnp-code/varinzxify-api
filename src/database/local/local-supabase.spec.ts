@@ -742,6 +742,17 @@ describe('local supabase', () => {
       radius: 1,
     });
     expect(theme.status, JSON.stringify(theme.body)).toBe(200);
+    // ตั้งค่าหน้าตา & การเคลื่อนไหว: ส่งบางช่องได้ ช่องที่เหลือใช้ค่าเริ่มต้น
+    const ui = await call('PUT', '/admin/settings/ui', adminToken, {
+      loader: 'liquid-fill',
+      toast_position: 'bottom-right',
+      motion: 'calm',
+    });
+    expect(ui.status, JSON.stringify(ui.body)).toBe(200);
+    expect(
+      (await call('PUT', '/admin/settings/ui', adminToken, { motion: 'wild' }))
+        .status,
+    ).toBe(400);
     const effects = await call('PUT', '/admin/settings/effects', adminToken, {
       enabled: true,
       allow_customer: true,

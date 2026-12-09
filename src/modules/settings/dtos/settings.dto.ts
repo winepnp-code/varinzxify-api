@@ -39,7 +39,30 @@ export const EFFECTS = [
   'stars',
 ] as const;
 
+/** ตำแหน่ง toast และระดับการเคลื่อนไหว (ใช้ใน setting key "ui") */
+export const TOAST_POSITIONS = [
+  'top',
+  'bottom',
+  'top-right',
+  'bottom-right',
+] as const;
+export const MOTION_LEVELS = ['full', 'calm', 'off'] as const;
+
 export const settingSchemas = {
+  // หน้าตา & การเคลื่อนไหว: แอดมินเลือกที่ /admin/settings/ui → เว็บอ่านใน layout.tsx (UiProvider)
+  // ทุกช่องมีค่าเริ่มต้น: เพิ่มช่องใหม่ในอนาคตได้ ข้อมูลเก่าไม่พัง
+  ui: z.object({
+    // ชื่อตัวโหลด เก็บเป็นข้อความ: เว็บเพิ่มแบบใหม่ได้โดยไม่ต้องแก้ API (ไม่รู้จัก → ใช้ค่าเริ่มต้น)
+    loader: z
+      .string()
+      .regex(/^[a-z0-9-]{1,40}$/, 'ชื่อตัวโหลดไม่ถูกต้อง')
+      .default('orbit'),
+    toast_position: z.enum(TOAST_POSITIONS).default('top'),
+    toast_duration: z.number().int().min(2000).max(10_000).default(4000),
+    motion: z.enum(MOTION_LEVELS).default('full'),
+    route_progress: z.boolean().default(true),
+    overlay_blur: z.boolean().default(true),
+  }),
   store: z.object({
     name: z.string().min(1).max(60),
     tagline: z.string().max(120),

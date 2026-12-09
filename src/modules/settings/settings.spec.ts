@@ -23,6 +23,22 @@ describe('sectionsUpdate', () => {
 });
 
 describe('settingSchemas', () => {
+  it('ui: ส่งค่าว่างได้ค่าเริ่มต้นครบ และปฏิเสธค่าผิด', () => {
+    expect(settingSchemas.ui.parse({})).toEqual({
+      loader: 'orbit',
+      toast_position: 'top',
+      toast_duration: 4000,
+      motion: 'full',
+      route_progress: true,
+      overlay_blur: true,
+    });
+    expect(settingSchemas.ui.safeParse({ loader: 'Bad Name!' }).success).toBe(
+      false,
+    );
+    expect(settingSchemas.ui.safeParse({ toast_duration: 500 }).success).toBe(
+      false,
+    );
+  });
   it('สีต้องเป็น hex', () => {
     expect(
       settingSchemas.theme.safeParse({

@@ -1,5 +1,23 @@
 import type { HomeSectionKey, SiteSection } from '../../../database';
-import type { CONTACT_TYPES, EFFECTS } from '../dtos/settings.dto';
+import type {
+  CONTACT_TYPES,
+  EFFECTS,
+  MOTION_LEVELS,
+  TOAST_POSITIONS,
+} from '../dtos/settings.dto';
+
+export type ToastPosition = (typeof TOAST_POSITIONS)[number];
+export type MotionLevel = (typeof MOTION_LEVELS)[number];
+
+/** หน้าตา & การเคลื่อนไหว (ดู settingSchemas.ui) */
+export interface UiSettings {
+  loader: string;
+  toast_position: ToastPosition;
+  toast_duration: number;
+  motion: MotionLevel;
+  route_progress: boolean;
+  overlay_blur: boolean;
+}
 
 export type ContactType = (typeof CONTACT_TYPES)[number];
 export type EffectKey = (typeof EFFECTS)[number];
@@ -42,6 +60,7 @@ export interface StoreSettings {
     allow_customer: boolean;
     schedule: { effect: EffectKey; from: string; to: string; label: string }[];
   };
+  ui?: UiSettings;
   payment_info: {
     bank_name: string;
     account_name: string;
