@@ -62,7 +62,19 @@ export const variantInput = z
       .default('instant'),
     lead_days_min: z.number().int().min(0).max(365).nullish(),
     lead_days_max: z.number().int().min(0).max(365).nullish(),
+    // แอปพรีเมียม (สต๊อกรายจอ · modules/premium): ไม่ส่งมา = ไม่แตะค่าเดิม (ไม่มี default)
+    form_template_id: z.uuid().nullish(),
+    rule_set_ids: z.array(z.uuid()).max(20).optional(),
+    expiry_mode: z.enum(['none', 'fixed', 'from_paid']).optional(),
+    claim_days: z.number().int().min(0).max(365).nullish(),
   })
+  .refine(
+    (v) => !v.form_template_id || (v.delivery_mode === 'inventory' && v.sale_type === 'instant'),
+    {
+      message: 'ตัวเลือกที่ใช้แม่แบบสต๊อกรายจอ ต้องส่งอัตโนมัติจากสต๊อกและขายแบบพร้อมส่ง',
+      path: ['form_template_id'],
+    },
+  )
   .refine(
     (v) =>
       v.lead_days_min == null ||
