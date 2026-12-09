@@ -18,3 +18,7 @@ repo นี้ = หลังบ้าน (API + ฐานข้อมูล + b
 - ค่าใหม่ใน enum ต้องแยกไฟล์ migration (ใช้ใน transaction เดียวกันไม่ได้)
 - ค่าตั้งใหม่: เพิ่มใน `settingSchemas` (มี `.default()` ทุกช่อง) + `SETTING_KEYS` ทั้ง 2 ฝั่ง + แถวเริ่มต้นใน migration
 - ยังไม่มี Supabase จริง: ไม่ตั้ง `SUPABASE_URL` = ใช้ฐานข้อมูลจำลอง PGlite ในเครื่อง (`src/database/local/`) เทสต์ใน `local-supabase.spec.ts`
+
+## แผนระบบในอนาคต
+- **ก่อนเริ่มระบบใหม่ อ่าน `docs/ROADMAP.md`** (ใบกำกับภาษี, เอฟเฟกต์ตกแต่ง, เพลงประจำร้าน, Telegram, รูปภาพ, ความปลอดภัย, ความเร็ว, API พาร์ทเนอร์) แล้วทำตามสัญญา API ในนั้น เปลี่ยนสัญญาต้องแก้เอกสารในงานเดียวกัน
+- แต่ละ module มี `README.md` ภาษาไทยบอก API ของตัวเอง (เช่น `src/modules/channels/`, `src/modules/invoices/`)

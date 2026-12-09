@@ -1895,6 +1895,199 @@ describe('local supabase', () => {
     await call('PUT', '/admin/settings/features', adminToken, features);
   });
 
+  // ใบกำกับภาษีจากการเติมเงิน (modules/invoices/tax.service.ts): ≥ 1,000 บาท → ขอ → แอดมินอนุมัติ → ออกเลขที่
+  it('tax invoice: top-ups of 1,000+ only, approval required, owner-only access', async () => {
+    const b = browser();
+    const su = await b.auth.signUp({
+      email: 'taxbuyer@test.local',
+      password: 'tax-pass-1',
+    });
+    const token = su.data.session!.access_token;
+    const other = (
+      await browser().auth.signUp({
+        email: 'taxother@test.local',
+        password: 'tax-pass-2',
+      })
+    ).data.session!.access_token;
+
+    // เปิดออกใบกำกับ (ร้านจด VAT) ยอดขั้นต่ำเริ่มต้น 1,000 บาท
+    const tax = (await call('GET', '/admin/settings/tax', adminToken)).body!
+      .data as Record<string, unknown>;
+    expect(
+      (
+        await call('PUT', '/admin/settings/tax', adminToken, {
+          ...tax,
+          vat_registered: true,
+          seller_name: 'บริษัท วารินซ์ซิฟาย จำกัด',
+          seller_tax_id: '0105567051084',
+          seller_branch: 'สำนักงานใหญ่',
+          seller_address: '717/55 กรุงเทพมหานคร 10510',
+        })
+      ).status,
+    ).toBe(200);
+
+    // เติมเงิน 2 รายการด้วยสลิป: 1,000 บาท (ขอได้) และ 500 บาท (ขอไม่ได้)
+    const topupIds: string[] = [];
+    for (const amount of [100000, 50000]) {
+      const up = await call('POST', '/wallet/topups/upload', token, {
+        content_type: 'image/png',
+      });
+      const { path, token: t } = up.body!.data as {
+        path: string;
+        token: string;
+      };
+      await b.storage
+        .from('payment-slips')
+        .uploadToSignedUrl(
+          path,
+          t,
+          new Blob([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, amount % 7])], {
+            type: 'image/png',
+          }),
+          { contentType: 'image/png' },
+        );
+      const res = await call('POST', '/wallet/topups', token, {
+        amount_satang: amount,
+        storage_path: path,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      const id = (res.body!.data as { id: string }).id;
+      topupIds.push(id);
+      await call('POST', '/admin/wallet/topups/review', adminToken, {
+        topup_id: id,
+        decision: 'approve',
+      });
+    }
+    const [big, small] = topupIds as [string, string];
+
+    const eligible = (await call('GET', '/tax/eligible', token)).body!.data as {
+      enabled: boolean;
+      topups: { id: string }[];
+    };
+    expect(eligible.enabled).toBe(true);
+    expect(eligible.topups.map((t) => t.id)).toEqual([big]);
+
+    const form = {
+      buyer_type: 'company',
+      buyer_name: 'บริษัท ลูกค้า จำกัด',
+      buyer_tax_id: '1234567890121',
+      branch_type: 'head',
+      buyer_address: '99/1 ถนนทดสอบ กรุงเทพฯ 10110',
+      email: 'taxbuyer@test.local',
+      phone: '0822871698',
+      save_profile: true,
+    };
+    expect(
+      (await call('POST', '/tax/requests', token, { ...form, topup_id: small }))
+        .status,
+    ).toBe(422);
+    // รายการเติมเงินของคนอื่น = ไม่พบ (กัน IDOR)
+    expect(
+      (await call('POST', '/tax/requests', other, { ...form, topup_id: big }))
+        .status,
+    ).toBe(404);
+    const created = await call('POST', '/tax/requests', token, {
+      ...form,
+      topup_id: big,
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const req = created.body!.data as {
+      id: string;
+      status: string;
+      amount_satang: number;
+      suggested_item: string;
+    };
+    expect(req).toMatchObject({
+      status: 'pending',
+      amount_satang: 100000,
+      suggested_item: 'digital_services', // ยังไม่ได้ใช้เงินซื้ออะไร
+    });
+    expect(
+      (await call('POST', '/tax/requests', token, { ...form, topup_id: big }))
+        .status,
+    ).toBe(409);
+    // ข้อมูลภาษีบันทึกไว้ใช้ครั้งหน้า
+    expect(
+      ((await call('GET', '/tax/profiles', token)).body!.data as unknown[])
+        .length,
+    ).toBe(1);
+
+    // แอดมินขอแก้ไข → ลูกค้าแก้ → กลับเป็นรอตรวจ
+    expect(
+      (
+        await call('POST', `/admin/tax/requests/${req.id}/review`, adminToken, {
+          decision: 'changes',
+        })
+      ).status,
+    ).toBe(400); // ต้องมีเหตุผล
+    await call('POST', `/admin/tax/requests/${req.id}/review`, adminToken, {
+      decision: 'changes',
+      note: 'กรุณาใส่ที่อยู่ให้ครบ',
+    });
+    expect(
+      (
+        await call('PATCH', `/tax/requests/${req.id}`, other, {
+          ...form,
+          buyer_address: 'ที่อยู่ปลอมของคนอื่น 12345',
+        })
+      ).status,
+    ).toBe(404);
+    const fixed = await call('PATCH', `/tax/requests/${req.id}`, token, {
+      ...form,
+      buyer_address: '99/1 ถนนทดสอบ แขวงบางชัน กรุงเทพฯ 10510',
+    });
+    expect((fixed.body!.data as { status: string }).status).toBe('pending');
+
+    // อนุมัติ: เลือกชื่อรายการเติมเกม → ออกเลขที่ (ยังไม่ตั้งค่าอีเมล = สถานะ approved)
+    const approved = await call(
+      'POST',
+      `/admin/tax/requests/${req.id}/review`,
+      adminToken,
+      { decision: 'approve', item: 'game_topup' },
+    );
+    expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+    const { invoice_id } = approved.body!.data as { invoice_id: string };
+    expect(
+      (
+        await call('POST', `/admin/tax/requests/${req.id}/review`, adminToken, {
+          decision: 'approve',
+        })
+      ).status,
+    ).toBe(409);
+
+    const inv = await call('GET', `/tax/invoices/${invoice_id}`, token);
+    expect(inv.status).toBe(200);
+    expect(inv.body!.data).toMatchObject({
+      buyer_name: 'บริษัท ลูกค้า จำกัด',
+      buyer_branch: 'สำนักงานใหญ่',
+      total_satang: 100000,
+      vat_satang: 6542, // 1,000 บาทรวม VAT 7% → VAT 65.42
+      subtotal_satang: 93458,
+      lines: [
+        {
+          name: 'Online Game Top-up Services',
+          quantity: 1,
+          unit_price_satang: 100000,
+        },
+      ],
+    });
+    expect((await call('GET', `/tax/invoices/${invoice_id}`, other)).status).toBe(
+      404,
+    );
+    const mine = (await call('GET', '/tax/requests', token)).body!.data as {
+      status: string;
+      invoice_no: string | null;
+    }[];
+    expect(mine[0]!.status).toBe('approved');
+    expect(mine[0]!.invoice_no).toMatch(/^[A-Z]+\d{4}-\d{6}$/);
+    // ยกเลิกหลังอนุมัติไม่ได้
+    expect(
+      (await call('POST', `/tax/requests/${req.id}/cancel`, token)).status,
+    ).toBe(409);
+    // คนทั่วไปเข้าคิวหลังบ้านไม่ได้
+    expect((await call('GET', '/admin/tax/requests', token)).status).toBe(403);
+  });
+
   it('a browser cannot reach the database or create upload links directly', async () => {
     const b = browser();
     const { error } = await b.from('profiles').select('*');

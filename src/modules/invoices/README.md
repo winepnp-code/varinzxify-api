@@ -1,0 +1,44 @@
+# ใบกำกับภาษี (invoices)
+
+> สำหรับเจ้าของร้านและ AI · แผนระยะต่อไปอยู่ที่ `docs/ROADMAP.md` หัวข้อ 2
+
+## กติกา
+- ลูกค้าขอได้จาก **การเติมเงินด้วยสลิปที่อนุมัติแล้ว ยอด ≥ `tax.min_topup_satang` (ค่าเริ่มต้น 1,000 บาท)** ภายใน `tax.request_days` วัน
+- 1 รายการเติมเงินขอได้ 1 ครั้ง (ถ้าถูกปฏิเสธหรือยกเลิกขอใหม่ได้)
+- **ออกเลขที่จริงเมื่อทีมงานสิทธิ์ `payments.manage` อนุมัติเท่านั้น** (`approve_tax_request()` ในฐานข้อมูลตรวจซ้ำทุกเงื่อนไข)
+- ชื่อรายการในใบ 6 แบบอยู่ใน `tax-items.ts` ระบบแนะนำจากสินค้าที่ใช้ยอดเติมซื้อ แอดมินเปลี่ยนได้ตอนอนุมัติ
+- ใบแบบเดิม (ต่อคำสั่งซื้อ ออกทันที) ปิดแล้ว ใบที่เคยออกไปยังอยู่ใน `tax_invoices`
+
+## ไฟล์
+| ไฟล์ | หน้าที่ |
+| --- | --- |
+| `invoice.controller.ts` | เส้นทาง API ทั้งหมด |
+| `tax.service.ts` | ตรรกะ: ขอ/แก้/ยกเลิก/ข้อมูลภาษีที่บันทึก/คิวแอดมิน/อนุมัติ/ส่งอีเมล |
+| `tax-items.ts` | ชื่อรายการในใบ 6 แบบ + การเดาจากหมวด/ชนิดสินค้า |
+| `invoice.repository.ts` | อ่านใบกำกับ + บันทึกเวลาส่งอีเมล |
+| `../../shared/validators/forms.ts` | `taxRequestInput`, `taxProfileInput` (ชุดเดียวกับฟอร์มหน้าเว็บ) |
+| `supabase/migrations/20261215000000_tax_requests.sql` | ตาราง `tax_requests`, `tax_profiles`, ฟังก์ชัน `approve_tax_request` |
+
+## API (ใต้ `/api/v1`)
+| เมธอด | เส้นทาง | สิทธิ์ | หมายเหตุ |
+| --- | --- | --- | --- |
+| GET | `/tax/eligible` | ลูกค้า | `{ enabled, min_topup_satang, request_days, topups: [{ id, amount_satang, created_at, request_status }] }` |
+| GET | `/tax/requests` | ลูกค้า | คำขอของฉัน + `invoice_no` |
+| POST | `/tax/requests` | ลูกค้า | body ตาม `taxRequestInput` · ยอดต่ำกว่าขั้นต่ำ 422 · ขอซ้ำ 409 · ของคนอื่น 404 |
+| PATCH | `/tax/requests/:id` | ลูกค้า | แก้เมื่อ `pending`/`needs_changes` → กลับเป็น `pending` |
+| POST | `/tax/requests/:id/cancel` | ลูกค้า | ก่อนอนุมัติเท่านั้น |
+| GET | `/tax/profiles` · POST `/tax/profiles` · DELETE `/tax/profiles/:id` | ลูกค้า | ข้อมูลภาษีที่บันทึก (สูงสุด 10) |
+| GET | `/tax/invoices/:id` | เจ้าของ / `payments.manage` | เอกสารสำหรับแสดง/พิมพ์ |
+| GET | `/admin/tax/requests?status=` | `payments.manage` | `{ items, item_names }` |
+| POST | `/admin/tax/requests/:id/review` | `payments.manage` | `{ decision: 'approve'\|'changes'\|'reject', item?, note? }` (ขอแก้/ปฏิเสธต้องมี note) |
+| POST | `/admin/tax/requests/:id/resend` | `payments.manage` | ส่งอีเมลซ้ำ |
+
+ตัวอย่าง:
+```bash
+curl -X POST $API/api/v1/tax/requests -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"topup_id":"…","buyer_type":"company","buyer_name":"บริษัท ลูกค้า จำกัด","buyer_tax_id":"1234567890121",
+       "branch_type":"head","buyer_address":"99/1 ถนน… กรุงเทพฯ 10110","email":"a@b.co","save_profile":true}'
+```
+
+## เทสต์
+`src/database/local/local-supabase.spec.ts` → "tax invoice: top-ups of 1,000+ only, approval required, owner-only access"

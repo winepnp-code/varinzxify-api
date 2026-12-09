@@ -4,7 +4,7 @@ import { db } from '../../database/supabase.service';
 import type { TaxInvoice } from './types/invoice.type';
 
 const COLUMNS =
-  'id, invoice_no, order_id, buyer_name, buyer_tax_id, buyer_branch, buyer_address, email, seller, lines, subtotal_satang, vat_rate, vat_satang, total_satang, issued_at, emailed_at';
+  'id, invoice_no, order_id, topup_id, request_id, buyer_type, buyer_phone, buyer_name, buyer_tax_id, buyer_branch, buyer_address, email, seller, lines, subtotal_satang, vat_rate, vat_satang, total_satang, issued_at, emailed_at';
 
 export const invoiceRepository = {
   async issue(

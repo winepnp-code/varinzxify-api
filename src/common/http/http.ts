@@ -79,6 +79,11 @@ const DB_ERRORS: Record<string, [number, string]> = {
   invoice_disabled: [422, 'ร้านยังไม่เปิดให้ขอใบกำกับภาษีออนไลน์ กรุณาติดต่อร้าน'],
   invoice_window_closed: [422, 'เลยระยะเวลาขอใบกำกับภาษีแล้ว กรุณาติดต่อร้าน'],
   invoice_tax_id_invalid: [422, 'เลขประจำตัวผู้เสียภาษีไม่ถูกต้อง'],
+  // ขอใบกำกับจากการเติมเงิน (migrations/20261215000000_tax_requests.sql → approve_tax_request)
+  tax_request_not_found: [404, 'ไม่พบคำขอใบกำกับภาษี'],
+  tax_request_not_pending: [409, 'คำขอนี้ถูกตรวจไปแล้ว'],
+  tax_topup_invalid: [422, 'รายการเติมเงินนี้ยังไม่ผ่านการอนุมัติ'],
+  tax_amount_too_low: [422, 'ยอดเติมเงินต่ำกว่าขั้นต่ำที่ขอใบกำกับภาษีได้'],
 };
 
 export function fromDbError(

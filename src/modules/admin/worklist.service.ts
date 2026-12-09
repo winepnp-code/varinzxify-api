@@ -65,6 +65,8 @@ export interface WorkCounts {
   low_stock: number;
   /** แพ็กเกจที่ค้างสต๊อก (เติมแล้วขายไม่หมดภายในเที่ยงคืน ← clearance_list ในฐานข้อมูล) */
   stuck_stock: number;
+  /** คำขอใบกำกับภาษีรอตรวจ (tax_requests.status = pending ← modules/invoices/tax.service.ts) */
+  tax_requests: number;
 }
 
 /** ป้ายตัวเลขแต่ละคิว → สิทธิ์ที่ต้องมีจึงเห็น */
@@ -80,6 +82,7 @@ const COUNT_PERMISSION: Record<keyof WorkCounts, Permission> = {
   preorder: 'orders.manage',
   low_stock: 'inventory.manage',
   stuck_stock: 'inventory.manage',
+  tax_requests: 'payments.manage',
 };
 
 const fmtDate = (d: Date) =>
@@ -119,9 +122,18 @@ export const worklistService = {
   /** จำนวนงานค้าง (ป้ายตัวเลขบนเมนู) — คิวที่ไม่มีสิทธิ์เป็น 0 */
   async counts(actor: Actor | null): Promise<WorkCounts> {
     const a = requireStaff(actor);
-    const { data, error } = await db().rpc('admin_worklist_counts');
+    const [{ data, error }, tax] = await Promise.all([
+      db().rpc('admin_worklist_counts'),
+      db()
+        .from('tax_requests')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'pending'),
+    ]);
     if (error) throw error;
-    const row = ((data ?? []) as Record<string, number | string>[])[0] ?? {};
+    const row: Record<string, number | string> = {
+      ...(((data ?? []) as Record<string, number | string>[])[0] ?? {}),
+      tax_requests: tax.count ?? 0,
+    };
     return Object.fromEntries(
       (Object.keys(COUNT_PERMISSION) as (keyof WorkCounts)[]).map((k) => [
         k,

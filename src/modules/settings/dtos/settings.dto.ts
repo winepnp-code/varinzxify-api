@@ -301,6 +301,9 @@ export const settingSchemas = {
     seller_tax_id: z.string().max(20),
     seller_branch: z.string().max(60),
     seller_address: z.string().max(500),
+    // ยอดเติมเงินขั้นต่ำต่อรายการที่ขอใบกำกับภาษีได้ (สตางค์) เจ้าของกำหนด 1,000 บาท
+    // ← approve_tax_request() ในฐานข้อมูล และ modules/invoices/tax.service.ts
+    min_topup_satang: z.number().int().min(0).max(100_000_00).default(100_000),
   }),
 } as const;
 

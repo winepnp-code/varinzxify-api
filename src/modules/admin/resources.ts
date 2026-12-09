@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import type { Permission } from '../../common/guards/actor.guard';
+import { TAX_ITEM_CODES, TAX_ITEMS } from '../invoices/tax-items';
 
 /**
  * ทรัพยากรหลังบ้านแบบ CRUD ทั่วไป — เพิ่มตารางใหม่ได้โดยเพิ่ม config ที่นี่ที่เดียว
@@ -88,9 +89,24 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         toggle: ['แสดง', 'ซ่อน'],
         help: 'ซ่อน = หมวดนี้และสินค้าในหมวดไม่แสดงหน้าร้าน',
       },
+      {
+        // ชื่อรายการในใบกำกับภาษี: ใช้แนะนำตอนลูกค้าขอใบจากยอดเติมเงิน (modules/invoices/tax-items.ts)
+        name: 'invoice_item',
+        label: 'ชื่อรายการในใบกำกับภาษี',
+        type: 'select',
+        options: [
+          { value: '', label: 'อัตโนมัติ (ตามประเภท)' },
+          ...TAX_ITEMS.map((i) => ({ value: i.code, label: `${i.th} · ${i.label}` })),
+        ],
+        help: 'ว่าง = เกม → Online Game Top-up, แอป → Digital Subscription',
+      },
     ],
     schema: z.object({
       name: z.string().trim().min(1).max(60),
+      invoice_item: z
+        .enum(TAX_ITEM_CODES)
+        .nullish()
+        .or(z.literal('').transform(() => null)),
       slug: z.string().regex(/^[a-z0-9-]{2,60}$/),
       kind: z.enum(['app', 'game', 'font']), // ตรงกับ PRODUCT_KINDS (channels/channel.registry.ts)
       icon: textOrNull(40),

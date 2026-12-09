@@ -1,7 +1,13 @@
 export interface TaxInvoice {
   id: string;
   invoice_no: string;
-  order_id: string;
+  /** ใบเก่าแบบต่อคำสั่งซื้อ (ปิดขอใหม่แล้ว) · ใบใหม่จากการเติมเงินเป็น null */
+  order_id: string | null;
+  /** ใบจากการเติมเงิน (wallet_topups) ← คำขอ tax_requests */
+  topup_id?: string | null;
+  request_id?: string | null;
+  buyer_type?: 'person' | 'company' | null;
+  buyer_phone?: string | null;
   buyer_name: string;
   buyer_tax_id: string;
   buyer_branch: string;

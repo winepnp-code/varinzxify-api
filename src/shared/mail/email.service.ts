@@ -88,7 +88,7 @@ export async function sendTaxInvoiceEmail(inv: {
       '[email] RESEND_API_KEY ไม่ได้ตั้งค่า ข้ามการส่งใบกำกับภาษี',
       inv.invoice_no,
     );
-    return;
+    return false; // ไม่ได้ส่งจริง → ผู้เรียกต้องไม่บันทึกว่า "ส่งอีเมลแล้ว" (modules/invoices/tax.service.ts)
   }
   const rows = inv.lines
     .map(
@@ -125,4 +125,5 @@ export async function sendTaxInvoiceEmail(inv: {
     { idempotencyKey: `tax-invoice/${inv.id}` },
   );
   if (error) throw new Error(`ส่งใบกำกับภาษีไม่สำเร็จ: ${error.message}`);
+  return true;
 }
