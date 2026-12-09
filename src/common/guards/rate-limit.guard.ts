@@ -18,6 +18,8 @@ export const LIMITS = {
   slip: { limit: 6, windowSeconds: 600 },
   /** ลองโค้ดคูปอง — กันการสุ่มเดาโค้ด */
   coupon: { limit: 10, windowSeconds: 300 },
+  /** ค้นรหัสยืนยันจากอีเมล (/code) — ทุกครั้งต่อ IMAP ของร้าน + กันสุ่มเดาอีเมล */
+  mailcode: { limit: 6, windowSeconds: 60 },
 } as const;
 
 /**

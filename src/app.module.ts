@@ -9,6 +9,7 @@ import { couponController } from './modules/coupons/coupon.controller';
 import { inventoryController } from './modules/inventory/inventory.controller';
 // เติมเกมผ่าน wePAY (ช่องทางแยก /game-topup) → modules/game-topup/README.md
 import { gameTopupController } from './modules/game-topup/game-topup.controller';
+import { mailCodeController } from './modules/mail-codes/mail-code.controller';
 import { invoiceController } from './modules/invoices/invoice.controller';
 import { membershipController } from './modules/memberships/membership.controller';
 import { orderController } from './modules/orders/order.controller';
@@ -30,6 +31,7 @@ export const ROUTES = [
   ...productController,
   ...channelController,
   ...gameTopupController,
+  ...mailCodeController,
   ...reviewController,
   ...cartController,
   ...couponController,

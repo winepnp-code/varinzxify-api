@@ -2473,6 +2473,137 @@ describe('local supabase', () => {
     }
   });
 
+  it('mail codes: only the buyer of an account email gets its latest code, reset links never leak', async () => {
+    const { setMailSourceForTest } = await import('../../modules/mail-codes/mail-inbox');
+    const now = Date.now();
+    const mails = [
+      // เก่าเกิน 15 นาที → ไม่นับ
+      { from: 'info@account.netflix.com', subject: 'Your sign-in code', text: 'Enter this code 1111', html: '', date: new Date(now - 20 * 60_000) },
+      // อีเมลปลอม (โดเมนไม่ใช่ netflix)
+      { from: 'info@netflix.com.evil.io', subject: 'Your sign-in code', text: 'code 9999', html: '', date: new Date(now - 30_000) },
+      // ใหม่สุด: ลิงก์ยืนยันครัวเรือน + ลิงก์รีเซ็ตรหัสผ่าน
+      {
+        from: 'info@account.netflix.com',
+        subject: 'Your temporary access code',
+        text: '',
+        html: '<a href="https://www.netflix.com/password?g=1">Reset</a><a href="https://www.netflix.com/account/travel/verify?nftoken=T1">Get code</a>',
+        date: new Date(now - 60_000),
+      },
+      { from: 'info@account.netflix.com', subject: 'Netflix: Your sign-in code', text: 'Enter this code to sign in 4821', html: '', date: new Date(now - 120_000) },
+    ];
+    const asked: string[] = [];
+    setMailSourceForTest(async (q) => {
+      asked.push(q.email);
+      return q.email === 'nf01@shop.test' ? mails : [];
+    });
+    const db = await localDb();
+    try {
+      // ---- ปิดอยู่ ----
+      expect((await call('GET', '/mail-codes')).body!.data).toMatchObject({ enabled: false, login_required: true });
+      const lookup = (token: string | undefined, body: unknown) => call('POST', '/mail-codes/lookup', token, body);
+      expect((await lookup(undefined, { service: 'netflix', email: 'nf01@shop.test' })).status).toBe(422);
+      expect(
+        (await call('PUT', '/admin/settings/mail_codes', adminToken, { enabled: true, prime_video: false })).status,
+      ).toBe(200);
+      const cfg = (await call('GET', '/mail-codes')).body!.data as { services: { key: string }[] };
+      expect(cfg.services.map((s) => s.key)).not.toContain('prime_video');
+      expect(cfg.services.map((s) => s.key)).toContain('netflix');
+
+      // ---- ลูกค้าซื้อบัญชี nf01@shop.test ----
+      const su = await browser().auth.signUp({ email: 'code-buyer@test.local', password: 'code-buyer-1234' });
+      if (su.error) throw su.error;
+      const token = su.data.session!.access_token;
+      const categories = (await call('GET', '/categories')).body!.data as { id: string }[];
+      expect(
+        (
+          await call('POST', '/admin/products', adminToken, {
+            category_id: categories[0]!.id,
+            slug: 'test-netflix-share',
+            name: 'Netflix แชร์',
+            status: 'active',
+            variants: [{ ...VARIANT, code: 'nf', delivery_mode: 'inventory' }],
+          })
+        ).status,
+      ).toBe(201);
+      const variantId = ((await call('GET', '/products/test-netflix-share')).body!.data as { variants: { id: string }[] })
+        .variants[0]!.id;
+      await call('POST', '/admin/inventory', adminToken, {
+        variant_id: variantId,
+        rows: [{ secret: 'อีเมล: nf01@shop.test รหัส: pass1' }, { secret: 'อีเมล: nf02@shop.test รหัส: pass2' }],
+      });
+      await db.query('update public.profiles set balance_satang = 100000 where id = $1', [su.data.user!.id]);
+      await call('POST', '/cart', token, { variant_id: variantId, quantity: 1 });
+      const order = await call('POST', '/orders', token, {
+        payment_method: 'wallet',
+        email: 'code-buyer@test.local',
+        accept_terms: true,
+        idempotency_key: crypto.randomUUID(),
+      });
+      expect(order.status, JSON.stringify(order.body)).toBeLessThan(300);
+      const { rows: mine } = await db.query<{ n: number }>(
+        "select count(*)::int as n from public.inventory where status = 'delivered' and variant_id = $1",
+        [variantId],
+      );
+      expect(mine[0]!.n).toBe(1);
+
+      // ไม่เข้าสู่ระบบ → 401 · อีเมลที่ไม่ได้ซื้อ (หรือคล้ายกัน) → 403 ไม่ค้นกล่องอีเมลเลย
+      expect((await lookup(undefined, { service: 'netflix', email: 'nf01@shop.test' })).status).toBe(401);
+      // ระบบส่งมอบเลือกแถวไหนให้ก็ได้ → หาว่าลูกค้าได้บัญชีไหน
+      const delivered = (await lookup(token, { service: 'netflix', email: 'nf01@shop.test' })).status === 200 ? 'nf01' : 'nf02';
+      const other = delivered === 'nf01' ? 'nf02' : 'nf01';
+      asked.length = 0;
+      expect((await lookup(token, { service: 'netflix', email: `${other}@shop.test` })).status).toBe(403);
+      expect((await lookup(token, { service: 'netflix', email: `x${delivered}@shop.test` })).status).toBe(403);
+      expect(asked).toEqual([]);
+      expect((await lookup(token, { service: 'prime_video', email: `${delivered}@shop.test` })).status).toBe(422);
+
+      // เจ้าของบัญชีจริง (ใช้ nf01 ผ่านทีมงานถ้าลูกค้าได้ nf02) → ได้ลิงก์ยืนยันล่าสุด ไม่ใช่ลิงก์รีเซ็ต
+      const who = delivered === 'nf01' ? token : adminToken;
+      const found = await lookup(who, { service: 'netflix', email: 'NF01@shop.test' });
+      expect(found.status, JSON.stringify(found.body)).toBe(200);
+      expect(found.body!.data).toMatchObject({
+        found: true,
+        link: 'https://www.netflix.com/account/travel/verify?nftoken=T1',
+        code: null,
+      });
+      expect(JSON.stringify(found.body)).not.toContain('password');
+      const none = await lookup(who, { service: 'disney_plus', email: 'nf01@shop.test' });
+      expect(none.body!.data).toMatchObject({ found: false });
+
+      // ---- ประวัติการค้น (ทีมงาน) ----
+      const logs = (await call('GET', '/admin/mail-codes/lookups', adminToken)).body!.data as { result: string }[];
+      expect(logs.map((l) => l.result)).toEqual(expect.arrayContaining(['found', 'not_found', 'denied']));
+      expect((await call('GET', '/admin/mail-codes/lookups', token)).status).toBe(403);
+
+      // ---- เปิดสาธารณะ + จำกัดโดเมน ----
+      await call('PUT', '/admin/settings/mail_codes', adminToken, { enabled: true, public_access: true, email_domains: 'shop.test' });
+      expect((await lookup(undefined, { service: 'netflix', email: 'nf01@shop.test' })).body!.data).toMatchObject({ found: true });
+      expect((await lookup(undefined, { service: 'netflix', email: 'someone@gmail.com' })).status).toBe(403);
+
+      // ---- กล่องอีเมล: บันทึกแล้วล็อก · ไม่คืนรหัสผ่าน ----
+      const inbox = { host: 'imap.gmail.com', port: 993, secure: true, username: 'codes@shop.test', password: 'app-pass-xyz', mailbox: 'INBOX' };
+      expect((await call('PUT', '/admin/mail-codes/inbox', token, inbox)).status).toBe(403);
+      expect((await call('PUT', '/admin/mail-codes/inbox', adminToken, inbox)).status).toBe(200);
+      const st = await call('GET', '/admin/mail-codes/inbox', adminToken);
+      expect(st.body!.data).toMatchObject({ configured: true, locked: true, host: 'imap.gmail.com' });
+      expect(JSON.stringify(st.body)).not.toContain('app-pass-xyz');
+      expect((await call('PUT', '/admin/mail-codes/inbox', adminToken, inbox)).status).toBe(409);
+      await expect(db.query("update public.mail_inbox set host = 'evil.io'")).rejects.toThrow(/mail_inbox_locked/);
+      expect((await call('POST', '/admin/mail-codes/inbox/unlock', adminToken, { confirm: 'no' })).status).toBe(400);
+      expect((await call('POST', '/admin/mail-codes/inbox/unlock', adminToken, { confirm: 'ปลดล็อก' })).status).toBe(200);
+      expect((await call('PUT', '/admin/mail-codes/inbox', adminToken, { ...inbox, mailbox: '[Gmail]/All Mail' })).status).toBe(200);
+      const { rows: audits } = await db.query<{ t: string }>(
+        "select coalesce(before::text,'') || coalesce(after::text,'') as t from public.audit_logs where table_name = 'mail_inbox'",
+      );
+      expect(audits.length).toBeGreaterThanOrEqual(3);
+      for (const a of audits) expect(a.t).not.toMatch(/password_enc|app-pass/);
+    } finally {
+      setMailSourceForTest(null);
+      await call('PUT', '/admin/settings/mail_codes', adminToken, { enabled: false, public_access: false, email_domains: '' });
+      await db.exec("delete from public.mail_inbox; update public.products set status = 'archived' where slug = 'test-netflix-share'");
+    }
+  });
+
   it('a browser cannot reach the database or create upload links directly', async () => {
     const b = browser();
     const { error } = await b.from('profiles').select('*');

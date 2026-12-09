@@ -306,11 +306,25 @@ export const settingSchemas = {
     min_topup_satang: z.number().int().min(0).max(100_000_00).default(100_000),
   }),
   // เติมเกมผ่าน wePAY (ไม่แสดงหน้าร้าน) → modules/game-topup/README.md · หลังบ้าน /admin/game-topup
-  // รหัสผ่าน wePAY ไม่อยู่ที่นี่ (อยู่ใน env ฝั่ง API เท่านั้น)
+  // รหัสผ่าน wePAY ไม่อยู่ที่นี่ (env หรือ provider_credentials ที่ตั้งใน /admin/game-topup)
   game_topup: z.object({
-    enabled: z.boolean().default(false), // เปิดขายจริง (ต้องตั้ง env WEPAY_* ครบด้วย)
+    enabled: z.boolean().default(false), // เปิดขายจริง (ต้องตั้งการเชื่อมต่อ wePAY ด้วย)
     markup_percent: z.number().min(0).max(100).default(5), // กำไรจากราคาทุน wePAY ตอนนำเข้าเกม
     review_after_minutes: z.number().int().min(5).max(1440).default(30), // รอผลนานเกินนี้ → ส่งให้ทีมงานตรวจ
+  }),
+  // รับรหัสยืนยันจากอีเมล (หน้า /code) → modules/mail-codes/README.md · กล่องอีเมลตั้งที่ /admin/mail-codes
+  // บริการใหม่: เพิ่มใน mail-code.registry.ts + ช่อง boolean ที่นี่ (ชื่อเดียวกับ key)
+  mail_codes: z.object({
+    enabled: z.boolean().default(false),
+    public_access: z.boolean().default(false), // false = เฉพาะลูกค้าที่ซื้อบัญชีอีเมลนั้น
+    window_minutes: z.number().int().min(5).max(60).default(15),
+    email_domains: z.string().max(500).default(''), // ใช้ตอนเปิดสาธารณะ: จำกัดโดเมนอีเมล เช่น "varinzxify.com"
+    netflix: z.boolean().default(true),
+    disney_plus: z.boolean().default(true),
+    trueid: z.boolean().default(true),
+    chatgpt: z.boolean().default(true),
+    hbo_max: z.boolean().default(true),
+    prime_video: z.boolean().default(true),
   }),
 } as const;
 

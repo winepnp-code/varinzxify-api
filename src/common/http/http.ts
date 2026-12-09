@@ -86,6 +86,8 @@ const DB_ERRORS: Record<string, [number, string]> = {
   tax_amount_too_low: [422, 'ยอดเติมเงินต่ำกว่าขั้นต่ำที่ขอใบกำกับภาษีได้'],
   // ล็อกการเชื่อมต่อผู้ให้บริการ (migrations/20261217000000_provider_credentials.sql → provider_credentials_guard)
   provider_locked: [409, 'การเชื่อมต่อถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข'],
+  // กล่องอีเมลรับรหัส (migrations/20261218000000_mail_codes.sql → mail_inbox_guard)
+  mail_inbox_locked: [409, 'กล่องอีเมลถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข'],
 };
 
 export function fromDbError(

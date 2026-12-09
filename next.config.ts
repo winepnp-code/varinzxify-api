@@ -4,7 +4,8 @@ import type { NextConfig } from 'next';
 const config: NextConfig = {
   poweredByHeader: false,
   // ฐานข้อมูลจำลอง (PGlite) โหลดไฟล์ WASM จากแพ็กเกจเอง — ห้าม bundle
-  serverExternalPackages: ['@electric-sql/pglite'],
+  // imapflow ใช้ socket ของ Node (อ่านกล่องอีเมลรับรหัส modules/mail-codes) — ห้าม bundle เช่นกัน
+  serverExternalPackages: ['@electric-sql/pglite', 'imapflow', 'postal-mime'],
   async headers() {
     return [
       {
