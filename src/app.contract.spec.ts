@@ -47,10 +47,12 @@ const segments = (path: string) =>
     .split('/')
     .filter(Boolean);
 
-// Runs when varinzxify-client sits next to this folder (skipped if the api is checked out alone)
-describe.skipIf(!existsSync(ENDPOINTS))('client ↔ api contract', () => {
+// เทียบกับหน้าเว็บ: รันเมื่อมีโฟลเดอร์ varinzxify-client ข้างๆ (โคลน repo API อย่างเดียว = ข้าม)
+// อ่านไฟล์เฉพาะตอนมีไฟล์จริง — vitest รันตัว describe ตอนเก็บรายการเทสต์ แม้จะ skip ก็ตาม
+const hasClient = existsSync(ENDPOINTS);
+describe.skipIf(!hasClient)('client ↔ api contract', () => {
   const table = sortRoutes(ROUTES);
-  const calls = webCalls();
+  const calls = hasClient ? webCalls() : [];
 
   it("finds the storefront's endpoint list", () => {
     expect(calls.length).toBeGreaterThan(80);
@@ -63,9 +65,10 @@ describe.skipIf(!existsSync(ENDPOINTS))('client ↔ api contract', () => {
       `${method} ${path} → allowed: ${found.route ? '' : found.allowed.join(',') || 'none'}`,
     ).not.toBeNull();
   });
+});
 
-  it('has no duplicate routes', () => {
-    const keys = ROUTES.map((r) => `${r.method} ${r.pattern}`);
-    expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([]);
-  });
+// ไม่ต้องพึ่งหน้าเว็บ: รันทุกครั้ง
+it('API has no duplicate routes', () => {
+  const keys = ROUTES.map((r) => `${r.method} ${r.pattern}`);
+  expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([]);
 });
