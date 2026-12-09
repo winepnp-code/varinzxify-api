@@ -1,0 +1,67 @@
+import { z } from 'zod';
+
+/**
+ * ตัวแปรฝั่งเซิร์ฟเวอร์ทั้งหมด — อ่านครั้งเดียวและตรวจรูปแบบด้วย Zod
+ * ไม่มีค่าใดถูกส่งไปฝั่งเบราว์เซอร์ (ไฟล์นี้ใช้เฉพาะโค้ดฝั่งเซิร์ฟเวอร์)
+ */
+const schema = z.object({
+  SITE_URL: z.url().default('http://localhost:3000'),
+  API_URL: z.url().default('http://localhost:3001'),
+  SUPABASE_URL: z.url().optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
+  OMISE_SECRET_KEY: z.string().startsWith('skey_').optional(),
+  OMISE_WEBHOOK_SECRET: z.string().min(1).optional(),
+  REDIS_URL: z
+    .string()
+    .regex(/^rediss?:\/\//)
+    .optional(),
+  RESEND_API_KEY: z.string().startsWith('re_').optional(),
+  EMAIL_FROM: z.string().default('varinzxify <no-reply@example.com>'),
+  // 32 ไบต์ base64 — สร้างด้วย `openssl rand -base64 32`
+  INVENTORY_ENCRYPTION_KEY: z.string().min(40).optional(),
+  CRON_SECRET: z.string().min(16).optional(),
+  SLIP_PROVIDER: z.enum(['slipok', 'rdcw', 'none']).default('none'),
+  SLIPOK_BRANCH_ID: z.string().optional(),
+  SLIPOK_API_KEY: z.string().optional(),
+  RDCW_CLIENT_ID: z.string().optional(),
+  RDCW_CLIENT_SECRET: z.string().optional(),
+});
+
+function read() {
+  const e = process.env;
+  return schema.parse({
+    SITE_URL: e.NEXT_PUBLIC_SITE_URL || e.SITE_URL || undefined,
+    API_URL: e.NEXT_PUBLIC_API_URL || e.API_URL || undefined,
+    SUPABASE_URL: e.NEXT_PUBLIC_SUPABASE_URL || e.SUPABASE_URL || undefined,
+    SUPABASE_SERVICE_ROLE_KEY: e.SUPABASE_SERVICE_ROLE_KEY || undefined,
+    OMISE_SECRET_KEY: e.OMISE_SECRET_KEY || undefined,
+    OMISE_WEBHOOK_SECRET: e.OMISE_WEBHOOK_SECRET || undefined,
+    REDIS_URL: e.REDIS_URL || undefined,
+    RESEND_API_KEY: e.RESEND_API_KEY || undefined,
+    EMAIL_FROM: e.EMAIL_FROM || undefined,
+    INVENTORY_ENCRYPTION_KEY: e.INVENTORY_ENCRYPTION_KEY || undefined,
+    CRON_SECRET: e.CRON_SECRET || undefined,
+    SLIP_PROVIDER: e.SLIP_PROVIDER || undefined,
+    SLIPOK_BRANCH_ID: e.SLIPOK_BRANCH_ID || undefined,
+    SLIPOK_API_KEY: e.SLIPOK_API_KEY || undefined,
+    RDCW_CLIENT_ID: e.RDCW_CLIENT_ID || undefined,
+    RDCW_CLIENT_SECRET: e.RDCW_CLIENT_SECRET || undefined,
+  });
+}
+
+export type ServerEnv = z.infer<typeof schema>;
+let cached: ServerEnv | undefined;
+
+export function env(): ServerEnv {
+  cached ??= read();
+  return cached;
+}
+
+export function requireEnv<K extends keyof ServerEnv>(
+  key: K,
+): NonNullable<ServerEnv[K]> {
+  const value = env()[key];
+  if (value === undefined || value === null || value === '')
+    throw new Error(`ยังไม่ได้ตั้งค่า ${String(key)}`);
+  return value as NonNullable<ServerEnv[K]>;
+}

@@ -1,0 +1,67 @@
+import { errors } from '../../common/http/http';
+import { db } from '../../database/supabase.service';
+
+import { cartRepository } from './cart.repository';
+import { addCartItem, updateCartItem } from './dtos/cart.dto';
+import type { CartOwner, CartView } from './types/cart.type';
+
+export const cartService = {
+  async get(owner: CartOwner | null): Promise<CartView> {
+    const cartId = owner ? await cartRepository.find(owner) : null;
+    if (!cartId) return { id: null, lines: [], subtotal_satang: 0, count: 0 };
+    const lines = await cartRepository.lines(cartId);
+    const sellable = lines.filter(
+      (l) => l.variant.active && l.variant.product.status === 'active',
+    );
+    return {
+      id: cartId,
+      lines,
+      subtotal_satang: sellable.reduce(
+        (sum, l) => sum + l.variant.sale_price_satang * l.quantity,
+        0,
+      ),
+      count: sellable.reduce((sum, l) => sum + l.quantity, 0),
+    };
+  },
+
+  async add(owner: CartOwner, input: unknown) {
+    const data = addCartItem.parse(input);
+    const { data: variant } = await db()
+      .from('product_variants')
+      .select('id, active, product:products(requires_uid, status)')
+      .eq('id', data.variant_id)
+      .maybeSingle();
+    const v = variant as {
+      active: boolean;
+      product: { requires_uid: boolean; status: string };
+    } | null;
+    if (!v || !v.active || v.product.status !== 'active')
+      throw errors.conflict('variant_unavailable', 'แพ็กเกจนี้ปิดขายแล้ว');
+    if (v.product.requires_uid && !data.player_uid)
+      throw errors.unprocessable('player_uid_required', 'กรุณากรอก UID ผู้เล่น');
+    const cartId = await cartRepository.findOrCreate(owner);
+    await cartRepository.upsertLine(
+      cartId,
+      data.variant_id,
+      data.quantity,
+      data.player_uid ?? '',
+    );
+    return this.get(owner);
+  },
+
+  async update(owner: CartOwner, input: unknown) {
+    const data = updateCartItem.parse(input);
+    const cartId = await cartRepository.find(owner);
+    if (!cartId) throw errors.notFound('ตะกร้า');
+    await cartRepository.setQuantity(cartId, data.item_id, data.quantity);
+    return this.get(owner);
+  },
+
+  async clear(owner: CartOwner) {
+    const cartId = await cartRepository.find(owner);
+    if (cartId) await cartRepository.clear(cartId);
+  },
+
+  merge: (anonToken: string, userId: string) =>
+    cartRepository.merge(anonToken, userId),
+};

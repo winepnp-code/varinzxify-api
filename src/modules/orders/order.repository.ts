@@ -1,0 +1,97 @@
+import { rangeOf, unwrap } from '../../common/http/http';
+import { db } from '../../database/supabase.service';
+
+import type { OrderView } from './types/order.type';
+
+export const ORDER_VIEW = `id, order_no, kind, email, status, subtotal_satang, discount_satang, amount_satang, payment_method,
+  reserved_until, paid_at, delivered_at, created_at, user_id,
+  items:order_items(id, quantity, unit_price_satang, player_uid, delivered_at, delivery_note,
+    variant:product_variants(name, duration_days, lead_days_min, lead_days_max, product:products(slug, name))),
+  payments(id, method, status, qr_url, authorize_uri, expires_at)`;
+
+type Row = OrderView & { user_id: string | null };
+
+export const orderRepository = {
+  async placeOrder(args: {
+    userId: string | null;
+    email: string;
+    items: {
+      variant_id: string;
+      quantity: number;
+      player_uid?: string;
+      renewal_of?: string;
+    }[];
+    paymentMethod: string;
+    couponCode?: string;
+    idempotencyKey: string;
+    holdMinutes: number;
+  }): Promise<string> {
+    return unwrap(
+      await db().rpc('place_order', {
+        p_user: args.userId,
+        p_email: args.email,
+        p_items: args.items,
+        p_payment_method: args.paymentMethod,
+        p_coupon_code: args.couponCode ?? null,
+        p_idempotency_key: args.userId ? args.idempotencyKey : null,
+        p_hold_minutes: args.holdMinutes,
+      }),
+    ) as string;
+  },
+
+  async byId(id: string): Promise<Row | null> {
+    const { data, error } = await db()
+      .from('orders')
+      .select(ORDER_VIEW)
+      .eq('id', id)
+      .maybeSingle();
+    if (error) throw error;
+    return data as unknown as Row | null;
+  },
+
+  async byNoAndEmail(orderNo: string, email: string): Promise<Row | null> {
+    const { data, error } = await db()
+      .from('orders')
+      .select(ORDER_VIEW)
+      .eq('order_no', orderNo)
+      .eq('email', email.toLowerCase())
+      .maybeSingle();
+    if (error) throw error;
+    return data as unknown as Row | null;
+  },
+
+  async listForUser(userId: string, page: { page: number; pageSize: number }) {
+    const { data, error, count } = await db()
+      .from('orders')
+      .select(ORDER_VIEW, { count: 'exact' })
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .range(...rangeOf(page));
+    if (error) throw error;
+    return { items: (data ?? []) as unknown as Row[], total: count ?? 0 };
+  },
+
+  async listAdmin(q: {
+    status?: string;
+    q?: string;
+    page: number;
+    pageSize: number;
+  }) {
+    let req = db()
+      .from('orders')
+      .select(
+        'id, order_no, email, status, amount_satang, cost_satang, payment_method, created_at, paid_at',
+        { count: 'exact' },
+      )
+      .order('created_at', { ascending: false })
+      .range(...rangeOf(q));
+    if (q.status) req = req.eq('status', q.status);
+    if (q.q)
+      req = req.or(
+        `order_no.ilike.%${q.q.replace(/[%,()]/g, '')}%,email.ilike.%${q.q.replace(/[%,()]/g, '')}%`,
+      );
+    const { data, error, count } = await req;
+    if (error) throw error;
+    return { items: data ?? [], total: count ?? 0 };
+  },
+};

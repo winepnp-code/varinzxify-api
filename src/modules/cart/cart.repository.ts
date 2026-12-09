@@ -1,0 +1,128 @@
+import { unwrap } from '../../common/http/http';
+import { db } from '../../database/supabase.service';
+import { sha256 } from '../../shared/security/services/crypto.service';
+
+import type { CartLine, CartOwner } from './types/cart.type';
+
+const ownerFilter = (owner: CartOwner) =>
+  'userId' in owner
+    ? (['user_id', owner.userId] as const)
+    : (['anon_token_hash', sha256(owner.anonToken)] as const);
+
+export const cartRepository = {
+  async find(owner: CartOwner): Promise<string | null> {
+    const [col, val] = ownerFilter(owner);
+    const { data, error } = await db()
+      .from('carts')
+      .select('id')
+      .eq(col, val)
+      .maybeSingle();
+    if (error) throw error;
+    return (data as { id: string } | null)?.id ?? null;
+  },
+
+  async findOrCreate(owner: CartOwner): Promise<string> {
+    const existing = await this.find(owner);
+    if (existing) return existing;
+    const [col, val] = ownerFilter(owner);
+    const row = unwrap(
+      await db()
+        .from('carts')
+        .upsert({ [col]: val } as { user_id: string }, { onConflict: col })
+        .select('id')
+        .single(),
+    ) as { id: string };
+    return row.id;
+  },
+
+  async lines(cartId: string): Promise<CartLine[]> {
+    const rows = unwrap(
+      await db()
+        .from('cart_items')
+        .select(
+          `id, quantity, player_uid,
+          variant:product_variants(id, name, sale_price_satang, original_price_satang, duration_days, active,
+            product:products(slug, name, requires_uid, status))`,
+        )
+        .eq('cart_id', cartId)
+        .order('added_at'),
+    );
+    return rows as unknown as CartLine[];
+  },
+
+  async upsertLine(
+    cartId: string,
+    variantId: string,
+    quantity: number,
+    playerUid: string,
+  ) {
+    const { data } = await db()
+      .from('cart_items')
+      .select('id, quantity')
+      .eq('cart_id', cartId)
+      .eq('variant_id', variantId)
+      .eq('player_uid', playerUid)
+      .maybeSingle();
+    const current = data as { id: string; quantity: number } | null;
+    if (current) {
+      unwrap(
+        await db()
+          .from('cart_items')
+          .update({ quantity: Math.min(10, current.quantity + quantity) })
+          .eq('id', current.id)
+          .select('id')
+          .single(),
+      );
+    } else {
+      unwrap(
+        await db()
+          .from('cart_items')
+          .insert({
+            cart_id: cartId,
+            variant_id: variantId,
+            quantity,
+            player_uid: playerUid,
+          })
+          .select('id')
+          .single(),
+      );
+    }
+    await db()
+      .from('carts')
+      .update({ updated_at: new Date().toISOString() })
+      .eq('id', cartId);
+  },
+
+  async setQuantity(cartId: string, itemId: string, quantity: number) {
+    const q = db().from('cart_items');
+    const res =
+      quantity === 0
+        ? await q.delete().eq('id', itemId).eq('cart_id', cartId)
+        : await q.update({ quantity }).eq('id', itemId).eq('cart_id', cartId);
+    if (res.error) throw res.error;
+  },
+
+  async clear(cartId: string) {
+    const { error } = await db()
+      .from('cart_items')
+      .delete()
+      .eq('cart_id', cartId);
+    if (error) throw error;
+  },
+
+  /** ย้ายตะกร้าผู้เยี่ยมชมเข้าบัญชีหลังล็อกอิน */
+  async merge(anonToken: string, userId: string) {
+    const from = await this.find({ anonToken });
+    if (!from) return;
+    const to = await this.findOrCreate({ userId });
+    for (const line of await this.lines(from)) {
+      await this.upsertLine(
+        to,
+        line.variant.id,
+        line.quantity,
+        line.player_uid,
+      );
+    }
+    await db().from('carts').delete().eq('id', from);
+  },
+};

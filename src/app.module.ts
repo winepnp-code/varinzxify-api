@@ -1,0 +1,41 @@
+import { appController } from './app.controller';
+import { createRouter } from './common/router/router';
+import { adminController } from './modules/admin/admin.controller';
+import { cartController } from './modules/cart/cart.controller';
+import { categoryController } from './modules/categories/category.controller';
+import { couponController } from './modules/coupons/coupon.controller';
+import { inventoryController } from './modules/inventory/inventory.controller';
+import { invoiceController } from './modules/invoices/invoice.controller';
+import { membershipController } from './modules/memberships/membership.controller';
+import { orderController } from './modules/orders/order.controller';
+import { paymentController } from './modules/payments/payment.controller';
+import { productController } from './modules/products/product.controller';
+import { reviewController } from './modules/reviews/review.controller';
+import { rewardController } from './modules/rewards/reward.controller';
+import { settingsController } from './modules/settings/settings.controller';
+import { supportController } from './modules/support/support.controller';
+import { userController } from './modules/users/user.controller';
+import { walletController } from './modules/wallet/wallet.controller';
+
+/** Every /api/v1 endpoint, one controller per module. Webhooks and cron live in src/app/api. */
+export const ROUTES = [
+  ...appController,
+  ...settingsController,
+  ...categoryController,
+  ...productController,
+  ...reviewController,
+  ...cartController,
+  ...couponController,
+  ...orderController,
+  ...inventoryController,
+  ...paymentController,
+  ...rewardController,
+  ...membershipController,
+  ...supportController,
+  ...invoiceController,
+  ...userController,
+  ...walletController,
+  ...adminController,
+];
+
+export const dispatch = createRouter(ROUTES);

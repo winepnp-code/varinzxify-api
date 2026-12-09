@@ -1,0 +1,478 @@
+import { requirePermission } from '../../common/guards/actor.guard';
+import { errors } from '../../common/http/http';
+import { routes } from '../../common/router/router';
+import { inventoryService } from '../inventory';
+import { orderService } from '../orders';
+import { paymentService } from '../payments';
+import { productService } from '../products';
+import { reviewService } from '../reviews';
+import { settingsService } from '../settings';
+import { supportService } from '../support';
+import { memberService, userService } from '../users';
+import { walletService } from '../wallet';
+
+import { adminService } from './admin.service';
+import { crudService } from './crud.service';
+import { opsService } from './operations.service';
+import { getResource } from './resources';
+import { worklistService } from './worklist.service';
+
+/**
+ * Back office. Every handler passes the actor to a service that checks the permission itself:
+ * hiding menus in the web UI is never what protects these.
+ */
+const r = routes('/admin');
+
+type Body = Record<string, unknown>;
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const CLAIM_STATUSES = [
+  'reviewing',
+  'approved',
+  'replaced',
+  'refunded',
+  'rejected',
+] as const;
+const oneOf = <T extends string>(v: unknown, allowed: readonly T[]): T => {
+  if (typeof v === 'string' && (allowed as readonly string[]).includes(v))
+    return v as T;
+  throw errors.badRequest();
+};
+
+/* ---------- dashboard / reports / audit ---------- */
+/** งานค้างทั้งหมด (Dashboard) และจำนวนต่อคิว (ป้ายตัวเลขเมนู) — คำนวณสดทุกครั้ง */
+r.get('/worklist', async (c) => worklistService.list(await c.actor()));
+r.get('/worklist/counts', async (c) => worklistService.counts(await c.actor()));
+r.get('/dashboard', async (c) =>
+  adminService.dashboard(await c.actor(), c.query.day || undefined),
+);
+r.get('/sales-series', async (c) =>
+  adminService.salesSeries(
+    await c.actor(),
+    Math.min(Math.max(Number(c.query.days) || 14, 1), 90),
+  ),
+);
+r.get('/reports', async (c) =>
+  opsService.salesReport(await c.actor(), c.query),
+);
+r.get(
+  '/audit-logs',
+  async (c) => adminService.auditLogs(await c.actor(), c.query),
+  { paged: true },
+);
+
+/* ---------- CSV export (UTF-8 BOM so Thai opens correctly in Excel) ---------- */
+r.get('/export/:resource', async (c) => {
+  const actor = await c.actor();
+  const key = c.param('resource');
+  const csv =
+    key === 'orders'
+      ? await opsService.exportOrders(actor, c.query)
+      : await crudService.exportCsv(actor, key, c.query);
+  return new Response(csv, {
+    headers: {
+      'Cache-Control': 'no-store, private',
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${key}-${new Date().toISOString().slice(0, 10)}.csv"`,
+    },
+  });
+});
+
+/* ---------- customers ---------- */
+r.get('/customers', async (c) => userService.search(await c.actor(), c.query), {
+  paged: true,
+});
+r.get('/customers/:id', async (c) =>
+  opsService.customerDetail(await c.actor(), c.param('id')),
+);
+r.post('/customers/:id/stars', async (c) => {
+  const b = await c.body<Body>();
+  return opsService.adjustStars(
+    await c.actor(),
+    c.param('id'),
+    Number(b.delta),
+    str(b.note),
+  );
+});
+
+r.patch('/customers/:id', async (c) =>
+  memberService.update(await c.actor(), c.param('id'), await c.body()),
+);
+r.post('/customers/:id/password', async (c) =>
+  memberService.setPassword(await c.actor(), c.param('id'), await c.body()),
+);
+r.post('/customers/:id/ban', async (c) =>
+  memberService.ban(await c.actor(), c.param('id'), await c.body()),
+);
+r.post('/customers/:id/unban', async (c) =>
+  memberService.unban(await c.actor(), c.param('id')),
+);
+r.post('/customers/:id/balance', async (c) =>
+  walletService.adjust(await c.actor(), c.param('id'), await c.body()),
+);
+r.get(
+  '/customers/:id/wallet',
+  async (c) => walletService.history(await c.actor(), c.param('id'), c.query),
+  { paged: true },
+);
+
+/* ---------- wallet top-ups ---------- */
+r.get('/wallet/topups', async (c) =>
+  walletService.topupQueue(
+    await c.actor(),
+    oneOf(c.query.status ?? 'pending', [
+      'pending',
+      'approved',
+      'rejected',
+    ] as const),
+  ),
+);
+r.post('/wallet/topups/review', async (c) =>
+  walletService.reviewTopup(await c.actor(), await c.body()),
+);
+
+/* ---------- orders ---------- */
+r.get(
+  '/orders',
+  async (c) => orderService.listAdmin(await c.actor(), c.query),
+  { paged: true },
+);
+r.get('/orders/:id', async (c) =>
+  opsService.orderDetail(await c.actor(), c.param('id')),
+);
+r.post('/orders/:id/cancel', async (c) =>
+  opsService.cancelOrder(await c.actor(), c.param('id')),
+);
+r.post('/orders/:id/resend-receipt', async (c) => {
+  await opsService.resendReceipt(await c.actor(), c.param('id'));
+  return null;
+});
+r.post('/order-items/:id/deliver', async (c) =>
+  inventoryService.deliverManually(
+    await c.actor(),
+    c.param('id'),
+    str((await c.body<Body>()).secret),
+  ),
+);
+r.get(
+  '/subscriptions',
+  async (c) => opsService.subscriptionsList(await c.actor(), c.query),
+  { paged: true },
+);
+
+/* ---------- payments ---------- */
+r.get('/payments/slips', async (c) =>
+  opsService.slipQueue(
+    await c.actor(),
+    oneOf(c.query.status ?? 'pending', [
+      'pending',
+      'approved',
+      'rejected',
+    ] as const),
+  ),
+);
+r.post('/payments/slips/review', async (c) =>
+  paymentService.reviewSlip(await c.actor(), await c.body()),
+);
+/** Short-lived signed URL for a slip image */
+r.post('/payments/slips/url', async (c) =>
+  paymentService.slipUrl(await c.actor(), str((await c.body<Body>()).path)),
+);
+r.post(
+  '/payments/refunds',
+  async (c) => paymentService.refund(await c.actor(), await c.body()),
+  { status: 201 },
+);
+
+/* ---------- products ---------- */
+r.get(
+  '/products',
+  async (c) => opsService.productsList(await c.actor(), c.query),
+  { paged: true },
+);
+r.post(
+  '/products',
+  async (c) => productService.upsert(await c.actor(), await c.body()),
+  { status: 201 },
+);
+r.get('/products/:id', async (c) =>
+  opsService.productDetail(await c.actor(), c.param('id')),
+);
+r.patch('/products/:id', async (c) =>
+  productService.upsert(await c.actor(), await c.body(), c.param('id')),
+);
+r.delete(
+  '/products/:id',
+  async (c) => productService.archive(await c.actor(), c.param('id')),
+  { status: 204 },
+);
+r.patch('/products/:id/status', async (c) =>
+  opsService.setProductStatus(
+    await c.actor(),
+    c.param('id'),
+    (await c.body<Body>()).status,
+  ),
+);
+r.patch('/variants/:id', async (c) =>
+  opsService.setVariantActive(
+    await c.actor(),
+    c.param('id'),
+    (await c.body<Body>()).active,
+  ),
+);
+r.post(
+  '/uploads',
+  async (c) => {
+    const b = await c.body<Body>();
+    return opsService.assetUpload(await c.actor(), b.kind, str(b.content_type));
+  },
+  { status: 201 },
+);
+r.post(
+  '/products/:id/images/upload',
+  async (c) =>
+    opsService.productImageUpload(
+      await c.actor(),
+      c.param('id'),
+      str((await c.body<Body>()).content_type),
+    ),
+  { status: 201 },
+);
+r.post(
+  '/products/:id/images',
+  async (c) => {
+    const b = await c.body<Body>();
+    return opsService.productImageAttach(
+      await c.actor(),
+      c.param('id'),
+      str(b.path),
+      typeof b.alt === 'string' ? b.alt : undefined,
+    );
+  },
+  { status: 201 },
+);
+r.delete(
+  '/product-images/:id',
+  async (c) => opsService.productImageRemove(await c.actor(), c.param('id')),
+  { status: 204 },
+);
+
+/* ---------- inventory ---------- */
+r.get('/inventory', async (c) => opsService.inventoryOverview(await c.actor()));
+r.get('/inventory/low-stock', async (c) =>
+  inventoryService.lowStock(await c.actor()),
+);
+/** JSON { variant_id, batch_label?, rows: [{ secret }] }, or text/csv with ?variant_id=&batch= */
+r.post(
+  '/inventory',
+  async (c) => {
+    const actor = await c.actor();
+    if ((c.request.headers.get('content-type') ?? '').startsWith('text/csv')) {
+      const variantId = c.query.variant_id;
+      if (!variantId) throw errors.badRequest('ต้องระบุ variant_id');
+      const text = await c.text();
+      if (text.length > 2_000_000) throw errors.badRequest('ไฟล์ใหญ่เกิน 2MB');
+      return inventoryService.importCsv(
+        actor,
+        variantId,
+        text,
+        c.query.batch || undefined,
+      );
+    }
+    return inventoryService.import(actor, await c.body());
+  },
+  { status: 201 },
+);
+r.put('/variants/:id/stock-counter', async (c) => {
+  const v = (await c.body<Body>()).value;
+  return opsService.setStockCounter(
+    await c.actor(),
+    c.param('id'),
+    v === null ? null : Number(v),
+  );
+});
+r.post('/variants/:id/void-stock', async (c) =>
+  opsService.voidAvailableStock(
+    await c.actor(),
+    c.param('id'),
+    Number((await c.body<Body>()).count),
+  ),
+);
+
+/* ---------- reviews / rewards / referrals ---------- */
+r.get('/reviews', async (c) =>
+  opsService.reviewsQueue(await c.actor(), c.query.status || undefined),
+);
+r.patch('/reviews/:id', async (c) =>
+  reviewService.moderate(
+    await c.actor(),
+    c.param('id'),
+    oneOf((await c.body<Body>()).decision, ['published', 'rejected'] as const),
+  ),
+);
+r.patch('/reviews/:id/visibility', async (c) =>
+  reviewService.setVisibility(
+    await c.actor(),
+    c.param('id'),
+    oneOf((await c.body<Body>()).status, ['published', 'rejected'] as const),
+  ),
+);
+r.post('/reviews/:id/reply', async (c) =>
+  reviewService.reply(await c.actor(), c.param('id'), await c.body()),
+);
+r.patch('/reviews/:id/pin', async (c) => {
+  const { pinned } = await c.body<{ pinned?: unknown }>();
+  if (typeof pinned !== 'boolean') throw errors.badRequest();
+  return reviewService.pin(await c.actor(), c.param('id'), pinned);
+});
+r.get('/redemptions', async (c) =>
+  opsService.redemptionsList(await c.actor(), c.query.status || undefined),
+);
+r.patch('/redemptions/:id', async (c) =>
+  opsService.setRedemptionStatus(
+    await c.actor(),
+    c.param('id'),
+    oneOf((await c.body<Body>()).status, ['fulfilled', 'cancelled'] as const),
+  ),
+);
+r.get('/referrals', async (c) => opsService.referralsList(await c.actor()));
+
+/* ---------- support ---------- */
+r.get(
+  '/support',
+  async (c) => opsService.ticketsList(await c.actor(), c.query),
+  { paged: true },
+);
+r.get('/support/:id', async (c) =>
+  opsService.ticketDetail(await c.actor(), c.param('id')),
+);
+r.patch('/support/:id', async (c) =>
+  opsService.setTicketStatus(
+    await c.actor(),
+    c.param('id'),
+    str((await c.body<Body>()).status),
+  ),
+);
+r.post(
+  '/support/:id/replies',
+  async (c) =>
+    supportService.reply(
+      await c.actor(),
+      c.param('id'),
+      str((await c.body<Body>()).body),
+    ),
+  { status: 201 },
+);
+r.patch('/claims/:id', async (c) => {
+  const b = await c.body<Body>();
+  return supportService.updateClaim(
+    await c.actor(),
+    c.param('id'),
+    oneOf(b.status, CLAIM_STATUSES),
+    str(b.note),
+  );
+});
+
+/* ---------- notifications ---------- */
+r.post(
+  '/broadcasts',
+  async (c) => opsService.broadcast(await c.actor(), await c.body()),
+  { status: 201 },
+);
+
+/* ---------- staff & permissions ---------- */
+r.get('/staff', async (c) => opsService.staffList(await c.actor()));
+r.post('/staff', async (c) => {
+  const b = await c.body<Body>();
+  return opsService.grantRoleByCode(
+    await c.actor(),
+    str(b.customer_code),
+    oneOf(b.role, ['admin', 'staff'] as const),
+    b.grant !== false,
+  );
+});
+r.get('/permissions', async (c) =>
+  opsService.permissionMatrix(await c.actor()),
+);
+r.put('/permissions', async (c) => {
+  const b = await c.body<Body>();
+  return opsService.setRolePermission(
+    await c.actor(),
+    str(b.role),
+    str(b.permission),
+    b.grant === true,
+  );
+});
+
+/* ---------- store settings & home sections ---------- */
+r.get('/settings/:key', async (c) =>
+  settingsService.getOne(await c.actor(), c.param('key')),
+);
+r.put('/settings/:key', async (c) =>
+  settingsService.updateSetting(
+    await c.actor(),
+    c.param('key'),
+    await c.body(),
+  ),
+);
+r.put('/sections', async (c) =>
+  settingsService.updateSections(await c.actor(), await c.body()),
+);
+
+/* ---------- generic CRUD resources (coupons, banners, FAQs, ...) ---------- */
+function resource(key: string) {
+  const config = getResource(key);
+  if (!config) throw errors.notFound('ประเภทข้อมูล');
+  return config;
+}
+/** Form/table metadata the back office renders from */
+r.get('/r/:resource/meta', async (c) => {
+  const { key, label, permission, fields, softDeleteColumn } = resource(
+    c.param('resource'),
+  );
+  requirePermission(await c.actor(), permission);
+  return {
+    key,
+    label,
+    permission,
+    fields,
+    softDelete: Boolean(softDeleteColumn),
+  };
+});
+r.get(
+  '/r/:resource',
+  async (c) => crudService.list(await c.actor(), c.param('resource'), c.query),
+  { paged: true },
+);
+r.post(
+  '/r/:resource',
+  async (c) =>
+    crudService.save(await c.actor(), c.param('resource'), await c.body()),
+  { status: 201 },
+);
+r.get('/r/:resource/:id', async (c) =>
+  crudService.get(await c.actor(), c.param('resource'), c.param('id')),
+);
+r.patch('/r/:resource/:id', async (c) =>
+  crudService.save(
+    await c.actor(),
+    c.param('resource'),
+    await c.body(),
+    c.param('id'),
+  ),
+);
+r.patch('/r/:resource/:id/toggle', async (c) =>
+  crudService.toggle(
+    await c.actor(),
+    c.param('resource'),
+    c.param('id'),
+    await c.body(),
+  ),
+);
+r.delete(
+  '/r/:resource/:id',
+  async (c) =>
+    crudService.remove(await c.actor(), c.param('resource'), c.param('id')),
+  { status: 204 },
+);
+
+export const adminController = r.list;

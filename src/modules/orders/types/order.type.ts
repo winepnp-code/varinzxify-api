@@ -1,0 +1,53 @@
+import type { OrderStatus } from '../../../database';
+
+export interface OrderItemView {
+  id: string;
+  quantity: number;
+  unit_price_satang: number;
+  player_uid: string | null;
+  delivered_at: string | null;
+  delivery_note: string | null;
+  variant: {
+    name: string;
+    duration_days: number | null;
+    lead_days_min: number | null;
+    lead_days_max: number | null;
+    product: { slug: string; name: string };
+  };
+}
+
+export interface OrderView {
+  id: string;
+  order_no: string;
+  kind: 'purchase' | 'membership';
+  email: string;
+  status: OrderStatus;
+  subtotal_satang: number;
+  discount_satang: number;
+  amount_satang: number;
+  payment_method: string;
+  reserved_until: string | null;
+  paid_at: string | null;
+  delivered_at: string | null;
+  created_at: string;
+  items: OrderItemView[];
+  payments: {
+    id: string;
+    method: string;
+    status: string;
+    qr_url: string | null;
+    authorize_uri: string | null;
+    expires_at: string | null;
+  }[];
+}
+
+export interface CheckoutResult {
+  order_id: string;
+  order_no: string;
+  amount_satang: number;
+  next:
+    | { type: 'qr'; qr_url: string; expires_at: string | null }
+    | { type: 'redirect'; url: string }
+    | { type: 'bank_transfer'; payment_id: string }
+    | { type: 'paid' };
+}

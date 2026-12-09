@@ -1,0 +1,478 @@
+import { z } from 'zod';
+
+import type { Permission } from '../../common/guards/actor.guard';
+
+/**
+ * ทรัพยากรหลังบ้านแบบ CRUD ทั่วไป — เพิ่มตารางใหม่ได้โดยเพิ่ม config ที่นี่ที่เดียว
+ * (หน้า list/ฟอร์ม/ส่งออก CSV ฝั่งเว็บสร้างจาก fields ให้อัตโนมัติ)
+ * ทุกการเขียนผ่าน Zod schema และตรวจสิทธิ์ที่ service — ไม่มีการส่งชื่อคอลัมน์จากหน้าเว็บตรงไปที่ฐานข้อมูล
+ */
+import type { ResourceField } from './fields';
+
+export type { FieldType, ResourceField } from './fields';
+
+export interface ResourceConfig {
+  key: string;
+  table: string;
+  label: string;
+  permission: Permission;
+  fields: ResourceField[];
+  schema: z.ZodType<Record<string, unknown>>;
+  search: string[];
+  order: { column: string; ascending: boolean };
+  /** ล้างแคชหน้าร้านหลังแก้ไข */
+  invalidate: string;
+  /** ห้ามลบจริง: ใช้ปิดการใช้งานแทน */
+  softDeleteColumn?: string;
+  /** คอลัมน์ที่เก็บ path รูป: ลบไฟล์เก่าออกจาก storage เมื่อเปลี่ยนรูปหรือลบแถว */
+  files?: string[];
+}
+
+const money = z.number().int().nonnegative();
+const optionalDate = z.iso
+  .datetime({ offset: true })
+  .nullish()
+  .or(z.literal('').transform(() => null));
+const textOrNull = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .nullish()
+    .transform((v) => (v ? v : null));
+
+export const RESOURCES: Record<string, ResourceConfig> = {
+  categories: {
+    key: 'categories',
+    table: 'categories',
+    label: 'หมวดหมู่',
+    permission: 'products.manage',
+    fields: [
+      {
+        name: 'name',
+        label: 'ชื่อหมวด',
+        type: 'text',
+        required: true,
+        list: true,
+      },
+      {
+        name: 'slug',
+        label: 'slug (URL)',
+        type: 'text',
+        required: true,
+        list: true,
+        help: 'a-z 0-9 และ -',
+      },
+      {
+        name: 'kind',
+        label: 'ประเภท',
+        type: 'select',
+        options: [
+          { value: 'app', label: 'แอป' },
+          { value: 'game', label: 'เกม' },
+        ],
+        list: true,
+      },
+      {
+        name: 'icon',
+        label: 'ไอคอน',
+        type: 'icon',
+      },
+      { name: 'sort', label: 'ลำดับ', type: 'number', list: true },
+      {
+        name: 'active',
+        label: 'แสดงหน้าเว็บ',
+        type: 'boolean',
+        list: true,
+        toggle: ['แสดง', 'ซ่อน'],
+        help: 'ซ่อน = หมวดนี้และสินค้าในหมวดไม่แสดงหน้าร้าน',
+      },
+    ],
+    schema: z.object({
+      name: z.string().trim().min(1).max(60),
+      slug: z.string().regex(/^[a-z0-9-]{2,60}$/),
+      kind: z.enum(['app', 'game']),
+      icon: textOrNull(40),
+      sort: z.number().int().default(0),
+      active: z.boolean().default(true),
+    }),
+    search: ['name', 'slug'],
+    order: { column: 'sort', ascending: true },
+    invalidate: 'catalog:v1:*',
+    softDeleteColumn: 'active',
+  },
+  banners: {
+    key: 'banners',
+    table: 'banners',
+    label: 'แบนเนอร์',
+    permission: 'content.manage',
+    fields: [
+      {
+        name: 'title',
+        label: 'หัวข้อ',
+        type: 'text',
+        required: true,
+        list: true,
+      },
+      { name: 'subtitle', label: 'ข้อความรอง', type: 'text' },
+      {
+        name: 'placement',
+        label: 'ตำแหน่ง',
+        type: 'select',
+        options: [
+          { value: 'hero', label: 'Hero Banner' },
+          { value: 'promo', label: 'Promotional Banner' },
+        ],
+        list: true,
+      },
+      {
+        name: 'image_path',
+        label: 'รูปแบนเนอร์',
+        type: 'image',
+        image: { kind: 'banner', width: 1600, height: 600 },
+        help: 'แนะนำ 1600×600px (8:3) · ระบบย่อและแปลงเป็น WebP ให้อัตโนมัติ',
+      },
+      { name: 'link', label: 'ลิงก์', type: 'text' },
+      { name: 'sort', label: 'ลำดับ', type: 'number', list: true },
+      { name: 'starts_at', label: 'เริ่มแสดง', type: 'datetime' },
+      { name: 'ends_at', label: 'สิ้นสุด', type: 'datetime' },
+      {
+        name: 'active',
+        label: 'แสดงหน้าเว็บ',
+        type: 'boolean',
+        list: true,
+        toggle: ['แสดง', 'ซ่อน'],
+      },
+    ],
+    schema: z.object({
+      title: z.string().trim().min(1).max(120),
+      subtitle: textOrNull(200),
+      placement: z.enum(['hero', 'promo']),
+      image_path: textOrNull(300),
+      link: textOrNull(300).refine(
+        (v) => !v || v.startsWith('/') || v.startsWith('https://'),
+        'ลิงก์ต้องขึ้นต้นด้วย / หรือ https://',
+      ),
+      sort: z.number().int().default(0),
+      starts_at: optionalDate,
+      ends_at: optionalDate,
+      active: z.boolean().default(true),
+    }),
+    search: ['title'],
+    order: { column: 'sort', ascending: true },
+    invalidate: 'cms:v1:*',
+    files: ['image_path'],
+  },
+  announcements: {
+    key: 'announcements',
+    table: 'announcements',
+    label: 'ประกาศร้าน',
+    permission: 'content.manage',
+    fields: [
+      {
+        name: 'message',
+        label: 'ข้อความ',
+        type: 'text',
+        required: true,
+        list: true,
+      },
+      { name: 'link', label: 'ลิงก์', type: 'text' },
+      { name: 'starts_at', label: 'เริ่ม', type: 'datetime', list: true },
+      { name: 'ends_at', label: 'สิ้นสุด', type: 'datetime', list: true },
+      {
+        name: 'active',
+        label: 'แสดงหน้าเว็บ',
+        type: 'boolean',
+        list: true,
+        toggle: ['แสดง', 'ซ่อน'],
+      },
+    ],
+    schema: z.object({
+      message: z.string().trim().min(1).max(200),
+      link: textOrNull(300),
+      starts_at: optionalDate,
+      ends_at: optionalDate,
+      active: z.boolean().default(true),
+    }),
+    search: ['message'],
+    order: { column: 'starts_at', ascending: false },
+    invalidate: 'cms:v1:*',
+  },
+  faqs: {
+    key: 'faqs',
+    table: 'faqs',
+    label: 'คำถามที่พบบ่อย',
+    permission: 'content.manage',
+    fields: [
+      {
+        name: 'question',
+        label: 'คำถาม',
+        type: 'text',
+        required: true,
+        list: true,
+      },
+      { name: 'answer', label: 'คำตอบ', type: 'textarea', required: true },
+      { name: 'sort', label: 'ลำดับ', type: 'number', list: true },
+      {
+        name: 'active',
+        label: 'แสดงหน้าเว็บ',
+        type: 'boolean',
+        list: true,
+        toggle: ['แสดง', 'ซ่อน'],
+      },
+    ],
+    schema: z.object({
+      question: z.string().trim().min(1).max(200),
+      answer: z.string().trim().min(1).max(3000),
+      sort: z.number().int().default(0),
+      active: z.boolean().default(true),
+    }),
+    search: ['question', 'answer'],
+    order: { column: 'sort', ascending: true },
+    invalidate: 'cms:v1:*',
+  },
+  coupons: {
+    key: 'coupons',
+    table: 'coupons',
+    label: 'คูปองส่วนลด',
+    permission: 'coupons.manage',
+    fields: [
+      { name: 'code', label: 'โค้ด', type: 'text', required: true, list: true },
+      { name: 'description', label: 'คำอธิบาย', type: 'text' },
+      {
+        name: 'discount_percent',
+        label: 'ลด %',
+        type: 'number',
+        list: true,
+        help: 'กรอกอย่างใดอย่างหนึ่ง: % หรือ บาท',
+      },
+      { name: 'discount_satang', label: 'ลด (บาท)', type: 'money', list: true },
+      { name: 'max_discount_satang', label: 'ลดสูงสุด (บาท)', type: 'money' },
+      { name: 'min_spend_satang', label: 'ยอดขั้นต่ำ (บาท)', type: 'money' },
+      { name: 'max_uses', label: 'ใช้ได้ทั้งหมด (ครั้ง)', type: 'number' },
+      { name: 'max_uses_per_user', label: 'ต่อคน (ครั้ง)', type: 'number' },
+      {
+        name: 'used_count',
+        label: 'ใช้ไปแล้ว',
+        type: 'number',
+        list: true,
+        help: 'ระบบนับให้อัตโนมัติ (แก้ไขไม่ได้)',
+      },
+      { name: 'vip_only', label: 'เฉพาะ VIP', type: 'boolean' },
+      { name: 'starts_at', label: 'เริ่ม', type: 'datetime' },
+      { name: 'expires_at', label: 'หมดอายุ', type: 'datetime', list: true },
+      {
+        name: 'active',
+        label: 'แสดงหน้าเว็บ',
+        type: 'boolean',
+        list: true,
+        toggle: ['แสดง', 'ซ่อน'],
+      },
+    ],
+    schema: z
+      .object({
+        code: z
+          .string()
+          .trim()
+          .toUpperCase()
+          .regex(/^[A-Z0-9_-]{3,40}$/),
+        description: textOrNull(200),
+        discount_percent: z.number().int().min(1).max(90).nullish(),
+        discount_satang: money.positive().nullish(),
+        max_discount_satang: money.nullish(),
+        min_spend_satang: money.default(0),
+        max_uses: z.number().int().positive().nullish(),
+        max_uses_per_user: z.number().int().positive().default(1),
+        vip_only: z.boolean().default(false),
+        starts_at: optionalDate,
+        expires_at: optionalDate,
+        active: z.boolean().default(true),
+      })
+      .refine(
+        (v) => Boolean(v.discount_percent) !== Boolean(v.discount_satang),
+        {
+          message: 'กรอกส่วนลด % หรือ บาท อย่างใดอย่างหนึ่ง',
+          path: ['discount_percent'],
+        },
+      ) as unknown as z.ZodType<Record<string, unknown>>,
+    search: ['code', 'description'],
+    order: { column: 'code', ascending: true },
+    invalidate: 'cms:v1:*',
+    softDeleteColumn: 'active',
+  },
+  promotions: {
+    key: 'promotions',
+    table: 'promotions',
+    label: 'โปรโมชั่น',
+    permission: 'promotions.manage',
+    fields: [
+      {
+        name: 'title',
+        label: 'ชื่อโปร',
+        type: 'text',
+        required: true,
+        list: true,
+      },
+      { name: 'slug', label: 'slug', type: 'text', required: true },
+      {
+        name: 'kind',
+        label: 'ประเภท',
+        type: 'select',
+        options: [
+          { value: 'general', label: 'ทั่วไป' },
+          { value: 'flash_sale', label: 'Flash Sale' },
+          { value: 'bundle', label: 'Bundle' },
+        ],
+        list: true,
+      },
+      { name: 'description', label: 'รายละเอียด', type: 'textarea' },
+      { name: 'discount_percent', label: 'ลด %', type: 'number', list: true },
+      {
+        name: 'bundle_price_satang',
+        label: 'ราคา Bundle (บาท)',
+        type: 'money',
+      },
+      { name: 'starts_at', label: 'เริ่ม', type: 'datetime', list: true },
+      { name: 'ends_at', label: 'สิ้นสุด', type: 'datetime', list: true },
+      {
+        name: 'active',
+        label: 'แสดงหน้าเว็บ',
+        type: 'boolean',
+        list: true,
+        toggle: ['แสดง', 'ซ่อน'],
+      },
+    ],
+    schema: z.object({
+      title: z.string().trim().min(1).max(120),
+      slug: z.string().regex(/^[a-z0-9-]{2,60}$/),
+      kind: z.enum(['general', 'flash_sale', 'bundle']),
+      description: textOrNull(2000),
+      discount_percent: z.number().int().min(1).max(90).nullish(),
+      bundle_price_satang: money.positive().nullish(),
+      starts_at: optionalDate,
+      ends_at: optionalDate,
+      active: z.boolean().default(true),
+    }),
+    search: ['title', 'slug'],
+    order: { column: 'starts_at', ascending: false },
+    invalidate: 'catalog:v1:*',
+  },
+  rewards: {
+    key: 'rewards',
+    table: 'rewards',
+    label: 'ของรางวัล',
+    permission: 'rewards.manage',
+    fields: [
+      {
+        name: 'name',
+        label: 'ชื่อรางวัล',
+        type: 'text',
+        required: true,
+        list: true,
+      },
+      { name: 'description', label: 'รายละเอียด', type: 'textarea' },
+      {
+        name: 'stars_cost',
+        label: 'ใช้ดาว',
+        type: 'number',
+        required: true,
+        list: true,
+      },
+      {
+        name: 'reward_type',
+        label: 'ประเภท',
+        type: 'select',
+        options: [
+          { value: 'coupon', label: 'คูปอง' },
+          { value: 'discount', label: 'ส่วนลด' },
+          { value: 'free_package', label: 'แพ็กเกจฟรี' },
+          { value: 'gift', label: 'ของรางวัล' },
+        ],
+        list: true,
+      },
+      {
+        name: 'stock',
+        label: 'จำนวน (ว่าง = ไม่จำกัด)',
+        type: 'number',
+        list: true,
+      },
+      {
+        name: 'active',
+        label: 'แสดงหน้าเว็บ',
+        type: 'boolean',
+        list: true,
+        toggle: ['แสดง', 'ซ่อน'],
+      },
+    ],
+    schema: z.object({
+      name: z.string().trim().min(1).max(120),
+      description: textOrNull(500),
+      stars_cost: z.number().int().positive(),
+      reward_type: z.enum(['coupon', 'discount', 'free_package', 'gift']),
+      stock: z.number().int().nonnegative().nullish(),
+      active: z.boolean().default(true),
+    }),
+    search: ['name'],
+    order: { column: 'stars_cost', ascending: true },
+    invalidate: 'cms:v1:*',
+    softDeleteColumn: 'active',
+  },
+  membership_plans: {
+    key: 'membership_plans',
+    table: 'membership_plans',
+    label: 'แพ็กเกจสมาชิก VIP',
+    permission: 'memberships.manage',
+    fields: [
+      {
+        name: 'name',
+        label: 'ชื่อแพ็กเกจ',
+        type: 'text',
+        required: true,
+        list: true,
+      },
+      { name: 'code', label: 'รหัส', type: 'text', required: true, list: true },
+      { name: 'price_satang', label: 'ราคา (บาท)', type: 'money', list: true },
+      {
+        name: 'duration_days',
+        label: 'ระยะเวลา (วัน)',
+        type: 'number',
+        list: true,
+      },
+      {
+        name: 'discount_percent',
+        label: 'ส่วนลดทุกออเดอร์ %',
+        type: 'number',
+        list: true,
+      },
+      { name: 'star_multiplier', label: 'ตัวคูณดาว', type: 'number' },
+      { name: 'perks', label: 'สิทธิพิเศษ (คั่นด้วยบรรทัดใหม่)', type: 'tags' },
+      { name: 'sort', label: 'ลำดับ', type: 'number' },
+      {
+        name: 'active',
+        label: 'เปิดขาย',
+        type: 'boolean',
+        list: true,
+        toggle: ['เปิดขาย', 'ซ่อน'],
+      },
+    ],
+    schema: z.object({
+      name: z.string().trim().min(1).max(60),
+      code: z.string().regex(/^[a-z0-9_]{2,40}$/),
+      price_satang: money,
+      duration_days: z.number().int().positive().nullish(),
+      discount_percent: z.number().int().min(0).max(90),
+      star_multiplier: z.number().positive().max(10).default(1),
+      perks: z.array(z.string().trim().min(1).max(100)).max(10).default([]),
+      sort: z.number().int().default(0),
+      active: z.boolean().default(true),
+    }),
+    search: ['name', 'code'],
+    order: { column: 'sort', ascending: true },
+    invalidate: 'cms:v1:*',
+    softDeleteColumn: 'active',
+  },
+};
+
+export function getResource(key: string): ResourceConfig | null {
+  return Object.hasOwn(RESOURCES, key) ? RESOURCES[key]! : null;
+}

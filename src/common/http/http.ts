@@ -1,0 +1,186 @@
+import { z } from 'zod';
+
+import { logger } from '../logger/logger';
+
+/**
+ * มาตรฐานเดียวกันทุก API (สเปกข้อ 16):
+ * - สำเร็จ:   { "data": ..., "meta"?: { page, pageSize, total, totalPages } }
+ * - ผิดพลาด: { "error": { "code": "snake_case", "message": "ภาษาคน", "details"?: ... } }
+ * - Status: 200 อ่าน/แก้, 201 สร้าง, 400 รูปแบบผิด, 401 ไม่ได้ล็อกอิน, 403 ไม่มีสิทธิ์,
+ *           404 ไม่พบ, 409 ขัดแย้ง (เช่นของหมด), 422 ผ่านรูปแบบแต่ผิดเงื่อนไข, 429 เรียกถี่เกิน, 500 ระบบ
+ */
+export class AppError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = 'AppError';
+  }
+}
+
+export const errors = {
+  badRequest: (message = 'ข้อมูลไม่ถูกต้อง', details?: unknown) =>
+    new AppError(400, 'bad_request', message, details),
+  unauthorized: () => new AppError(401, 'unauthorized', 'กรุณาเข้าสู่ระบบ'),
+  forbidden: () => new AppError(403, 'forbidden', 'ไม่มีสิทธิ์ทำรายการนี้'),
+  featureOff: () =>
+    new AppError(403, 'feature_disabled', 'ระบบนี้ปิดใช้งานอยู่ในขณะนี้'),
+  banned: () => new AppError(403, 'banned', 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อร้าน'),
+  notFound: (what = 'รายการ') => new AppError(404, 'not_found', `ไม่พบ${what}`),
+  conflict: (code: string, message: string) => new AppError(409, code, message),
+  unprocessable: (code: string, message: string) =>
+    new AppError(422, code, message),
+  tooMany: (retryAfter: number) =>
+    new AppError(429, 'rate_limited', 'เรียกใช้งานถี่เกินไป กรุณาลองใหม่', {
+      retryAfter,
+    }),
+};
+
+/** แปลง error จากฐานข้อมูล (raise exception '<code>:...') เป็นข้อความที่ลูกค้าอ่านเข้าใจ — ไม่เปิดเผยรายละเอียดระบบ */
+const DB_ERRORS: Record<string, [number, string]> = {
+  out_of_stock: [409, 'สินค้าบางรายการหมดแล้ว กรุณาปรับตะกร้า'],
+  variant_unavailable: [409, 'มีแพ็กเกจที่ปิดขายแล้วในตะกร้า'],
+  player_uid_required: [422, 'กรุณากรอก UID ผู้เล่น'],
+  quantity_invalid: [422, 'จำนวนไม่ถูกต้อง'],
+  cart_invalid: [422, 'ตะกร้าว่างหรือมีสินค้ามากเกินไป'],
+  amount_too_low: [422, 'ยอดชำระขั้นต่ำ 20 บาท'],
+  renewal_invalid: [422, 'ไม่สามารถต่ออายุแพ็กเกจนี้ได้'],
+  coupon_invalid: [422, 'ไม่พบคูปองนี้'],
+  coupon_expired: [422, 'คูปองหมดอายุแล้ว'],
+  coupon_min_spend: [422, 'ยอดซื้อยังไม่ถึงขั้นต่ำของคูปอง'],
+  coupon_used_up: [422, 'คูปองถูกใช้ครบแล้ว'],
+  coupon_already_used: [422, 'คุณใช้คูปองนี้ไปแล้ว'],
+  coupon_vip_only: [422, 'คูปองนี้สำหรับสมาชิก VIP'],
+  coupon_login_required: [422, 'กรุณาเข้าสู่ระบบเพื่อใช้คูปองนี้'],
+  plan_invalid: [422, 'ไม่พบแพ็กเกจสมาชิกนี้'],
+  reward_not_found: [404, 'ไม่พบของรางวัล'],
+  amount_mismatch: [409, 'ยอดชำระไม่ตรงกับคำสั่งซื้อ'],
+  insufficient_credit: [409, 'เครดิตร้านค้าไม่พอ'],
+  insufficient_balance: [409, 'ยอดเงินในกระเป๋าไม่พอ กรุณาเติมเงิน'],
+  topup_not_found: [404, 'ไม่พบรายการเติมเงิน'],
+  user_not_found: [404, 'ไม่พบสมาชิก'],
+  forbidden: [403, 'ไม่มีสิทธิ์ทำรายการนี้'],
+  order_not_found: [404, 'ไม่พบคำสั่งซื้อ'],
+  invoice_not_paid: [422, 'ขอใบกำกับภาษีได้หลังชำระเงินสำเร็จ'],
+  invoice_disabled: [422, 'ร้านยังไม่เปิดให้ขอใบกำกับภาษีออนไลน์ กรุณาติดต่อร้าน'],
+  invoice_window_closed: [422, 'เลยระยะเวลาขอใบกำกับภาษีแล้ว กรุณาติดต่อร้าน'],
+  invoice_tax_id_invalid: [422, 'เลขประจำตัวผู้เสียภาษีไม่ถูกต้อง'],
+};
+
+export function fromDbError(
+  err: { message?: string; code?: string } | null,
+): AppError | null {
+  if (!err?.message) return null;
+  const key = err.message.split(':')[0]!.trim();
+  if (
+    key ===
+      'new row for relation "profiles" violates check constraint "profiles_stars_check"' ||
+    err.message.includes('profiles_stars_check')
+  ) {
+    return new AppError(409, 'insufficient_stars', 'ดาวสะสมไม่พอ');
+  }
+  if (
+    err.message.includes('product_variants_stock_counter_check') ||
+    err.message.includes('rewards_stock_check')
+  ) {
+    return new AppError(409, 'out_of_stock', 'สินค้าหมดแล้ว');
+  }
+  const mapped = DB_ERRORS[key];
+  return mapped ? new AppError(mapped[0], key, mapped[1]) : null;
+}
+
+/** โยน AppError ที่เหมาะสมจากผลของ supabase-js */
+export function unwrap<T>(
+  result: { data: T | null; error: { message: string; code?: string } | null },
+  what?: string,
+): T {
+  if (result.error) {
+    throw (
+      fromDbError(result.error) ??
+      Object.assign(new Error(result.error.message), { cause: result.error })
+    );
+  }
+  if (result.data === null) throw errors.notFound(what);
+  return result.data;
+}
+
+export function json(data: unknown, init?: ResponseInit & { meta?: unknown }) {
+  const { meta, ...rest } = init ?? {};
+  return Response.json(meta ? { data, meta } : { data }, rest);
+}
+
+export function errorResponse(err: unknown): Response {
+  if (err instanceof AppError) {
+    const headers = new Headers();
+    if (
+      err.status === 429 &&
+      typeof (err.details as { retryAfter?: number })?.retryAfter === 'number'
+    ) {
+      headers.set(
+        'Retry-After',
+        String((err.details as { retryAfter: number }).retryAfter),
+      );
+    }
+    return Response.json(
+      {
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(err.details && err.status !== 429
+            ? { details: err.details }
+            : {}),
+        },
+      },
+      { status: err.status, headers },
+    );
+  }
+  if (err instanceof z.ZodError) {
+    return Response.json(
+      {
+        error: {
+          code: 'validation_failed',
+          message: 'ข้อมูลไม่ถูกต้อง',
+          details: z.flattenError(err).fieldErrors,
+        },
+      },
+      { status: 400 },
+    );
+  }
+  const id = crypto.randomUUID();
+  logger.error('unhandled', { id, err });
+  // ไม่ส่งรายละเอียดภายในกลับไปให้ผู้ใช้
+  return Response.json(
+    {
+      error: {
+        code: 'internal_error',
+        message: 'ระบบขัดข้อง กรุณาลองใหม่อีกครั้ง',
+        details: { ref: id },
+      },
+    },
+    { status: 500 },
+  );
+}
+
+/* ---------- pagination ---------- */
+export const paginationSchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(24),
+});
+export type Pagination = z.infer<typeof paginationSchema>;
+
+export function rangeOf({ page, pageSize }: Pagination): [number, number] {
+  const from = (page - 1) * pageSize;
+  return [from, from + pageSize - 1];
+}
+
+export function pageMeta({ page, pageSize }: Pagination, total: number) {
+  return {
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  };
+}

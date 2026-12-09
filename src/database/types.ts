@@ -1,0 +1,77 @@
+/** ชนิดข้อมูลฝั่งแอป (ตรงกับ varinzxify-api/supabase/migrations) — ใช้แคสต์ผลลัพธ์จาก query */
+
+export type ProductKind = 'app' | 'game';
+export type ProductStatus = 'draft' | 'active' | 'out_of_stock' | 'archived';
+export type MembershipCode = 'regular' | 'vip_monthly' | 'vip_yearly';
+export type OrderStatus =
+  | 'pending'
+  | 'paid'
+  | 'processing'
+  | 'delivered'
+  | 'failed'
+  | 'expired'
+  | 'refunded';
+
+import type { HomeSectionKey } from '../shared/validators/access';
+
+export {
+  HOME_SECTIONS,
+  type HomeSectionKey,
+} from '../shared/validators/access';
+
+export interface SiteSection {
+  key: HomeSectionKey;
+  enabled: boolean;
+  sort: number;
+  settings: Record<string, unknown>;
+}
+
+export interface Category {
+  id: string;
+  slug: string;
+  name: string;
+  kind: ProductKind;
+  icon: string | null;
+  sort: number;
+}
+
+/** พร้อมส่ง / พรีออเดอร์ (สั่งได้แม้ของหมด รอคิว) / สั่งทำ (ไม่ใช้สต๊อก มีระยะเวลาทำ) */
+export type SaleType = 'instant' | 'preorder' | 'made_to_order';
+
+export interface ProductVariant {
+  id: string;
+  product_id: string;
+  code: string;
+  name: string;
+  account_type: string | null;
+  duration_days: number | null;
+  original_price_satang: number | null;
+  sale_price_satang: number;
+  stock: number | null;
+  devices: string[];
+  warranty: string | null;
+  active: boolean;
+  sort: number;
+  sale_type: SaleType;
+  lead_days_min: number | null;
+  lead_days_max: number | null;
+}
+
+export interface Product {
+  id: string;
+  category_id: string;
+  slug: string;
+  name: string;
+  short_description: string | null;
+  description: string | null;
+  image_path: string | null;
+  kind: ProductKind;
+  requires_uid: boolean;
+  status: ProductStatus;
+  is_featured: boolean;
+  rating_avg: number;
+  rating_count: number;
+  sold_count: number;
+  sort: number;
+  created_at: string;
+}

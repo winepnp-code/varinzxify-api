@@ -1,0 +1,87 @@
+import { z } from 'zod';
+
+const slug = z
+  .string()
+  .trim()
+  .min(2)
+  .max(80)
+  .regex(/^[a-z0-9-]+$/, 'slug ใช้ a-z 0-9 และ - เท่านั้น');
+
+export const productListQuery = z.object({
+  q: z.string().trim().max(60).optional(),
+  category: slug.optional(),
+  sort: z
+    .enum(['popular', 'newest', 'price_asc', 'price_desc', 'rating'])
+    .default('popular'),
+  featured: z.coerce.boolean().optional(),
+  onSale: z.coerce.boolean().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(60).default(24),
+});
+export type ProductListQuery = z.infer<typeof productListQuery>;
+
+export const variantInput = z
+  .object({
+    id: z.uuid().optional(),
+    code: z
+      .string()
+      .trim()
+      .min(1)
+      .max(40)
+      .regex(/^[a-z0-9_]+$/),
+    name: z.string().trim().min(1).max(80),
+    account_type: z.string().trim().max(80).nullish(),
+    duration_days: z.number().int().positive().nullish(),
+    original_price_satang: z.number().int().positive().nullish(),
+    sale_price_satang: z.number().int().positive(),
+    cost_price_satang: z.number().int().nonnegative().nullish(),
+    delivery_mode: z
+      .enum(['inventory', 'manual', 'provider'])
+      .default('inventory'),
+    stock_counter: z.number().int().nonnegative().nullish(),
+    low_stock_threshold: z.number().int().nonnegative().default(3),
+    devices: z.array(z.string().trim().min(1).max(30)).max(10).default([]),
+    warranty: z.string().trim().max(200).nullish(),
+    warranty_days: z.number().int().nonnegative().nullish(),
+    renewable: z.boolean().default(true),
+    active: z.boolean().default(true),
+    sort: z.number().int().default(0),
+    sale_type: z
+      .enum(['instant', 'preorder', 'made_to_order'])
+      .default('instant'),
+    lead_days_min: z.number().int().min(0).max(365).nullish(),
+    lead_days_max: z.number().int().min(0).max(365).nullish(),
+  })
+  .refine(
+    (v) =>
+      v.lead_days_min == null ||
+      v.lead_days_max == null ||
+      v.lead_days_max >= v.lead_days_min,
+    { message: 'ระยะเวลาสูงสุดต้องไม่น้อยกว่าต่ำสุด', path: ['lead_days_max'] },
+  )
+  .refine(
+    (v) =>
+      !v.original_price_satang || v.original_price_satang > v.sale_price_satang,
+    {
+      message: 'ราคาปกติต้องมากกว่าราคาขาย',
+      path: ['original_price_satang'],
+    },
+  );
+
+export const productUpsert = z.object({
+  category_id: z.uuid(),
+  slug,
+  name: z.string().trim().min(1).max(120),
+  short_description: z.string().trim().max(160).nullish(),
+  description: z.string().trim().max(10_000).nullish(),
+  kind: z.enum(['app', 'game']).default('app'),
+  requires_uid: z.boolean().default(false),
+  status: z
+    .enum(['draft', 'active', 'out_of_stock', 'archived'])
+    .default('draft'),
+  is_featured: z.boolean().default(false),
+  api_enabled: z.boolean().default(false),
+  sort: z.number().int().default(0),
+  variants: z.array(variantInput).min(1).max(30),
+});
+export type ProductUpsert = z.infer<typeof productUpsert>;

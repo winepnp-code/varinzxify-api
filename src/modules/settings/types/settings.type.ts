@@ -1,0 +1,113 @@
+import type { HomeSectionKey, SiteSection } from '../../../database';
+import type { CONTACT_TYPES, EFFECTS } from '../dtos/settings.dto';
+
+export type ContactType = (typeof CONTACT_TYPES)[number];
+export type EffectKey = (typeof EFFECTS)[number];
+export interface ContactChannel {
+  type: ContactType;
+  label: string;
+  value: string;
+  icon?: string;
+  enabled: boolean;
+}
+
+export interface StoreSettings {
+  store: {
+    name: string;
+    tagline: string;
+    logo_path: string | null;
+    favicon_path: string | null;
+  };
+  theme: {
+    preset?: string;
+    primary: string;
+    accent?: string;
+    background: string;
+    mode: 'light' | 'dark';
+    radius?: number;
+  };
+  contact: {
+    hours: string | null;
+    channels?: ContactChannel[];
+    floating?: boolean;
+    line_oa?: string | null;
+    line_url?: string | null;
+    email?: string | null;
+    facebook?: string | null;
+    instagram?: string | null;
+    tiktok?: string | null;
+  };
+  effects?: {
+    enabled: boolean;
+    allow_customer: boolean;
+    schedule: { effect: EffectKey; from: string; to: string; label: string }[];
+  };
+  payment_info: {
+    bank_name: string;
+    account_name: string;
+    account_no: string;
+    promptpay_id?: string;
+    promptpay: boolean;
+    truemoney: boolean;
+    bank_transfer: boolean;
+  };
+  star_rules: {
+    satang_per_star: number;
+    expire_days: number;
+    review_stars: number;
+    referral_stars: number;
+    card_slots: number;
+  };
+  features: {
+    reviews: boolean;
+    rewards: boolean;
+    membership: boolean;
+    referrals: boolean;
+    coupons: boolean;
+    flash_sale: boolean;
+    wallet?: boolean;
+    promotions?: boolean;
+    support?: boolean;
+    faq?: boolean;
+    order_lookup?: boolean;
+    favorites?: boolean;
+  };
+  maintenance?: {
+    enabled: boolean;
+    message: string;
+    orders_paused: boolean;
+    orders_message: string;
+  };
+  product_display: {
+    page_size: number;
+    show_stock: boolean;
+    show_sold: boolean;
+    default_sort: string;
+  };
+  legal: { terms_md: string; privacy_md: string };
+  home_text: { hero_title: string; hero_subtitle: string };
+}
+
+/** ค่าที่ไม่เปิดเผยหน้าร้าน (แก้ได้เฉพาะหลังบ้าน) */
+export interface PrivateSettings {
+  slip_verify: {
+    provider: 'slipok' | 'rdcw' | 'none';
+    auto_approve: boolean;
+    max_age_minutes: number;
+  };
+  tax: {
+    vat_registered: boolean;
+    vat_rate: number;
+    request_days: number;
+    prefix: string;
+    seller_name: string;
+    seller_tax_id: string;
+    seller_branch: string;
+    seller_address: string;
+  };
+}
+
+export type SettingKey = keyof StoreSettings | keyof PrivateSettings;
+export type { HomeSectionKey, SiteSection };
+
+export type FeatureKey = keyof StoreSettings['features'];

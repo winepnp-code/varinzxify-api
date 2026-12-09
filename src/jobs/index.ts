@@ -1,0 +1,140 @@
+import { logger } from '../common/logger/logger';
+import { env } from '../config/env.validation';
+import { db } from '../database/supabase.service';
+import { checkSlip } from '../modules/payments/slip-check';
+
+/**
+ * Background jobs — เรียกผ่าน Vercel Cron (varinzxify-api/vercel.json) ที่ /api/cron/<job>
+ * ทุก job ทำซ้ำได้อย่างปลอดภัย (idempotent) และมี timeout ของ function กำกับ
+ */
+export const jobs = {
+  /** คืนสต๊อกของคำสั่งซื้อที่หมดเวลาจ่าย — ทุก 1 นาที */
+  async 'release-expired'() {
+    const { data, error } = await db().rpc('release_expired_reservations');
+    if (error) throw error;
+    return { released: data as number };
+  },
+
+  /** ตัดดาวหมดอายุ — วันละครั้ง */
+  async 'expire-stars'() {
+    const { data, error } = await db().rpc('expire_stars');
+    if (error) throw error;
+    return { expired: data as number };
+  },
+
+  /** แจ้งเตือนแพ็กเกจใกล้หมดอายุ (3 วันก่อน) และปิดแพ็กเกจที่หมดแล้ว — วันละครั้ง */
+  async 'subscription-reminders'() {
+    const now = new Date();
+    const soon = new Date(now.getTime() + 3 * 86_400_000).toISOString();
+    const { data, error } = await db()
+      .from('subscriptions')
+      .select(
+        'id, user_id, expires_at, variant:product_variants(name, product:products(name))',
+      )
+      .eq('status', 'active')
+      .is('reminder_sent_at', null)
+      .lte('expires_at', soon)
+      .gt('expires_at', now.toISOString())
+      .limit(500);
+    if (error) throw error;
+    const rows = (data ?? []) as unknown as {
+      id: string;
+      user_id: string | null;
+      expires_at: string;
+      variant: { name: string; product: { name: string } };
+    }[];
+    for (const s of rows) {
+      if (s.user_id) {
+        await db()
+          .from('notifications')
+          .insert({
+            user_id: s.user_id,
+            type: 'renewal',
+            title: `${s.variant.product.name} ใกล้หมดอายุ`,
+            body: `แพ็กเกจ ${s.variant.name} หมดอายุ ${new Date(s.expires_at).toLocaleDateString('th-TH')} ต่ออายุได้ที่แพ็กเกจของฉัน`,
+            link: '/account/packages',
+          });
+      }
+      await db()
+        .from('subscriptions')
+        .update({ reminder_sent_at: now.toISOString() })
+        .eq('id', s.id);
+    }
+    const { count } = await db()
+      .from('subscriptions')
+      .update({ status: 'expired' }, { count: 'exact' })
+      .eq('status', 'active')
+      .lte('expires_at', now.toISOString());
+    return { reminded: rows.length, expired: count ?? 0 };
+  },
+
+  /** ตรวจสลิปซ้ำสำหรับธนาคารที่ส่งผลล่าช้า — ทุก 5 นาที */
+  async 'recheck-slips'() {
+    const { data, error } = await db()
+      .from('payment_slips')
+      .select('id, verify_result')
+      .eq('status', 'pending')
+      .not('verify_result->>retry_at', 'is', null)
+      .lte('verify_result->>retry_at', new Date().toISOString())
+      .limit(50);
+    if (error) throw error;
+    let approved = 0;
+    for (const row of (data ?? []) as { id: string }[]) {
+      await db()
+        .from('payment_slips')
+        .update({ verify_result: null })
+        .eq('id', row.id);
+      if ((await checkSlip(row.id)).status === 'approved') approved++;
+    }
+    return { checked: data?.length ?? 0, approved };
+  },
+
+  /** สรุปสินค้าใกล้หมดให้แอดมิน — ทุกชั่วโมง */
+  async 'low-stock-alert'() {
+    const { data, error } = await db()
+      .from('variant_stock')
+      .select('variant_id, available, low_stock_threshold')
+      .not('available', 'is', null);
+    if (error) throw error;
+    const low = (
+      (data ?? []) as {
+        variant_id: string;
+        available: number;
+        low_stock_threshold: number;
+      }[]
+    ).filter((r) => r.available <= r.low_stock_threshold);
+    if (!low.length) return { low: 0 };
+    const { data: staff } = await db()
+      .from('user_roles')
+      .select('user_id')
+      .in('role_code', ['super_admin', 'admin']);
+    const users = [
+      ...new Set(
+        ((staff ?? []) as { user_id: string }[]).map((s) => s.user_id),
+      ),
+    ];
+    if (users.length) {
+      await db()
+        .from('notifications')
+        .insert(
+          users.map((user_id) => ({
+            user_id,
+            type: 'low_stock',
+            title: `สินค้าใกล้หมด ${low.length} แพ็กเกจ`,
+            link: `${env().SITE_URL}/admin/inventory`,
+          })),
+        );
+    }
+    return { low: low.length };
+  },
+} as const;
+
+export type JobName = keyof typeof jobs;
+
+export async function runJob(name: string) {
+  if (!(name in jobs)) return null;
+  const started = Date.now();
+  const result = await jobs[name as JobName]();
+  logger.info('job.done', { name, ms: Date.now() - started, result });
+  return result;
+}

@@ -1,0 +1,1176 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { createClient } from '@supabase/supabase-js';
+import { beforeAll, describe, expect, it } from 'vitest';
+
+/**
+ * Supabase จำลองทำงานกับ service จริงได้ครบ: ทุก GET endpoint ในฐานะแอดมิน + flow ลูกค้าสมัคร → ตะกร้า → สั่งซื้อ → ส่งสลิป → แอดมินอนุมัติ
+ */
+process.env.LOCAL_DATA_DIR = mkdtempSync(join(tmpdir(), 'vzx-local-'));
+process.env.LOCAL_ADMIN_EMAIL = 'admin@test.local';
+process.env.LOCAL_ADMIN_PASSWORD = 'admin-pass-1234';
+process.env.STAFF_REQUIRE_MFA = 'false';
+process.env.REDIS_URL = '';
+process.env.INVENTORY_ENCRYPTION_KEY ??= Buffer.alloc(32, 7).toString('base64');
+delete process.env.SUPABASE_URL;
+delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+const { useMemoryDb } = await import('./local-database');
+const { handleLocalSupabase, localSupabaseUrl } = await import('./gateway');
+const { ROUTES, dispatch } = await import('../../app.module');
+
+/** the browser's view: HTTP to /local-supabase without service rights */
+const browser = () =>
+  createClient(localSupabaseUrl(), 'local-anon', {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: {
+      fetch: (input, init) =>
+        handleLocalSupabase(
+          new Request(
+            String(input instanceof Request ? input.url : input),
+            init,
+          ),
+          false,
+        ),
+    },
+  });
+
+async function call(
+  method: string,
+  path: string,
+  token?: string,
+  body?: unknown,
+  extra: Record<string, string> = {},
+) {
+  const headers: Record<string, string> = { ...extra };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const req = new Request(`http://localhost:3001/api/v1${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const res = await dispatch(
+    req,
+    path.split('?')[0]!.split('/').filter(Boolean),
+  );
+  const text = await res.text();
+  return {
+    status: res.status,
+    body: text
+      ? (JSON.parse(text) as {
+          data?: unknown;
+          error?: { message: string; code?: string };
+        })
+      : null,
+  };
+}
+
+const VARIANT = {
+  code: 'm1',
+  name: '1 เดือน',
+  sale_price_satang: 9900,
+  delivery_mode: 'manual',
+};
+
+let adminToken = '';
+
+beforeAll(async () => {
+  await useMemoryDb();
+  const { data, error } = await browser().auth.signInWithPassword({
+    email: 'admin@test.local',
+    password: 'admin-pass-1234',
+  });
+  if (error) throw error;
+  adminToken = data.session!.access_token;
+}, 60_000);
+
+describe('local supabase', () => {
+  it('admin sign-in gives a super admin with every permission', async () => {
+    const me = await call('GET', '/me', adminToken);
+    expect(me.status).toBe(200);
+    const data = me.body!.data as { roles: string[]; permissions: string[] };
+    expect(data.roles).toContain('super_admin');
+    expect(data.permissions.length).toBe(19);
+  });
+
+  it('every GET endpoint without path params answers without a server error', async () => {
+    const failures: string[] = [];
+    for (const r of ROUTES) {
+      if (r.method !== 'GET' || r.pattern.includes(':')) continue;
+      const res = await call('GET', r.pattern, adminToken);
+      if (res.status >= 500)
+        failures.push(
+          `${r.pattern} → ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`,
+        );
+    }
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  it('GET endpoints with params resolve against seeded rows', async () => {
+    const products = await call('GET', '/products');
+    const list = products.body!.data as { slug: string; id: string }[];
+    expect(list.length).toBeGreaterThan(0);
+    const failures: string[] = [];
+    for (const path of [
+      `/products/${list[0]!.slug}`,
+      `/admin/products/${list[0]!.id}`,
+      '/admin/r/coupons/meta',
+      '/admin/r/coupons',
+      '/admin/r/banners',
+      '/admin/r/faqs',
+      '/admin/settings/store',
+    ]) {
+      const res = await call('GET', path, adminToken);
+      if (res.status >= 400)
+        failures.push(
+          `${path} → ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`,
+        );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('customer: sign up → cart → checkout → slip → admin approves', async () => {
+    const b = browser();
+    const signUp = await b.auth.signUp({
+      email: 'buyer@test.local',
+      password: 'buyer-pass-1',
+      options: { data: { display_name: 'Buyer' } },
+    });
+    expect(signUp.error).toBeNull();
+    const token = signUp.data.session!.access_token;
+
+    const detail = await call(
+      'GET',
+      `/products/${((await call('GET', '/products')).body!.data as { slug: string }[])[0]!.slug}`,
+    );
+    const product = detail.body!.data as {
+      variants: { id: string; available: number | null }[];
+      requires_uid: boolean;
+    };
+    const variant = product.variants[0]!;
+    const add = await call('POST', '/cart', token, {
+      variant_id: variant.id,
+      quantity: 1,
+      ...(product.requires_uid ? { player_uid: '123456789' } : {}),
+    });
+    expect(add.status, JSON.stringify(add.body)).toBeLessThan(300);
+
+    const order = await call('POST', '/orders', token, {
+      payment_method: 'bank_transfer',
+      email: 'buyer@test.local',
+      accept_terms: true,
+      idempotency_key: crypto.randomUUID(),
+    });
+    expect(order.status, JSON.stringify(order.body)).toBeLessThan(300);
+    const created = order.body!.data as Record<string, unknown>;
+    const mine = await call('GET', '/orders', token);
+    const orders = mine.body!.data as { id: string; payment_id?: string }[];
+    expect(orders.length).toBe(1);
+    const view = await call('GET', `/orders/${orders[0]!.id}`, token);
+    expect(view.status, JSON.stringify(view.body)).toBe(200);
+    const o = view.body!.data as {
+      amount_satang: number;
+      payments?: { id: string }[];
+      payment?: { id: string };
+    };
+    const paymentId =
+      (created.payment_id as string | undefined) ??
+      o.payment?.id ??
+      o.payments?.[0]?.id;
+    expect(paymentId, JSON.stringify({ created, o })).toBeTruthy();
+
+    // slip: API signs an upload URL, the browser uploads straight to storage, then submits
+    const up = await call('POST', '/payments/slips/upload', token, {
+      payment_id: paymentId,
+      content_type: 'image/png',
+    });
+    expect(up.status, JSON.stringify(up.body)).toBe(201);
+    const { path, token: uploadToken } = up.body!.data as {
+      path: string;
+      token: string;
+    };
+    const png = new Blob([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])], {
+      type: 'image/png',
+    });
+    const uploaded = await b.storage
+      .from('payment-slips')
+      .uploadToSignedUrl(path, uploadToken, png, { contentType: 'image/png' });
+    expect(uploaded.error).toBeNull();
+    const submit = await call('POST', '/payments/slips', token, {
+      payment_id: paymentId,
+      storage_path: path,
+      declared_amount_satang: o.amount_satang,
+    });
+    expect(submit.status, JSON.stringify(submit.body)).toBe(201);
+
+    // admin sees it in the queue, opens the image, approves
+    const queue = await call('GET', '/admin/payments/slips', adminToken);
+    const slips = queue.body!.data as { id: string; storage_path: string }[];
+    expect(slips.length).toBe(1);
+    const signed = await call('POST', '/admin/payments/slips/url', adminToken, {
+      path: slips[0]!.storage_path,
+    });
+    const signedUrl = signed.body!.data as {
+      url?: string;
+      signed_url?: string;
+      signedUrl?: string;
+    };
+    const href = String(
+      signedUrl.url ?? signedUrl.signed_url ?? signedUrl.signedUrl ?? signedUrl,
+    );
+    const img = await handleLocalSupabase(new Request(href), false);
+    expect(img.status).toBe(200);
+    expect((await img.arrayBuffer()).byteLength).toBe(7);
+    const review = await call(
+      'POST',
+      '/admin/payments/slips/review',
+      adminToken,
+      { slip_id: slips[0]!.id, decision: 'approve' },
+    );
+    expect(review.status, JSON.stringify(review.body)).toBeLessThan(300);
+    const after = await call('GET', `/orders/${orders[0]!.id}`, token);
+    expect((after.body!.data as { status: string }).status).not.toBe('pending');
+  });
+
+  it('admin writes: FAQ, store settings, new product with a variant, archive', async () => {
+    const faq = await call('POST', '/admin/r/faqs', adminToken, {
+      question: 'ทดสอบ?',
+      answer: 'ได้',
+    });
+    expect(faq.status, JSON.stringify(faq.body)).toBe(201);
+    const faqId = (faq.body!.data as { id: string }).id;
+    const edit = await call('PATCH', `/admin/r/faqs/${faqId}`, adminToken, {
+      question: 'แก้แล้ว?',
+      answer: 'ได้',
+    });
+    expect(edit.status, JSON.stringify(edit.body)).toBe(200);
+    expect(
+      (await call('DELETE', `/admin/r/faqs/${faqId}`, adminToken)).status,
+    ).toBe(204);
+
+    const store = await call('PUT', '/admin/settings/store', adminToken, {
+      name: 'ร้านทดสอบ',
+      tagline: 'tag',
+      logo_path: null,
+      favicon_path: null,
+    });
+    expect(store.status, JSON.stringify(store.body)).toBe(200);
+    const pub = await call('GET', '/storefront/settings');
+    expect(JSON.stringify(pub.body)).toContain('ร้านทดสอบ');
+
+    const cats = (await call('GET', '/categories')).body!.data as {
+      id: string;
+    }[];
+    const created = await call('POST', '/admin/products', adminToken, {
+      category_id: cats[0]!.id,
+      slug: 'test-product',
+      name: 'สินค้าทดสอบ',
+      status: 'active',
+      variants: [VARIANT],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const id = (created.body!.data as { id: string }).id;
+    expect((await call('GET', '/products/test-product')).status).toBe(200);
+    expect(
+      (await call('DELETE', `/admin/products/${id}`, adminToken)).status,
+    ).toBe(204);
+  });
+
+  it('members: admin edits info and password, bans and unbans', async () => {
+    const b = browser();
+    const su = await b.auth.signUp({
+      email: 'member@test.local',
+      password: 'member-pass-1',
+    });
+    expect(su.error).toBeNull();
+    const id = su.data.user!.id;
+
+    const list = await call(
+      'GET',
+      '/admin/customers?q=member@test',
+      adminToken,
+    );
+    const rows = list.body!.data as {
+      id: string;
+      email: string;
+      balance_satang: number;
+      total_spent_satang: number;
+    }[];
+    expect(rows.map((r) => r.id)).toContain(id);
+    expect(rows[0]!.email).toBe('member@test.local');
+
+    const edit = await call('PATCH', `/admin/customers/${id}`, adminToken, {
+      display_name: 'สมาชิกใหม่',
+      email: 'member2@test.local',
+      phone: '0812345678',
+    });
+    expect(edit.status, JSON.stringify(edit.body)).toBe(200);
+    const pw = await call(
+      'POST',
+      `/admin/customers/${id}/password`,
+      adminToken,
+      { password: 'NewPass12345' },
+    );
+    expect(pw.status, JSON.stringify(pw.body)).toBe(200);
+    expect(
+      (
+        await browser().auth.signInWithPassword({
+          email: 'member2@test.local',
+          password: 'member-pass-1',
+        })
+      ).error,
+    ).not.toBeNull();
+    const ok = await browser().auth.signInWithPassword({
+      email: 'member2@test.local',
+      password: 'NewPass12345',
+    });
+    expect(ok.error).toBeNull();
+    const token = ok.data.session!.access_token;
+
+    const ban = await call('POST', `/admin/customers/${id}/ban`, adminToken, {
+      reason: 'ทดสอบระงับ',
+    });
+    expect(ban.status, JSON.stringify(ban.body)).toBe(200);
+    expect((await call('GET', '/wallet', token)).status).toBe(401); // token ใช้ไม่ได้แล้ว
+    expect(
+      (
+        await browser().auth.signInWithPassword({
+          email: 'member2@test.local',
+          password: 'NewPass12345',
+        })
+      ).error?.message,
+    ).toMatch(/banned/i);
+    const banned = await call(
+      'GET',
+      '/admin/customers?status=banned',
+      adminToken,
+    );
+    expect((banned.body!.data as { id: string }[]).map((r) => r.id)).toContain(
+      id,
+    );
+
+    expect(
+      (await call('POST', `/admin/customers/${id}/unban`, adminToken)).status,
+    ).toBe(200);
+    expect(
+      (
+        await browser().auth.signInWithPassword({
+          email: 'member2@test.local',
+          password: 'NewPass12345',
+        })
+      ).error,
+    ).toBeNull();
+    // บัญชีแอดมินเองแก้จากหน้าสมาชิกไม่ได้
+    const me = (await call('GET', '/me', adminToken)).body!.data as {
+      userId: string;
+    };
+    expect(
+      (
+        await call('POST', `/admin/customers/${me.userId}/ban`, adminToken, {
+          reason: 'ทดสอบ',
+        })
+      ).status,
+    ).toBe(422);
+  });
+
+  it('wallet: top up with a slip → admin approves → pay an order from the balance', async () => {
+    const b = browser();
+    const su = await b.auth.signUp({
+      email: 'wallet@test.local',
+      password: 'wallet-pass-1',
+    });
+    const token = su.data.session!.access_token;
+    const id = su.data.user!.id;
+
+    const up = await call('POST', '/wallet/topups/upload', token, {
+      content_type: 'image/png',
+    });
+    expect(up.status, JSON.stringify(up.body)).toBe(201);
+    const { path, token: uploadToken } = up.body!.data as {
+      path: string;
+      token: string;
+    };
+    const png = new Blob([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 9])], {
+      type: 'image/png',
+    });
+    expect(
+      (
+        await b.storage
+          .from('payment-slips')
+          .uploadToSignedUrl(path, uploadToken, png, {
+            contentType: 'image/png',
+          })
+      ).error,
+    ).toBeNull();
+    const topup = await call('POST', '/wallet/topups', token, {
+      amount_satang: 50000,
+      storage_path: path,
+    });
+    expect(topup.status, JSON.stringify(topup.body)).toBe(201);
+
+    const queue = await call('GET', '/admin/wallet/topups', adminToken);
+    const items = queue.body!.data as { id: string; user: { email: string } }[];
+    const mine = items.find((t) => t.user.email === 'wallet@test.local')!;
+    expect(mine).toBeTruthy();
+    expect(
+      (
+        await call('POST', '/admin/wallet/topups/review', adminToken, {
+          topup_id: mine.id,
+          decision: 'approve',
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call('POST', '/admin/wallet/topups/review', adminToken, {
+          topup_id: mine.id,
+          decision: 'approve',
+        })
+      ).status,
+    ).toBe(409);
+
+    // admin adjust
+    const adj = await call(
+      'POST',
+      `/admin/customers/${id}/balance`,
+      adminToken,
+      { delta_satang: -10000, note: 'ทดสอบหัก' },
+    );
+    expect(adj.status, JSON.stringify(adj.body)).toBe(200);
+    expect((adj.body!.data as { balance_satang: number }).balance_satang).toBe(
+      40000,
+    );
+
+    // buy with wallet
+    const detail = await call('GET', '/products/test-wallet-product');
+    expect(detail.status).toBe(404);
+    const cats = (await call('GET', '/categories')).body!.data as {
+      id: string;
+    }[];
+    const created = await call('POST', '/admin/products', adminToken, {
+      category_id: cats[0]!.id,
+      slug: 'test-wallet-product',
+      name: 'สินค้าทดสอบกระเป๋า',
+      status: 'active',
+      variants: [{ ...VARIANT, code: 'w1', sale_price_satang: 30000 }],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const product = (await call('GET', '/products/test-wallet-product')).body!
+      .data as { variants: { id: string }[] };
+    expect(
+      (
+        await call('POST', '/cart', token, {
+          variant_id: product.variants[0]!.id,
+          quantity: 1,
+        })
+      ).status,
+    ).toBeLessThan(300);
+    const order = await call('POST', '/orders', token, {
+      payment_method: 'wallet',
+      email: 'wallet@test.local',
+      accept_terms: true,
+      idempotency_key: crypto.randomUUID(),
+    });
+    expect(order.status, JSON.stringify(order.body)).toBeLessThan(300);
+    expect((order.body!.data as { next: { type: string } }).next.type).toBe(
+      'paid',
+    );
+    const wallet = (await call('GET', '/wallet', token)).body!.data as {
+      balance_satang: number;
+      transactions: { reason: string }[];
+    };
+    expect(wallet.balance_satang).toBe(10000);
+    expect(wallet.transactions.map((t) => t.reason)).toEqual([
+      'purchase',
+      'adjust',
+      'topup',
+    ]);
+
+    // not enough balance → error, order cancelled, cart kept
+    expect(
+      (
+        await call('POST', '/cart', token, {
+          variant_id: product.variants[0]!.id,
+          quantity: 1,
+        })
+      ).status,
+    ).toBeLessThan(300);
+    const poor = await call('POST', '/orders', token, {
+      payment_method: 'wallet',
+      email: 'wallet@test.local',
+      accept_terms: true,
+      idempotency_key: crypto.randomUUID(),
+    });
+    expect(poor.status).toBe(409);
+    expect(
+      ((await call('GET', '/cart', token)).body!.data as { count: number })
+        .count,
+    ).toBe(1);
+    expect(
+      (
+        (await call('GET', '/wallet', token)).body!.data as {
+          balance_satang: number;
+        }
+      ).balance_satang,
+    ).toBe(10000);
+  });
+
+  it('products: toggle on sale / hidden, per-package toggle', async () => {
+    const cats = (await call('GET', '/categories')).body!.data as {
+      id: string;
+    }[];
+    const created = await call('POST', '/admin/products', adminToken, {
+      category_id: cats[0]!.id,
+      slug: 'toggle-product',
+      name: 'สินค้าเปิดปิด',
+      status: 'active',
+      variants: [
+        VARIANT,
+        { ...VARIANT, code: 'm3', name: '3 เดือน', sale_price_satang: 25000 },
+      ],
+    });
+    const id = (created.body!.data as { id: string }).id;
+    expect((await call('GET', '/products/toggle-product')).status).toBe(200);
+
+    const hide = await call(
+      'PATCH',
+      `/admin/products/${id}/status`,
+      adminToken,
+      { status: 'draft' },
+    );
+    expect(hide.status, JSON.stringify(hide.body)).toBe(200);
+    expect((await call('GET', '/products/toggle-product')).status).toBe(404);
+    expect(
+      (
+        await call('PATCH', `/admin/products/${id}/status`, adminToken, {
+          status: 'archived',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await call('PATCH', `/admin/products/${id}/status`, adminToken, {
+          status: 'active',
+        })
+      ).status,
+    ).toBe(200);
+
+    const detail = (await call('GET', `/admin/products/${id}`, adminToken))
+      .body!.data as { variants: { id: string }[] };
+    const off = await call(
+      'PATCH',
+      `/admin/variants/${detail.variants[0]!.id}`,
+      adminToken,
+      { active: false },
+    );
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    const pub = (await call('GET', '/products/toggle-product')).body!.data as {
+      variants: { id: string }[];
+    };
+    expect(pub.variants.map((v) => v.id)).not.toContain(detail.variants[0]!.id);
+  });
+
+  it('categories: hide / show from the list switch hides the category and its products', async () => {
+    const cats = (await call('GET', '/categories')).body!.data as {
+      id: string;
+      slug: string;
+    }[];
+    const cat = cats[0]!;
+    const inCat = (
+      (await call('GET', `/products?category=${cat.slug}`)).body!.data as {
+        slug: string;
+      }[]
+    )[0]!;
+    expect(inCat).toBeTruthy();
+
+    const hide = await call(
+      'PATCH',
+      `/admin/r/categories/${cat.id}/toggle`,
+      adminToken,
+      { field: 'active', value: false },
+    );
+    expect(hide.status, JSON.stringify(hide.body)).toBe(200);
+    expect(
+      ((await call('GET', '/categories')).body!.data as { id: string }[]).map(
+        (c) => c.id,
+      ),
+    ).not.toContain(cat.id);
+    const all = (await call('GET', '/products')).body!.data as {
+      slug: string;
+      cat?: unknown;
+    }[];
+    expect(all.map((p) => p.slug)).not.toContain(inCat.slug);
+    expect(all[0]).not.toHaveProperty('cat');
+    expect((await call('GET', `/products/${inCat.slug}`)).status).toBe(404);
+
+    // ฟิลด์ที่ไม่ได้ตั้งเป็นสวิตช์ หรือค่าไม่ใช่ boolean → 400
+    expect(
+      (
+        await call(
+          'PATCH',
+          `/admin/r/categories/${cat.id}/toggle`,
+          adminToken,
+          { field: 'name', value: false },
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await call(
+          'PATCH',
+          `/admin/r/categories/${cat.id}/toggle`,
+          adminToken,
+          { field: 'active', value: 'no' },
+        )
+      ).status,
+    ).toBe(400);
+
+    expect(
+      (
+        await call(
+          'PATCH',
+          `/admin/r/categories/${cat.id}/toggle`,
+          adminToken,
+          { field: 'active', value: true },
+        )
+      ).status,
+    ).toBe(200);
+    expect((await call('GET', `/products/${inCat.slug}`)).status).toBe(200);
+  });
+
+  it('images: logo and banner uploads replace and delete the old file', async () => {
+    const b = browser();
+    const webp = () =>
+      new Blob([Uint8Array.from([0x52, 0x49, 0x46, 0x46, 1, 2])], {
+        type: 'image/webp',
+      });
+    const exists = async (path: string) =>
+      (
+        await handleLocalSupabase(
+          new Request(
+            `${localSupabaseUrl()}/storage/v1/object/public/product-images/${path}`,
+          ),
+          false,
+        )
+      ).status === 200;
+    async function upload(kind: string) {
+      const res = await call('POST', '/admin/uploads', adminToken, {
+        kind,
+        content_type: 'image/webp',
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      const { path, token } = res.body!.data as { path: string; token: string };
+      expect(
+        (
+          await b.storage
+            .from('product-images')
+            .uploadToSignedUrl(path, token, webp(), {
+              contentType: 'image/webp',
+            })
+        ).error,
+      ).toBeNull();
+      return path;
+    }
+    const store = (logo: string | null) =>
+      call('PUT', '/admin/settings/store', adminToken, {
+        name: 'ร้าน',
+        tagline: 't',
+        logo_path: logo,
+        favicon_path: null,
+      });
+
+    const logo1 = await upload('branding');
+    expect(logo1).toMatch(/^branding\//);
+    expect((await store(logo1)).status).toBe(200);
+    const logo2 = await upload('branding');
+    expect((await store(logo2)).status).toBe(200);
+    expect(await exists(logo1)).toBe(false);
+    expect(await exists(logo2)).toBe(true);
+
+    const img1 = await upload('banner');
+    const banner = await call('POST', '/admin/r/banners', adminToken, {
+      title: 'โปร',
+      placement: 'hero',
+      image_path: img1,
+    });
+    expect(banner.status, JSON.stringify(banner.body)).toBe(201);
+    const bannerId = (banner.body!.data as { id: string }).id;
+    const img2 = await upload('banner');
+    expect(
+      (
+        await call('PATCH', `/admin/r/banners/${bannerId}`, adminToken, {
+          title: 'โปร',
+          placement: 'hero',
+          image_path: img2,
+        })
+      ).status,
+    ).toBe(200);
+    expect(await exists(img1)).toBe(false);
+    expect(
+      (await call('DELETE', `/admin/r/banners/${bannerId}`, adminToken)).status,
+    ).toBe(204);
+    expect(await exists(img2)).toBe(false);
+  });
+
+  it('timeline, stats and the new settings (theme, effects, contact channels)', async () => {
+    const feed = await call('GET', '/storefront/activity?limit=50');
+    expect(feed.status, JSON.stringify(feed.body)).toBe(200);
+    const items = feed.body!.data as {
+      kind: string;
+      actor_masked: string | null;
+      title: string;
+    }[];
+    const purchases = items.filter((i) => i.kind === 'purchase');
+    expect(purchases.length).toBeGreaterThan(0);
+    for (const p of purchases) expect(p.actor_masked).toMatch(/\*\*\*/);
+    expect(items.some((i) => i.kind === 'product_new')).toBe(true);
+
+    const stats = await call('GET', '/storefront/stats');
+    expect((stats.body!.data as { members: number }).members).toBeGreaterThan(
+      1,
+    );
+
+    const theme = await call('PUT', '/admin/settings/theme', adminToken, {
+      preset: 'night',
+      primary: '#8b5cf6',
+      accent: '#22d3ee',
+      background: '#0f0d17',
+      mode: 'dark',
+      radius: 1,
+    });
+    expect(theme.status, JSON.stringify(theme.body)).toBe(200);
+    const effects = await call('PUT', '/admin/settings/effects', adminToken, {
+      enabled: true,
+      allow_customer: true,
+      schedule: [
+        { effect: 'snow', from: '12-01', to: '12-31', label: 'หน้าหนาว' },
+      ],
+    });
+    expect(effects.status, JSON.stringify(effects.body)).toBe(200);
+    expect(
+      (
+        await call('PUT', '/admin/settings/effects', adminToken, {
+          enabled: true,
+          allow_customer: true,
+          schedule: [
+            { effect: 'snow', from: '13-01', to: '12-31', label: 'x' },
+          ],
+        })
+      ).status,
+    ).toBe(400);
+    const contact = await call('PUT', '/admin/settings/contact', adminToken, {
+      hours: 'ทุกวัน',
+      floating: true,
+      channels: [
+        {
+          type: 'line',
+          label: 'LINE',
+          value: 'https://line.me/R/ti/p/@shop',
+          enabled: true,
+        },
+        {
+          type: 'discord',
+          label: 'Discord',
+          value: 'https://discord.gg/abc',
+          icon: 'discord',
+          enabled: true,
+        },
+      ],
+    });
+    expect(contact.status, JSON.stringify(contact.body)).toBe(200);
+    const pub = (await call('GET', '/storefront/settings')).body!
+      .data as Record<
+      string,
+      { mode?: string; schedule?: unknown[]; channels?: unknown[] }
+    >;
+    expect(pub.theme!.mode).toBe('dark');
+    expect(pub.effects!.schedule).toHaveLength(1);
+    expect(pub.contact!.channels).toHaveLength(2);
+    const sections = (await call('GET', '/storefront/sections')).body!.data as {
+      key: string;
+    }[];
+    expect(sections.map((s) => s.key)).toEqual(
+      expect.arrayContaining([
+        'live_ticker',
+        'shop_stats',
+        'activity_timeline',
+      ]),
+    );
+  });
+
+  it('visibility: features off block the API, maintenance pauses orders, reviews reply / pin / hide', async () => {
+    const { db } = await import('../supabase.service');
+    const features = (await call('GET', '/admin/settings/features', adminToken))
+      .body!.data as Record<string, boolean>;
+    expect(features.wallet).toBe(true); // migration เติมคีย์ใหม่ให้ร้านเดิม
+
+    const off = await call('PUT', '/admin/settings/features', adminToken, {
+      ...features,
+      coupons: false,
+      reviews: false,
+      order_lookup: false,
+    });
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    const coupon = await call('POST', '/coupons/preview', undefined, {
+      code: 'X',
+      subtotal_satang: 1000,
+    });
+    expect(coupon.status).toBe(403);
+    expect(coupon.body!.error!.code).toBe('feature_disabled');
+    expect(
+      (
+        await call('POST', '/orders/lookup', undefined, {
+          order_no: 'X',
+          email: 'a@b.co',
+        })
+      ).status,
+    ).toBe(403);
+    expect((await call('GET', '/reviews')).body!.data).toEqual([]);
+    expect(
+      (await call('PUT', '/admin/settings/features', adminToken, features))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await call('POST', '/coupons/preview', undefined, {
+          code: 'X',
+          subtotal_satang: 1000,
+        })
+      ).status,
+    ).not.toBe(403);
+
+    // งดรับออเดอร์ → checkout 409 orders_paused
+    const m = await call('PUT', '/admin/settings/maintenance', adminToken, {
+      enabled: false,
+      message: '',
+      orders_paused: true,
+      orders_message: 'พักร้าน 1 วัน',
+    });
+    expect(m.status, JSON.stringify(m.body)).toBe(200);
+    const su = await browser().auth.signUp({
+      email: 'paused@test.local',
+      password: 'paused-pass-1',
+    });
+    const token = su.data.session!.access_token;
+    const products = (await call('GET', '/products')).body!.data as {
+      slug: string;
+    }[];
+    const p = (await call('GET', `/products/${products[0]!.slug}`)).body!
+      .data as { requires_uid?: boolean; variants: { id: string }[] };
+    await call('POST', '/cart', token, {
+      variant_id: p.variants[0]!.id,
+      quantity: 1,
+      ...(p.requires_uid ? { player_uid: '123456789' } : {}),
+    });
+    const paused = await call('POST', '/orders', token, {
+      payment_method: 'bank_transfer',
+      email: 'paused@test.local',
+      accept_terms: true,
+      idempotency_key: crypto.randomUUID(),
+    });
+    expect(paused.status).toBe(409);
+    expect(paused.body!.error!.message).toBe('พักร้าน 1 วัน');
+    expect(
+      (
+        await call('PUT', '/admin/settings/maintenance', adminToken, {
+          enabled: false,
+          message: '',
+          orders_paused: false,
+          orders_message: '',
+        })
+      ).status,
+    ).toBe(200);
+
+    // รีวิว: ตอบกลับ ปักหมุด ซ่อน/แสดง
+    const { data: item } = await db()
+      .from('order_items')
+      .select('id, variant:product_variants(product_id), order:orders(user_id)')
+      .limit(1)
+      .single();
+    const it2 = item as unknown as {
+      id: string;
+      variant: { product_id: string };
+      order: { user_id: string };
+    };
+    const { data: rv } = await db()
+      .from('reviews')
+      .insert({
+        order_item_id: it2.id,
+        product_id: it2.variant.product_id,
+        user_id: it2.order.user_id,
+        rating: 5,
+        body: 'ดีมาก',
+        status: 'published',
+      })
+      .select('id')
+      .single();
+    const id = (rv as { id: string }).id;
+    expect(
+      (
+        await call('POST', `/admin/reviews/${id}/reply`, adminToken, {
+          reply: 'ขอบคุณค่ะ',
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call('PATCH', `/admin/reviews/${id}/pin`, adminToken, {
+          pinned: true,
+        })
+      ).status,
+    ).toBe(200);
+    const pub = (await call('GET', '/reviews')).body!.data as {
+      id: string;
+      reply: string;
+      pinned: boolean;
+    }[];
+    expect(pub[0]).toMatchObject({ id, reply: 'ขอบคุณค่ะ', pinned: true });
+    expect(
+      (
+        await call('PATCH', `/admin/reviews/${id}/visibility`, adminToken, {
+          status: 'rejected',
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      ((await call('GET', '/reviews')).body!.data as { id: string }[]).map(
+        (r) => r.id,
+      ),
+    ).not.toContain(id);
+    const hidden = (
+      await call('GET', '/admin/reviews?status=rejected', adminToken)
+    ).body!.data as { id: string; pinned: boolean }[];
+    expect(hidden.find((r) => r.id === id)?.pinned).toBe(false);
+    expect(
+      (
+        await call('PATCH', `/admin/reviews/${id}/visibility`, adminToken, {
+          status: 'published',
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it('worklist: made-to-order, pre-order queue auto-fulfils on restock, low stock — handled items drop off', async () => {
+    type Section = {
+      key: string;
+      total: number;
+      items: { id: string; href: string; status: string; title: string }[];
+    };
+    const work = async () =>
+      (await call('GET', '/admin/worklist', adminToken)).body!
+        .data as Section[];
+    const sec = (list: Section[], key: string) =>
+      list.find((x) => x.key === key)!;
+    const counts = async () =>
+      (await call('GET', '/admin/worklist/counts', adminToken)).body!
+        .data as { made_to_order: number; preorder: number };
+    const before = await counts();
+
+    const su = await browser().auth.signUp({
+      email: 'work@test.local',
+      password: 'work-pass-123',
+    });
+    const token = su.data.session!.access_token;
+    expect((await call('GET', '/admin/worklist', token)).status).toBe(403); // ลูกค้าไม่เห็น
+    await call(
+      'POST',
+      `/admin/customers/${su.data.user!.id}/balance`,
+      adminToken,
+      { delta_satang: 100000, note: 'ทดสอบ' },
+    );
+
+    const cats = (await call('GET', '/categories')).body!.data as {
+      id: string;
+    }[];
+    const created = await call('POST', '/admin/products', adminToken, {
+      category_id: cats[0]!.id,
+      slug: 'work-product',
+      name: 'สินค้างานค้าง',
+      status: 'active',
+      variants: [
+        {
+          code: 'mto',
+          name: 'สั่งทำ',
+          sale_price_satang: 5000,
+          delivery_mode: 'manual',
+          sale_type: 'made_to_order',
+          lead_days_min: 1,
+          lead_days_max: 3,
+        },
+        {
+          code: 'pre',
+          name: 'พรีออเดอร์',
+          sale_price_satang: 5000,
+          delivery_mode: 'inventory',
+          sale_type: 'preorder',
+          lead_days_max: 7,
+        },
+        {
+          code: 'low',
+          name: 'ใกล้หมด',
+          sale_price_satang: 5000,
+          delivery_mode: 'manual',
+          stock_counter: 2,
+          low_stock_threshold: 3,
+        },
+      ],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(
+      (
+        await call('POST', '/admin/products', adminToken, {
+          category_id: cats[0]!.id,
+          slug: 'bad-lead',
+          name: 'x',
+          status: 'draft',
+          variants: [{ ...VARIANT, lead_days_min: 5, lead_days_max: 1 }],
+        })
+      ).status,
+    ).toBe(400);
+
+    const detail = (await call('GET', '/products/work-product')).body!.data as {
+      variants: {
+        id: string;
+        code: string;
+        sale_type: string;
+        available: number | null;
+      }[];
+    };
+    const v = Object.fromEntries(detail.variants.map((x) => [x.code, x]));
+    expect(v.pre!.sale_type).toBe('preorder');
+    expect(v.pre!.available).toBe(0);
+    const listed = (await call('GET', '/products')).body!.data as {
+      slug: string;
+      sale_badge: string | null;
+    }[];
+    expect(listed.find((p) => p.slug === 'work-product')?.sale_badge).toBe(
+      'preorder',
+    );
+
+    // พรีออเดอร์ของหมดก็สั่งได้ · สั่งทำไม่ใช้สต๊อก
+    for (const id of [v.mto!.id, v.pre!.id])
+      expect(
+        (await call('POST', '/cart', token, { variant_id: id, quantity: 1 }))
+          .status,
+      ).toBeLessThan(300);
+    const order = await call('POST', '/orders', token, {
+      payment_method: 'wallet',
+      email: 'work@test.local',
+      accept_terms: true,
+      idempotency_key: crypto.randomUUID(),
+    });
+    expect(order.status, JSON.stringify(order.body)).toBeLessThan(300);
+    const orderId = (order.body!.data as { order_id: string }).order_id;
+    const view = (await call('GET', `/admin/orders/${orderId}`, adminToken))
+      .body!.data as {
+      status: string;
+      items: {
+        id: string;
+        delivery_note: string | null;
+        variant?: { code?: string };
+      }[];
+    };
+    expect(view.status).toBe('processing');
+    expect(view.items.map((i) => i.delivery_note).sort()).toEqual([
+      'made_to_order',
+      'preorder',
+    ]);
+
+    let w = await work();
+    const mtoItem = sec(w, 'made_to_order').items.find(
+      (i) => i.href === `/admin/orders/${orderId}`,
+    );
+    expect(mtoItem?.status).toMatch(/กำหนดส่ง/);
+    expect(
+      sec(w, 'preorder').items.find((i) => i.id === v.pre!.id)?.status,
+    ).toMatch(/รอคิว 1 ชิ้น · ต้องเติม 1/);
+    expect(
+      sec(w, 'to_deliver').items.some(
+        (i) =>
+          i.href === `/admin/orders/${orderId}` && /พรีออเดอร์/.test(i.status),
+      ),
+    ).toBe(true);
+    expect(
+      sec(w, 'low_stock').items.find((i) => i.id === v.low!.id)?.status,
+    ).toBe('ใกล้หมด เหลือ 2 · ควรเติม');
+    const mid = await counts();
+    expect(mid.made_to_order).toBe(before.made_to_order + 1);
+    expect(mid.preorder).toBe(before.preorder + 1);
+
+    // ส่งของสั่งทำ → หายจากรายการ
+    const mtoLine = view.items.find(
+      (i) => i.delivery_note === 'made_to_order',
+    )!;
+    expect(
+      (
+        await call(
+          'POST',
+          `/admin/order-items/${mtoLine.id}/deliver`,
+          adminToken,
+          { secret: 'งานสั่งทำ' },
+        )
+      ).status,
+    ).toBe(200);
+    // เติมสต๊อกพรีออเดอร์ → ส่งให้คิวอัตโนมัติ → ออเดอร์ส่งครบ
+    const imp = await call('POST', '/admin/inventory', adminToken, {
+      variant_id: v.pre!.id,
+      rows: [{ secret: 'acc-1' }, { secret: 'acc-2' }],
+    });
+    expect(imp.status, JSON.stringify(imp.body)).toBe(201);
+    expect(imp.body!.data).toMatchObject({ inserted: 2, fulfilled: 1 });
+    expect(
+      (
+        (await call('GET', `/admin/orders/${orderId}`, adminToken)).body!
+          .data as { status: string }
+      ).status,
+    ).toBe('delivered');
+    // เติมตัวนับสต๊อก → หายจากใกล้หมด
+    expect(
+      (
+        await call(
+          'PUT',
+          `/admin/variants/${v.low!.id}/stock-counter`,
+          adminToken,
+          { value: 20 },
+        )
+      ).status,
+    ).toBe(200);
+
+    w = await work();
+    expect(
+      sec(w, 'made_to_order').items.some(
+        (i) => i.href === `/admin/orders/${orderId}`,
+      ),
+    ).toBe(false);
+    expect(sec(w, 'preorder').items.some((i) => i.id === v.pre!.id)).toBe(
+      false,
+    );
+    expect(
+      sec(w, 'to_deliver').items.some(
+        (i) => i.href === `/admin/orders/${orderId}`,
+      ),
+    ).toBe(false);
+    expect(sec(w, 'low_stock').items.some((i) => i.id === v.low!.id)).toBe(
+      false,
+    );
+    expect(
+      sec(w, 'best_sellers').items.some((i) => i.title.includes('สินค้างานค้าง')),
+    ).toBe(true);
+    const after = await counts();
+    expect(after.made_to_order).toBe(before.made_to_order);
+    expect(after.preorder).toBe(before.preorder);
+  });
+
+  it('a browser cannot reach the database or create upload links directly', async () => {
+    const b = browser();
+    const { error } = await b.from('profiles').select('*');
+    expect(error).not.toBeNull();
+    const signed = await b.storage
+      .from('payment-slips')
+      .createSignedUploadUrl('x/y.png');
+    expect(signed.error).not.toBeNull();
+  });
+});

@@ -1,0 +1,641 @@
+import { type Actor, requireActor } from '../../common/guards/actor.guard';
+import { errors, unwrap } from '../../common/http/http';
+import type { SaleType } from '../../database';
+import { db } from '../../database/supabase.service';
+import type { Permission } from '../../shared/validators/access';
+
+/**
+ * รายการงานค้างใน Dashboard — คำนวณสดจากข้อมูลจริงทุกครั้ง จัดการเสร็จแล้วหายเอง (ไม่มีสถานะ "ทำแล้ว" ให้ค้าง)
+ * แต่ละหมวดแสดงเฉพาะพนักงานที่มีสิทธิ์จัดการหมวดนั้น
+ */
+export type WorkTone = 'danger' | 'warning' | 'info' | 'success' | 'neutral';
+export interface WorkItem {
+  id: string;
+  title: string;
+  detail: string | null;
+  href: string;
+  status: string;
+  tone: WorkTone;
+  at: string | null;
+}
+export interface WorkSection {
+  key: WorkSectionKey;
+  title: string;
+  hint: string;
+  icon: string;
+  href: string;
+  total: number;
+  items: WorkItem[];
+}
+export type WorkSectionKey =
+  | 'approvals'
+  | 'to_deliver'
+  | 'made_to_order'
+  | 'preorder'
+  | 'low_stock'
+  | 'stuck_stock'
+  | 'best_sellers';
+
+/** ทีมงานทุกระดับ (มีสิทธิ์หลังบ้านอย่างน้อย 1 อย่าง) */
+function requireStaff(actor: Actor | null) {
+  const a = requireActor(actor);
+  if (a.permissions.size === 0) throw errors.forbidden();
+  return a;
+}
+
+const LIMIT = 8;
+const DAY = 86_400_000;
+const PAID = ['paid', 'processing', 'delivered'];
+
+export interface WorkCounts {
+  slips: number;
+  topups: number;
+  reviews: number;
+  redemptions: number;
+  tickets: number;
+  claims: number;
+  to_deliver: number;
+  made_to_order: number;
+  preorder: number;
+  low_stock: number;
+}
+
+/** ป้ายตัวเลขแต่ละคิว → สิทธิ์ที่ต้องมีจึงเห็น */
+const COUNT_PERMISSION: Record<keyof WorkCounts, Permission> = {
+  slips: 'payments.manage',
+  topups: 'payments.manage',
+  reviews: 'reviews.moderate',
+  redemptions: 'rewards.manage',
+  tickets: 'support.manage',
+  claims: 'support.manage',
+  to_deliver: 'orders.manage',
+  made_to_order: 'orders.manage',
+  preorder: 'orders.manage',
+  low_stock: 'inventory.manage',
+};
+
+const fmtDate = (d: Date) =>
+  d.toLocaleDateString('th-TH', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'Asia/Bangkok',
+  });
+const leadText = (min: number | null, max: number | null) =>
+  min != null && max != null && max !== min
+    ? `${min}–${max} วัน`
+    : max != null || min != null
+      ? `${max ?? min} วัน`
+      : null;
+
+type VariantRow = {
+  id: string;
+  name: string;
+  sale_type: SaleType;
+  delivery_mode: 'inventory' | 'manual' | 'provider';
+  stock_counter: number | null;
+  low_stock_threshold: number;
+  lead_days_min: number | null;
+  lead_days_max: number | null;
+  product: { id: string; name: string; status: string };
+};
+
+type WaitingRow = {
+  id: string;
+  quantity: number;
+  delivery_note: string | null;
+  order_id: string;
+  variant_id: string;
+};
+
+export const worklistService = {
+  /** จำนวนงานค้าง (ป้ายตัวเลขบนเมนู) — คิวที่ไม่มีสิทธิ์เป็น 0 */
+  async counts(actor: Actor | null): Promise<WorkCounts> {
+    const a = requireStaff(actor);
+    const { data, error } = await db().rpc('admin_worklist_counts');
+    if (error) throw error;
+    const row = ((data ?? []) as Record<string, number | string>[])[0] ?? {};
+    return Object.fromEntries(
+      (Object.keys(COUNT_PERMISSION) as (keyof WorkCounts)[]).map((k) => [
+        k,
+        a.permissions.has(COUNT_PERMISSION[k]) ? Number(row[k] ?? 0) : 0,
+      ]),
+    ) as unknown as WorkCounts;
+  },
+
+  async list(actor: Actor | null): Promise<WorkSection[]> {
+    const a = requireStaff(actor);
+    const can = (p: Permission) => a.permissions.has(p);
+    const needStock = can('inventory.manage') || can('products.manage');
+    const needSales = needStock || can('reports.read');
+
+    const [approvals, waiting, variants, sales] = await Promise.all([
+      approvalItems(can),
+      can('orders.manage') || can('products.manage')
+        ? waitingItems()
+        : Promise.resolve(null),
+      needStock ? stockVariants() : Promise.resolve(null),
+      needSales ? recentSales(30) : Promise.resolve(null),
+    ]);
+
+    const sections: WorkSection[] = [];
+    if (approvals.allowed)
+      sections.push({
+        key: 'approvals',
+        title: 'รออนุมัติ',
+        hint: 'สลิป เติมเงิน รีวิว แลกรางวัล เคลม',
+        icon: 'shield-check',
+        href: '/admin/payments',
+        total: approvals.items.length,
+        items: approvals.items.slice(0, LIMIT * 2),
+      });
+
+    if (waiting && can('orders.manage')) {
+      const mto = waiting.items.filter((w) => w.note === 'made_to_order');
+      const rest = waiting.items.filter((w) => w.note !== 'made_to_order');
+      sections.push({
+        key: 'to_deliver',
+        title: 'รอส่งมอบ',
+        hint: 'ออเดอร์ชำระแล้วที่ยังส่งไม่ครบ',
+        icon: 'package',
+        href: '/admin/orders?status=processing',
+        total: rest.length,
+        items: rest.slice(0, LIMIT).map((w) => w.item),
+      });
+      sections.push({
+        key: 'made_to_order',
+        title: 'สินค้าสั่งทำ',
+        hint: 'เรียงตามกำหนดส่ง · แดง = เลยกำหนด',
+        icon: 'wrench',
+        href: '/admin/orders?status=processing',
+        total: mto.length,
+        items: mto
+          .sort((x, y) => x.due - y.due)
+          .slice(0, LIMIT)
+          .map((w) => w.item),
+      });
+    }
+
+    if (variants) {
+      const avail = (v: VariantRow) =>
+        v.delivery_mode === 'inventory'
+          ? (variants.available.get(v.id) ?? 0)
+          : v.stock_counter;
+      const productHref = (v: VariantRow) => `/admin/products/${v.product.id}`;
+      const sellable = variants.rows.filter((v) =>
+        ['active', 'out_of_stock'].includes(v.product.status),
+      );
+
+      if (can('products.manage') || can('orders.manage')) {
+        const queue = new Map<string, number>();
+        for (const w of waiting?.raw ?? [])
+          if (w.delivery_note === 'preorder')
+            queue.set(
+              w.variant_id,
+              (queue.get(w.variant_id) ?? 0) + w.quantity,
+            );
+        const pre = sellable
+          .filter(
+            (v) => v.sale_type === 'preorder' && (queue.get(v.id) ?? 0) > 0,
+          )
+          .sort((x, y) => (queue.get(y.id) ?? 0) - (queue.get(x.id) ?? 0));
+        sections.push({
+          key: 'preorder',
+          title: 'สินค้าพรีออเดอร์',
+          hint: 'ลูกค้ารอคิว · เติมสต๊อกแล้วระบบส่งให้ตามลำดับเอง',
+          icon: 'history',
+          href: '/admin/inventory',
+          total: pre.length,
+          items: pre.slice(0, LIMIT).map((v) => {
+            const need = queue.get(v.id) ?? 0;
+            const have = avail(v) ?? 0;
+            return {
+              id: v.id,
+              title: `${v.product.name} · ${v.name}`,
+              detail: `ของในสต๊อก ${have} · ${leadText(v.lead_days_min, v.lead_days_max) ? `แจ้งลูกค้า ${leadText(v.lead_days_min, v.lead_days_max)}` : 'ยังไม่ได้ตั้งระยะเวลา'}`,
+              href: productHref(v),
+              status: `รอคิว ${need} ชิ้น · ต้องเติม ${Math.max(need - have, 0)}`,
+              tone: have >= need ? 'info' : 'warning',
+              at: null,
+            };
+          }),
+        });
+      }
+
+      if (can('inventory.manage')) {
+        const low = sellable
+          .filter((v) => v.sale_type !== 'made_to_order')
+          .map((v) => ({ v, n: avail(v) }))
+          .filter(
+            (x): x is { v: VariantRow; n: number } =>
+              x.n !== null && x.n <= x.v.low_stock_threshold,
+          )
+          .sort((x, y) => x.n - y.n);
+        sections.push({
+          key: 'low_stock',
+          title: 'สต๊อกใกล้หมด / หมด',
+          hint: 'เติมสต๊อกแล้วหายจากรายการเอง',
+          icon: 'boxes',
+          href: '/admin/inventory',
+          total: low.length,
+          items: low.slice(0, LIMIT).map(({ v, n }) => ({
+            id: v.id,
+            title: `${v.product.name} · ${v.name}`,
+            detail: `แจ้งเตือนเมื่อเหลือ ≤ ${v.low_stock_threshold}${v.sale_type === 'preorder' ? ' · พรีออเดอร์ (ยังขายได้)' : ''}`,
+            href: productHref(v),
+            status: n <= 0 ? 'หมด · เติมด่วน' : `ใกล้หมด เหลือ ${n} · ควรเติม`,
+            tone: n <= 0 && v.sale_type !== 'preorder' ? 'danger' : 'warning',
+            at: null,
+          })),
+        });
+
+        const sold30 = new Set(sales?.map((s) => s.variant_id));
+        const stuck = sellable
+          .filter(
+            (v) =>
+              v.product.status === 'active' && v.sale_type !== 'made_to_order',
+          )
+          .map((v) => ({ v, n: avail(v) }))
+          .filter(
+            (x): x is { v: VariantRow; n: number } =>
+              x.n !== null &&
+              x.n > x.v.low_stock_threshold &&
+              !sold30.has(x.v.id),
+          )
+          .sort((x, y) => y.n - x.n);
+        sections.push({
+          key: 'stuck_stock',
+          title: 'สินค้าค้างสต๊อก',
+          hint: 'มีของแต่ไม่มียอดขาย 30 วัน · ลองจัดโปรหรือคูปอง',
+          icon: 'tag',
+          href: '/admin/r/promotions',
+          total: stuck.length,
+          items: stuck.slice(0, LIMIT).map(({ v, n }) => ({
+            id: v.id,
+            title: `${v.product.name} · ${v.name}`,
+            detail: 'ไม่มียอดขายใน 30 วัน',
+            href: productHref(v),
+            status: `ค้าง ${n} ชิ้น`,
+            tone: 'neutral',
+            at: null,
+          })),
+        });
+      }
+    }
+
+    if (sales && can('reports.read')) {
+      const now = Date.now();
+      const byProduct = new Map<
+        string,
+        { name: string; id: string; week: number; prev: number }
+      >();
+      for (const s of sales) {
+        if (!s.product) continue;
+        const r = byProduct.get(s.product.id) ?? {
+          name: s.product.name,
+          id: s.product.id,
+          week: 0,
+          prev: 0,
+        };
+        const age = now - new Date(s.paid_at).getTime();
+        if (age <= 7 * DAY) r.week += s.quantity;
+        else if (age <= 14 * DAY) r.prev += s.quantity;
+        byProduct.set(s.product.id, r);
+      }
+      const top = [...byProduct.values()]
+        .filter((r) => r.week > 0)
+        .sort((x, y) => y.week - x.week)
+        .slice(0, 5);
+      sections.push({
+        key: 'best_sellers',
+        title: 'สินค้าขายดี 7 วัน',
+        hint: 'เทียบกับ 7 วันก่อนหน้า · ระวังสต๊อกตัวขายดี',
+        icon: 'flame',
+        href: '/admin/reports',
+        total: top.length,
+        items: top.map((r, i) => {
+          const pct = r.prev
+            ? Math.round(((r.week - r.prev) / r.prev) * 100)
+            : null;
+          return {
+            id: r.id,
+            title: `${i + 1}. ${r.name}`,
+            detail: `7 วันก่อนหน้า ${r.prev} ชิ้น`,
+            href: `/admin/products/${r.id}`,
+            status: `ขาย ${r.week} ชิ้น${pct === null ? ' · ใหม่' : ` · ${pct >= 0 ? '↑' : '↓'}${Math.abs(pct)}%`}`,
+            tone: pct === null || pct >= 0 ? 'success' : 'neutral',
+            at: null,
+          };
+        }),
+      });
+    }
+    return sections;
+  },
+};
+
+/* ---------------------------------------------------------------- queries */
+
+async function approvalItems(can: (p: Permission) => boolean) {
+  const items: WorkItem[] = [];
+  const jobs: PromiseLike<void>[] = [];
+  if (can('payments.manage')) {
+    jobs.push(
+      db()
+        .from('payment_slips')
+        .select(
+          'id, declared_amount_satang, created_at, payment:payments(order:orders(order_no, email))',
+        )
+        .eq('status', 'pending')
+        .order('created_at')
+        .limit(LIMIT)
+        .then((r) => {
+          for (const s of (unwrap(r) ?? []) as unknown as {
+            id: string;
+            declared_amount_satang: number | null;
+            created_at: string;
+            payment: {
+              order: { order_no: string; email: string } | null;
+            } | null;
+          }[])
+            items.push({
+              id: `slip-${s.id}`,
+              title: `สลิปชำระเงิน ${s.payment?.order?.order_no ?? ''}`,
+              detail: s.payment?.order?.email ?? null,
+              href: '/admin/payments',
+              status: 'ตรวจสลิป',
+              tone: 'warning',
+              at: s.created_at,
+            });
+        }),
+      db()
+        .from('wallet_topups')
+        .select(
+          'id, amount_satang, created_at, profile:profiles!wallet_topups_user_id_fkey(customer_code, display_name)',
+        )
+        .eq('status', 'pending')
+        .order('created_at')
+        .limit(LIMIT)
+        .then((r) => {
+          for (const t of (unwrap(r) ?? []) as unknown as {
+            id: string;
+            amount_satang: number;
+            created_at: string;
+            profile: {
+              customer_code: string;
+              display_name: string | null;
+            } | null;
+          }[])
+            items.push({
+              id: `topup-${t.id}`,
+              title: `เติมเงิน ฿${(t.amount_satang / 100).toLocaleString('th-TH')}`,
+              detail: [t.profile?.display_name, t.profile?.customer_code]
+                .filter(Boolean)
+                .join(' · '),
+              href: '/admin/wallet',
+              status: 'อนุมัติเติมเงิน',
+              tone: 'warning',
+              at: t.created_at,
+            });
+        }),
+    );
+  }
+  if (can('reviews.moderate'))
+    jobs.push(
+      db()
+        .from('reviews')
+        .select('id, rating, created_at, product:products(name)')
+        .eq('status', 'pending')
+        .order('created_at')
+        .limit(LIMIT)
+        .then((r) => {
+          for (const v of (unwrap(r) ?? []) as unknown as {
+            id: string;
+            rating: number;
+            created_at: string;
+            product: { name: string } | null;
+          }[])
+            items.push({
+              id: `review-${v.id}`,
+              title: `รีวิว ${'★'.repeat(v.rating)} ${v.product?.name ?? ''}`,
+              detail: null,
+              href: '/admin/reviews',
+              status: 'ตรวจรีวิว',
+              tone: 'info',
+              at: v.created_at,
+            });
+        }),
+    );
+  if (can('rewards.manage'))
+    jobs.push(
+      db()
+        .from('redemptions')
+        .select(
+          'id, stars_spent, created_at, reward:rewards(name), customer:profiles(customer_code)',
+        )
+        .eq('status', 'pending')
+        .order('created_at')
+        .limit(LIMIT)
+        .then((r) => {
+          for (const d of (unwrap(r) ?? []) as unknown as {
+            id: string;
+            stars_spent: number;
+            created_at: string;
+            reward: { name: string } | null;
+            customer: { customer_code: string } | null;
+          }[])
+            items.push({
+              id: `redeem-${d.id}`,
+              title: `แลกรางวัล ${d.reward?.name ?? ''}`,
+              detail: `${d.customer?.customer_code ?? ''} · ${d.stars_spent} ดาว`,
+              href: '/admin/redemption',
+              status: 'ส่งของรางวัล',
+              tone: 'info',
+              at: d.created_at,
+            });
+        }),
+    );
+  if (can('support.manage'))
+    jobs.push(
+      db()
+        .from('support_tickets')
+        .select(
+          'id, ticket_no, subject, status, created_at, claim:warranty_claims(id, status)',
+        )
+        .in('status', ['open', 'in_progress'])
+        .order('created_at')
+        .limit(50)
+        .then((r) => {
+          for (const t of (unwrap(r) ?? []) as unknown as {
+            id: string;
+            ticket_no: string;
+            subject: string;
+            status: string;
+            created_at: string;
+            claim:
+              | { id: string; status: string }
+              | { id: string; status: string }[]
+              | null;
+          }[]) {
+            const claim = Array.isArray(t.claim) ? t.claim[0] : t.claim;
+            const claimOpen =
+              claim && ['submitted', 'reviewing'].includes(claim.status);
+            if (!claimOpen && t.status !== 'open') continue;
+            items.push({
+              id: `ticket-${t.id}`,
+              title: `${claimOpen ? 'เคลมสินค้า' : 'แจ้งปัญหา'} ${t.ticket_no}`,
+              detail: t.subject,
+              href: `/admin/support/${t.id}`,
+              status: claimOpen ? 'พิจารณาเคลม' : 'ตอบลูกค้า',
+              tone: claimOpen ? 'danger' : 'warning',
+              at: t.created_at,
+            });
+          }
+        }),
+    );
+  await Promise.all(jobs);
+  items.sort((x, y) => (x.at ?? '').localeCompare(y.at ?? ''));
+  return { allowed: jobs.length > 0, items };
+}
+
+/** รายการที่ชำระแล้วแต่ยังไม่ส่งมอบ (ออเดอร์ processing) */
+async function waitingItems() {
+  const orders = (unwrap(
+    await db()
+      .from('orders')
+      .select('id, order_no, paid_at')
+      .eq('status', 'processing')
+      .order('paid_at')
+      .limit(300),
+  ) ?? []) as { id: string; order_no: string; paid_at: string | null }[];
+  if (!orders.length) return { items: [], raw: [] as WaitingRow[] };
+  const byId = new Map(orders.map((o) => [o.id, o]));
+  const rows = (unwrap(
+    await db()
+      .from('order_items')
+      .select(
+        'id, quantity, delivery_note, order_id, variant_id, variant:product_variants(name, sale_type, lead_days_min, lead_days_max, product:products(name))',
+      )
+      .in(
+        'order_id',
+        orders.map((o) => o.id),
+      )
+      .is('delivered_at', null),
+  ) ?? []) as unknown as (WaitingRow & {
+    variant: {
+      name: string;
+      sale_type: SaleType;
+      lead_days_min: number | null;
+      lead_days_max: number | null;
+      product: { name: string } | null;
+    } | null;
+  })[];
+  const now = Date.now();
+  const items = rows.map((r) => {
+    const o = byId.get(r.order_id)!;
+    const paid = o.paid_at ? new Date(o.paid_at).getTime() : now;
+    const lead = r.variant?.lead_days_max ?? r.variant?.lead_days_min ?? null;
+    const due = lead != null ? paid + lead * DAY : Number.POSITIVE_INFINITY;
+    const late = Math.floor((now - due) / DAY);
+    let status = 'รอส่งมอบ';
+    let tone: WorkTone = 'warning';
+    if (r.delivery_note === 'made_to_order') {
+      if (lead == null) status = 'กำลังทำ (ยังไม่ตั้งกำหนด)';
+      else if (late > 0) {
+        status = `เลยกำหนด ${late} วัน`;
+        tone = 'danger';
+      } else {
+        status = `กำหนดส่ง ${fmtDate(new Date(due))}`;
+        tone = 'info';
+      }
+    } else if (r.delivery_note === 'preorder') {
+      status = 'พรีออเดอร์ · รอของเข้า';
+      tone = 'info';
+    } else if (r.delivery_note === 'awaiting_stock') {
+      status = 'ของหมด · รอสต๊อก';
+      tone = 'danger';
+    }
+    return {
+      note: r.delivery_note,
+      due,
+      item: {
+        id: r.id,
+        title: `${o.order_no} · ${r.variant?.product?.name ?? ''} ${r.variant?.name ?? ''} ×${r.quantity}`,
+        detail:
+          r.delivery_note === 'made_to_order' && lead != null
+            ? `ระยะเวลาทำ ${leadText(r.variant?.lead_days_min ?? null, r.variant?.lead_days_max ?? null)}`
+            : null,
+        href: `/admin/orders/${r.order_id}`,
+        status,
+        tone,
+        at: o.paid_at,
+      } satisfies WorkItem,
+    };
+  });
+  return { items, raw: rows as WaitingRow[] };
+}
+
+async function stockVariants() {
+  const [rows, overview] = await Promise.all([
+    db()
+      .from('product_variants')
+      .select(
+        'id, name, sale_type, delivery_mode, stock_counter, low_stock_threshold, lead_days_min, lead_days_max, product:products!inner(id, name, status)',
+      )
+      .eq('active', true)
+      .limit(2000),
+    db().rpc('inventory_overview'),
+  ]);
+  if (overview.error) throw overview.error;
+  const available = new Map(
+    (
+      (overview.data ?? []) as {
+        variant_id: string;
+        available: number | null;
+        delivery_mode: string;
+      }[]
+    )
+      .filter((r) => r.delivery_mode === 'inventory')
+      .map((r) => [r.variant_id, Number(r.available ?? 0)]),
+  );
+  return {
+    rows: (unwrap(rows) ?? []) as unknown as VariantRow[],
+    available,
+  };
+}
+
+/** รายการขายที่ชำระแล้วในช่วง N วัน (ใช้หาตัวขายดีและสินค้าค้างสต๊อก) */
+async function recentSales(days: number) {
+  const since = new Date(Date.now() - days * DAY).toISOString();
+  const orders = (unwrap(
+    await db()
+      .from('orders')
+      .select('id, paid_at')
+      .in('status', PAID)
+      .gte('paid_at', since)
+      .eq('is_test', false)
+      .limit(1000),
+  ) ?? []) as { id: string; paid_at: string }[];
+  if (!orders.length) return [];
+  const paidAt = new Map(orders.map((o) => [o.id, o.paid_at]));
+  const items = (unwrap(
+    await db()
+      .from('order_items')
+      .select(
+        'order_id, variant_id, quantity, variant:product_variants(product:products(id, name))',
+      )
+      .in(
+        'order_id',
+        orders.map((o) => o.id),
+      ),
+  ) ?? []) as unknown as {
+    order_id: string;
+    variant_id: string;
+    quantity: number;
+    variant: { product: { id: string; name: string } | null } | null;
+  }[];
+  return items.map((i) => ({
+    variant_id: i.variant_id,
+    quantity: i.quantity,
+    paid_at: paidAt.get(i.order_id)!,
+    product: i.variant?.product ?? null,
+  }));
+}
