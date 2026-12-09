@@ -15,6 +15,8 @@ import {
 
 import {
   buyNowInput,
+  claimRejectInput,
+  claimReplaceInput,
   FIELD_KINDS,
   formTemplateInput,
   isSecretKind,
@@ -25,10 +27,11 @@ import {
   stockSaveInput,
   type TemplateField,
   unitClaimInput,
+  unitsBulkInput,
   variantSetupInput,
 } from './dtos/premium.dto';
 import { runOutbox } from './premium.outbox';
-import { buildUnits, type StockForm } from './premium.stock';
+import { buildUnits, identityOf, isDateKind, type StockForm } from './premium.stock';
 
 /**
  * ระบบขายและส่งแอปพรีเมียมอัตโนมัติ (ระยะ 1) — README.md ในโฟลเดอร์นี้
@@ -93,6 +96,86 @@ async function rulesFor(ids: string[]): Promise<Rule[]> {
 }
 
 const showBefore = (r: Rule) => r.phase === 'before' || r.phase === 'both';
+
+/** ตรวจเคลม: ทีมสต๊อก (inventory.manage) หรือทีมดูแลลูกค้า (support.manage) */
+function requireClaimStaff(actor: Actor | null) {
+  const a = requireActor(actor);
+  if (!a.permissions.has('inventory.manage') && !a.permissions.has('support.manage')) throw errors.forbidden();
+  return a;
+}
+
+type ClaimRow = {
+  id: string;
+  status: string;
+  reason: string;
+  admin_note: string | null;
+  created_at: string;
+  decided_at: string | null;
+  order_id: string;
+  unit_id: string;
+  replacement_unit_id: string | null;
+  order: { order_no: string; email: string } | null;
+  item: { snapshot: { product_name: string; variant_name: string } | null } | null;
+  unit: { slot: number | null; variant_id: string; set_id: string | null } | null;
+  replacement: { slot: number | null } | null;
+};
+
+/** ค่าความลับในรายงานซ้ำ: แสดงแค่หัว-ท้าย (เช่น โค้ด AB…34) */
+const mask = (v: string) => (v.length <= 4 ? '••••' : `${v.slice(0, 2)}…${v.slice(-2)}`);
+
+type Duplicate = { form_no: number; slot: number | null; label: string; value: string; where: 'batch' | 'stock' };
+
+/**
+ * ตรวจรายการซ้ำก่อนบันทึกสต๊อก (นำเข้า CSV / ฟอร์มปกติ)
+ *   batch = ในชุดที่ส่งมาเอง (บัญชีเดียวกัน + จอเดียวกัน) · stock = ซ้ำกับสต๊อกเดิมของแพ็กเกจ (ยกเว้นจอที่ยกเลิกแล้ว)
+ *   ชุดที่ client_key ตรงกับที่ส่งมา = การกดบันทึกซ้ำ ไม่นับว่าซ้ำ
+ */
+async function findDuplicates(
+  variantId: string,
+  fields: TemplateField[],
+  forms: { form_no: number; form: { client_key: string; values: Record<string, string>; slots: number[] } }[],
+): Promise<Duplicate[]> {
+  const hasSlot = fields.some((f) => f.audience === 'stock' && f.kind === 'slot');
+  const slotsOf = (slots: number[]) => (hasSlot && slots.length ? slots : [null]);
+  const show = (id: { kind: string; value: string }) => (isSecretKind(id.kind) ? mask(id.value) : id.value);
+  const seen = new Map<string, { form_no: number; slot: number | null; label: string; value: string }>();
+  const dups: Duplicate[] = [];
+  for (const b of forms) {
+    const id = identityOf(fields, b.form.values);
+    if (!id) continue;
+    for (const slot of slotsOf(b.form.slots)) {
+      const k = `${id.value}|${slot ?? 0}`;
+      if (seen.has(k)) dups.push({ form_no: b.form_no, slot, label: id.label, value: show(id), where: 'batch' });
+      else seen.set(k, { form_no: b.form_no, slot, label: id.label, value: show(id) });
+    }
+  }
+  if (!seen.size) return dups;
+  const mine = new Set(forms.map((b) => b.form.client_key));
+  const sets = (unwrap(
+    await db()
+      .from('stock_sets')
+      .select('client_key, fields, data_ciphertext, units:inventory(slot, status)')
+      .eq('variant_id', variantId)
+      .limit(2000),
+  ) ?? []) as { client_key: string; fields: TemplateField[]; data_ciphertext: string; units: { slot: number | null; status: string }[] }[];
+  const found = new Set<string>();
+  for (const s of sets) {
+    if (mine.has(s.client_key)) continue;
+    const d = JSON.parse(decryptSecret(s.data_ciphertext, key())) as StockForm;
+    const id = identityOf(s.fields, d.values ?? {});
+    if (!id) continue;
+    for (const u of s.units) {
+      if (u.status === 'void') continue;
+      const k = `${id.value}|${u.slot ?? 0}`;
+      const hit = seen.get(k);
+      if (hit && !found.has(k)) {
+        found.add(k);
+        dups.push({ ...hit, where: 'stock' });
+      }
+    }
+  }
+  return dups.sort((x, y) => x.form_no - y.form_no);
+}
 
 function encryptUnits(units: ReturnType<typeof buildUnits>['units']) {
   return units.map((u) => ({
@@ -253,7 +336,12 @@ export const premiumService = {
         ].map((message) => ({ form_no: b.form_no, message })),
       ),
     };
-    if (data.dry_run) return { dry_run: true, summary };
+    const duplicates = await findDuplicates(data.variant_id, fields, built);
+    if (data.dry_run) return { dry_run: true, summary: { ...summary, duplicates } };
+    if (!data.allow_duplicates && duplicates.length)
+      throw new AppError(409, 'duplicate_stock', `พบรายการซ้ำ ${duplicates.length} รายการ กรุณาตรวจสรุปก่อนบันทึก`, {
+        duplicates,
+      });
 
     const sets = built.map((b) => ({
       client_key: b.form.client_key,
@@ -275,7 +363,7 @@ export const premiumService = {
       }),
     ) as Record<string, unknown>;
     logger.info('premium.stock_saved', { actor: a.userId, variant: data.variant_id, ...saved });
-    return { dry_run: false, summary, saved };
+    return { dry_run: false, summary: { ...summary, duplicates }, saved };
   },
 
   /** รอบรับเข้าของแพ็กเกจ (ใช้กรอง + คัดลอกรอบรับเข้า) */
@@ -306,7 +394,7 @@ export const premiumService = {
           values: Object.fromEntries(
             Object.entries(d.values).filter(([k]) => {
               const f = fields.find((x) => x.key === k);
-              return f && !isSecretKind(f.kind) && f.kind !== 'expires_at';
+              return f && !isSecretKind(f.kind) && !isDateKind(f.kind);
             }),
           ),
         };
@@ -654,7 +742,240 @@ export const premiumService = {
     return { order_id: order.id, order_no: order.order_no, status: order.status, amount_satang: order.amount_satang, existing: result!.existing };
   },
 
-  /** POST /premium/units/:id/claim — แจ้งเคลม: หน่วยเดิมรอตรวจ + ส่งหน่วยทดแทนอัตโนมัติถ้ามีของ (DB premium_claim_unit) */
+  // ===================================================================
+  // ระยะ 2: งานค้าง · เคลมรายจอ (แอดมินเปลี่ยน) · อัปเดตหลายรายการ · ส่งแจ้งเตือนใหม่
+  // ===================================================================
+
+  /** GET /admin/premium/claims?status= — รายการเคลม + สิทธิ์เดิม/ใหม่ (ไม่มีค่าความลับ) */
+  async claims(actor: Actor | null, status = 'pending') {
+    requireClaimStaff(actor);
+    if (!['pending', 'replaced', 'rejected'].includes(status)) throw errors.badRequest('สถานะไม่ถูกต้อง');
+    const rows = unwrap(
+      await db()
+        .from('premium_claims')
+        .select(
+          'id, status, reason, admin_note, created_at, decided_at, order_id, unit_id, replacement_unit_id, order:orders(order_no, email), item:order_items(snapshot), unit:inventory!premium_claims_unit_id_fkey(slot, variant_id, set_id), replacement:inventory!premium_claims_replacement_unit_id_fkey(slot)',
+        )
+        .eq('status', status)
+        .order('created_at', { ascending: status === 'pending' })
+        .limit(200),
+    ) as unknown as ClaimRow[];
+    return rows.map((c) => ({
+      id: c.id,
+      status: c.status,
+      reason: c.reason,
+      admin_note: c.admin_note,
+      created_at: c.created_at,
+      decided_at: c.decided_at,
+      order_id: c.order_id,
+      order_no: c.order?.order_no ?? '',
+      email: c.order?.email ?? '',
+      product_name: c.item?.snapshot?.product_name ?? '',
+      variant_name: c.item?.snapshot?.variant_name ?? '',
+      variant_id: c.unit?.variant_id ?? null,
+      old_slot: c.unit?.slot ?? null,
+      new_slot: c.replacement?.slot ?? null,
+    }));
+  },
+
+  /** POST /admin/premium/claims/:id/replace — เปลี่ยนเฉพาะหน่วยที่แจ้ง (DB premium_replace_claim) */
+  async replaceClaim(actor: Actor | null, claimId: string, input: unknown) {
+    const a = requireClaimStaff(actor);
+    const data = claimReplaceInput.parse(input);
+    if (!UUID.test(claimId)) throw errors.notFound('รายการเคลม');
+    const res = unwrap(
+      await db().rpc('premium_replace_claim', {
+        p_actor: a.userId,
+        p_claim: claimId,
+        p_unit: data.unit_id ?? null,
+        p_note: data.note ?? null,
+      }),
+    ) as { replacement_id: string; slot: number | null; order_id: string };
+    logger.info('premium.claim_replaced', { actor: a.userId, claim: claimId, unit: res.replacement_id });
+    return res;
+  },
+
+  /** POST /admin/premium/claims/:id/reject — ไม่อนุมัติ หน่วยเดิมกลับมาใช้ได้ (DB premium_reject_claim) */
+  async rejectClaim(actor: Actor | null, claimId: string, input: unknown) {
+    const a = requireClaimStaff(actor);
+    const data = claimRejectInput.parse(input);
+    if (!UUID.test(claimId)) throw errors.notFound('รายการเคลม');
+    const res = unwrap(
+      await db().rpc('premium_reject_claim', { p_actor: a.userId, p_claim: claimId, p_note: data.note }),
+    ) as { order_id: string };
+    logger.info('premium.claim_rejected', { actor: a.userId, claim: claimId });
+    return res;
+  },
+
+  /** POST /admin/premium/units/bulk — อัปเดตหลายจอ: เปลี่ยนเฉพาะจอที่สถานะเข้าเงื่อนไข ที่เหลือข้าม */
+  async bulkUnits(actor: Actor | null, input: unknown) {
+    const a = requirePermission(actor, 'inventory.manage');
+    const data = unitsBulkInput.parse(input);
+    const ids = [...new Set(data.ids)];
+    const [rows, pend] = await Promise.all([
+      db().from('inventory').select('id, set_id, status, missing_fields').in('id', ids),
+      db().from('premium_claims').select('unit_id').in('unit_id', ids).eq('status', 'pending'),
+    ]);
+    const units = (unwrap(rows) ?? []) as { id: string; set_id: string | null; status: string; missing_fields: string[] | null }[];
+    const pending = new Set(((unwrap(pend) ?? []) as { unit_id: string }[]).map((r) => r.unit_id));
+    // จอเดิมที่รอตรวจและไม่มีเคลมค้าง (ถูกเปลี่ยนให้ลูกค้าแล้ว) จัดการต่อได้
+    const reviewDone = (u: (typeof units)[number]) => u.status === 'review' && !pending.has(u.id);
+    const plan = units.flatMap((u) => {
+      switch (data.action) {
+        case 'pause':
+          return ['available', 'draft'].includes(u.status) ? [{ u, to: 'paused', kind: 'paused', clear: false }] : [];
+        case 'resume':
+          return u.status === 'paused'
+            ? [{ u, to: u.missing_fields?.length ? 'draft' : 'available', kind: 'resumed', clear: false }]
+            : [];
+        case 'reviewed':
+          return reviewDone(u) ? [{ u, to: u.missing_fields?.length ? 'draft' : 'available', kind: 'reviewed', clear: true }] : [];
+        case 'void':
+          return ['available', 'draft', 'paused', 'expired'].includes(u.status) || reviewDone(u)
+            ? [{ u, to: 'void', kind: 'voided', clear: false }]
+            : [];
+      }
+    });
+    // อัปเดตทีละกลุ่ม (สถานะปลายทางเดียวกัน) + เช็กสถานะเดิมซ้ำกันแย่งกับการซื้อ
+    const groups = new Map<string, typeof plan>();
+    for (const p of plan) groups.set(`${p.to}|${p.u.status}|${p.clear}`, [...(groups.get(`${p.to}|${p.u.status}|${p.clear}`) ?? []), p]);
+    const changed: typeof plan = [];
+    for (const list of groups.values()) {
+      const { to, clear, u } = list[0]!;
+      const patch: Record<string, unknown> = { status: to };
+      if (clear) Object.assign(patch, { delivered_order_item_id: null, delivered_at: null, reserved_order_id: null, account_expires_at: null });
+      const done = (unwrap(
+        await db().from('inventory').update(patch).in('id', list.map((p) => p.u.id)).eq('status', u.status).select('id'),
+      ) ?? []) as { id: string }[];
+      const ok = new Set(done.map((d) => d.id));
+      changed.push(...list.filter((p) => ok.has(p.u.id)));
+    }
+    if (changed.length)
+      await db().from('inventory_events').insert(
+        changed.map((p) => ({ inventory_id: p.u.id, set_id: p.u.set_id, kind: p.kind, note: data.note ?? null, actor_id: a.userId })),
+      );
+    logger.info('premium.units_bulk', { actor: a.userId, action: data.action, changed: changed.length });
+    return { changed: changed.length, skipped: ids.length - changed.length };
+  },
+
+  /** POST /admin/premium/outbox/:id/retry — ส่งแจ้งเตือนของออเดอร์เดิมใหม่ (ไม่หักเงิน/ไม่ตัดสต๊อกซ้ำ) */
+  async retryOutbox(actor: Actor | null, id: string) {
+    const a = requirePermission(actor, 'inventory.manage');
+    if (!/^\d{1,18}$/.test(id)) throw errors.notFound('งาน');
+    const row = unwrap(
+      await db()
+        .from('outbox')
+        .update({ status: 'pending', attempts: 0, next_at: new Date().toISOString(), last_error: null })
+        .eq('id', Number(id))
+        .in('status', ['pending', 'failed', 'processing'])
+        .select('id, ref_id')
+        .maybeSingle(),
+      'งาน',
+    ) as { id: number; ref_id: string };
+    await runOutbox({ ref: row.ref_id, limit: 1 }).catch((err) =>
+      logger.warn('premium.outbox_retry_failed', { id, err: String(err) }),
+    );
+    const after = unwrap(await db().from('outbox').select('status, attempts').eq('id', row.id).maybeSingle()) as {
+      status: string;
+      attempts: number;
+    };
+    logger.info('premium.outbox_retried', { actor: a.userId, id, status: after.status });
+    return after;
+  },
+
+  /**
+   * GET /admin/premium/worklist — หน้ารวมงานค้าง 4 หมวด (คำนวณสดทุกครั้ง จัดการเสร็จแล้วหายเอง)
+   *   problems = ส่งแจ้งเตือนไม่สำเร็จ / ลองใหม่อยู่ · claims = เคลมรอตรวจ + จอเดิมรอตรวจ
+   *   low_stock = จอว่าง ≤ เกณฑ์ · expiring = ชุดหมดอายุใน 7 วัน
+   */
+  async worklist(actor: Actor | null) {
+    requirePermission(actor, 'inventory.manage');
+    const now = Date.now();
+    const soon = new Date(now + 7 * 86_400_000).toISOString();
+    const [outbox, claims, review, variants, overview, sets] = await Promise.all([
+      db()
+        .from('outbox')
+        .select('id, ref_id, status, attempts, last_error, next_at, created_at')
+        .or('status.eq.failed,and(status.eq.pending,attempts.gte.1)')
+        .order('created_at')
+        .limit(100),
+      this.claims(actor, 'pending'),
+      db()
+        .from('inventory')
+        .select('id, slot, set_id, variant_id, delivered_at')
+        .eq('status', 'review')
+        .not('set_id', 'is', null)
+        .limit(200),
+      db()
+        .from('product_variants')
+        .select('id, name, low_stock_threshold, product:products!inner(id, name, status)')
+        .not('form_template_id', 'is', null)
+        .eq('active', true),
+      db().rpc('inventory_overview'),
+      db()
+        .from('stock_sets')
+        .select('id, form_no, expires_at, variant_id, units:inventory(status)')
+        .eq('status', 'active')
+        .gt('expires_at', new Date(now).toISOString())
+        .lte('expires_at', soon)
+        .order('expires_at')
+        .limit(100),
+    ]);
+    const vRows = (unwrap(variants) ?? []) as unknown as {
+      id: string;
+      name: string;
+      low_stock_threshold: number;
+      product: { id: string; name: string; status: string };
+    }[];
+    const vName = new Map(vRows.map((v) => [v.id, `${v.product.name} · ${v.name}`]));
+    const avail = new Map(
+      ((overview.data ?? []) as { variant_id: string; available: number | null }[]).map((r) => [r.variant_id, Number(r.available ?? 0)]),
+    );
+
+    const obRows = (unwrap(outbox) ?? []) as { id: number; ref_id: string; status: string; attempts: number; last_error: string | null; next_at: string; created_at: string }[];
+    const orderNo = new Map<string, string>();
+    if (obRows.length) {
+      const { data } = await db().from('orders').select('id, order_no').in('id', [...new Set(obRows.map((o) => o.ref_id))]);
+      for (const o of (data ?? []) as { id: string; order_no: string }[]) orderNo.set(o.id, o.order_no);
+    }
+    const { data: pend } = await db().from('premium_claims').select('unit_id').eq('status', 'pending');
+    const pendingIds = new Set(((pend ?? []) as { unit_id: string }[]).map((p) => p.unit_id));
+
+    return {
+      problems: obRows.map((o) => ({
+        id: String(o.id),
+        order_id: o.ref_id,
+        order_no: orderNo.get(o.ref_id) ?? '',
+        status: o.status,
+        attempts: o.attempts,
+        // ข้อความผิดพลาดจากผู้ส่งอีเมล (ไม่มีค่าความลับ) ตัดให้สั้น
+        error: o.last_error ? o.last_error.slice(0, 160) : null,
+        next_at: o.status === 'pending' ? o.next_at : null,
+        created_at: o.created_at,
+      })),
+      claims,
+      // จอเดิมที่เปลี่ยนให้ลูกค้าแล้ว รอแอดมินตรวจว่าจะขายต่อหรือยกเลิก (ใช้ "อัปเดตหลายรายการ")
+      review_units: ((unwrap(review) ?? []) as { id: string; slot: number | null; set_id: string; variant_id: string; delivered_at: string | null }[])
+        .filter((u) => !pendingIds.has(u.id))
+        .map((u) => ({ id: u.id, slot: u.slot, set_id: u.set_id, variant_id: u.variant_id, name: vName.get(u.variant_id) ?? '' })),
+      low_stock: vRows
+        .filter((v) => ['active', 'out_of_stock'].includes(v.product.status))
+        .map((v) => ({ variant_id: v.id, product_id: v.product.id, name: vName.get(v.id)!, available: avail.get(v.id) ?? 0, threshold: v.low_stock_threshold }))
+        .filter((v) => v.available <= v.threshold)
+        .sort((x, y) => x.available - y.available),
+      expiring: ((unwrap(sets) ?? []) as unknown as { id: string; form_no: number; expires_at: string; variant_id: string; units: { status: string }[] }[]).map((s) => ({
+        set_id: s.id,
+        form_no: s.form_no,
+        expires_at: s.expires_at,
+        variant_id: s.variant_id,
+        name: vName.get(s.variant_id) ?? '',
+        available: s.units.filter((u) => u.status === 'available').length,
+        sold: s.units.filter((u) => u.status === 'delivered').length,
+      })),
+    };
+  },
+
+  /** POST /premium/units/:id/claim — แจ้งเคลม: หน่วยเดิมรอตรวจ + เปิดเรื่องให้แอดมินเปลี่ยน (DB premium_claim_unit) */
   async claim(actor: Actor | null, unitId: string, input: unknown, ip: string) {
     const a = requireActor(actor);
     const limit = await rateLimit('write', a.userId ?? ip);
@@ -715,6 +1036,28 @@ export const premiumService = {
                 .order('slot', { ascending: true })
                 .order('created_at')
             : { data: [] };
+          // ประวัติเคลมของรายการนี้: สิทธิ์เดิม (จอ) → สิทธิ์ใหม่ (จอ) · ไม่มีค่าความลับ
+          const { data: claimRows } = await db()
+            .from('premium_claims')
+            .select(
+              'id, status, reason, admin_note, created_at, decided_at, unit_id, replacement_unit_id, unit:inventory!premium_claims_unit_id_fkey(slot), replacement:inventory!premium_claims_replacement_unit_id_fkey(slot)',
+            )
+            .eq('order_item_id', it.id)
+            .order('created_at');
+          const claims = (claimRows ?? []) as unknown as {
+            status: string;
+            reason: string;
+            admin_note: string | null;
+            created_at: string;
+            decided_at: string | null;
+            unit_id: string;
+            replacement_unit_id: string | null;
+            unit: { slot: number | null } | null;
+            replacement: { slot: number | null } | null;
+          }[];
+          // จอเดิมที่เปลี่ยนแล้ว = ไม่แสดงเป็นชิ้นที่ใช้งาน (อยู่ในประวัติแทน)
+          const replacedOld = new Set(claims.filter((c) => c.status === 'replaced').map((c) => c.unit_id));
+          const replacements = new Set(claims.map((c) => c.replacement_unit_id).filter(Boolean));
           const secretKeys = new Set(it.snapshot.display.filter((d) => d.secret).map((d) => d.key));
           return {
             order_item_id: it.id,
@@ -729,6 +1072,15 @@ export const premiumService = {
                 ? new Date(new Date(order.paid_at).getTime() + it.snapshot.claim_days * 86_400_000).toISOString()
                 : null,
             rules: it.snapshot.rules.filter((r) => r.phase === 'after' || r.phase === 'both'),
+            claims: claims.map((c) => ({
+              status: c.status,
+              reason: c.reason,
+              admin_note: c.admin_note,
+              created_at: c.created_at,
+              decided_at: c.decided_at,
+              old_slot: c.unit?.slot ?? null,
+              new_slot: c.replacement?.slot ?? null,
+            })),
             // แจ้งเคลมได้ถึงเมื่อไร (ปุ่มแจ้งเคลมในการ์ด)
             can_claim: Boolean(
               it.snapshot.claim_days && order.paid_at &&
@@ -738,6 +1090,7 @@ export const premiumService = {
             units: (
               (units ?? []) as { id: string; slot: number | null; status: string; secret_ciphertext: string; account_expires_at: string | null }[]
             )
+              .filter((u) => !replacedOld.has(u.id))
               .sort((x, y) => Number(x.status === 'review') - Number(y.status === 'review'))
               .map((u, n) => {
                 const review = u.status === 'review';
@@ -749,6 +1102,8 @@ export const premiumService = {
                   no: n + 1,
                   slot: u.slot,
                   under_review: review,
+                  // ชิ้นที่ทีมงานส่งแทนชิ้นที่แจ้งเคลม
+                  replacement: replacements.has(u.id),
                   account_expires_at: u.account_expires_at,
                   fields: p.fields.map((f) => ({
                     key: f.key ?? '',

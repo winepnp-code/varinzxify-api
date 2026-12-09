@@ -99,6 +99,10 @@ const DB_ERRORS: Record<string, [number, string]> = {
   unit_not_found: [404, 'ไม่พบรายการ'],
   claim_exists: [409, 'รายการนี้แจ้งเคลมไว้แล้ว รอทีมงานตรวจสอบ'],
   claim_closed: [422, 'พ้นระยะแจ้งเคลมของรายการนี้แล้ว'],
+  // แอดมินตรวจเคลม (premium_replace_claim / premium_reject_claim)
+  claim_not_found: [404, 'ไม่พบรายการเคลม'],
+  claim_not_pending: [409, 'เคลมนี้ตรวจไปแล้ว'],
+  no_replacement: [409, 'ไม่มีจอว่างสำหรับเปลี่ยน กรุณาเติมสต๊อกหรือเลือกจอเอง'],
   premium_buy_now_only: [422, 'แพ็กเกจนี้ซื้อได้ด้วยปุ่ม "ซื้อทันที" ที่หน้าสินค้าเท่านั้น'],
 };
 

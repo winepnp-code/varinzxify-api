@@ -22,6 +22,11 @@ import { premiumKinds, premiumService } from './premium.service';
  *   POST /api/v1/admin/premium/sets/:id/pause             พักขาย/เปิดขายทั้งชุด + ออเดอร์ที่ได้รับผลกระทบ
  *   POST /api/v1/admin/premium/sets/:id/notify            แจ้งเตือนลูกค้าทุกคนที่ได้หน่วยจากชุดนี้ { title, message }
  *   POST /api/v1/admin/premium/products/:id/copy          คัดลอกสินค้าเป็นร่าง
+ *   GET  /api/v1/admin/premium/worklist                   งานค้าง 4 หมวด (inventory.manage)
+ *   GET  /api/v1/admin/premium/claims?status=              เคลมรายจอ (inventory.manage / support.manage)
+ *   POST /api/v1/admin/premium/claims/:id/replace|reject   เปลี่ยนเฉพาะหน่วยนั้น / ไม่อนุมัติ
+ *   POST /api/v1/admin/premium/units/bulk                  อัปเดตหลายจอ (pause|resume|reviewed|void)
+ *   POST /api/v1/admin/premium/outbox/:id/retry            ส่งแจ้งเตือนออเดอร์เดิมใหม่
  * คลังกฎใช้ทรัพยากรหลังบ้านทั่วไป: /api/v1/admin/resources/rule_sets (admin/resources.ts)
  */
 const r = routes('');
@@ -104,6 +109,30 @@ r.post(
   '/admin/premium/products/:id/copy',
   async (c) => premiumService.copyProduct(await c.actor(), c.param('id')),
   { status: 201, rate: 'write' },
+);
+
+// ระยะ 2: งานค้าง · เคลมรายจอ (แอดมินเปลี่ยน) · อัปเดตหลายรายการ · ส่งแจ้งเตือนใหม่
+r.get('/admin/premium/worklist', async (c) => premiumService.worklist(await c.actor()));
+r.get('/admin/premium/claims', async (c) => premiumService.claims(await c.actor(), c.query.status ?? 'pending'));
+r.post(
+  '/admin/premium/claims/:id/replace',
+  async (c) => premiumService.replaceClaim(await c.actor(), c.param('id'), await c.body()),
+  { rate: 'write' },
+);
+r.post(
+  '/admin/premium/claims/:id/reject',
+  async (c) => premiumService.rejectClaim(await c.actor(), c.param('id'), await c.body()),
+  { rate: 'write' },
+);
+r.post(
+  '/admin/premium/units/bulk',
+  async (c) => premiumService.bulkUnits(await c.actor(), await c.body()),
+  { rate: 'write' },
+);
+r.post(
+  '/admin/premium/outbox/:id/retry',
+  async (c) => premiumService.retryOutbox(await c.actor(), c.param('id')),
+  { rate: 'write' },
 );
 
 export const premiumController = r.list;

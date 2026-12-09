@@ -1,4 +1,4 @@
-# ระบบขายและส่งแอปพรีเมียมอัตโนมัติ (premium) — ระยะ 1 + 2
+# ระบบขายและส่งแอปพรีเมียมอัตโนมัติ (premium) — ระยะ 1 + 2 (ตามแผนเจ้าของ)
 
 ขายบัญชีแอปพรีเมียมแบบ "จอหาร/รายที่" ที่ลูกค้าซื้อแล้วได้ข้อมูลทันที
 
@@ -12,7 +12,7 @@
 - 1 ฟอร์ม + ติ๊กจอ 2,3,4,5 = 4 หน่วย (PIN แยกตามจอได้) · "– ไม่มีหมายเลขจอ" = 1 หน่วย
 - `client_key` ของรอบและฟอร์มสร้างฝั่งหน้าเว็บครั้งเดียว → กดบันทึกซ้ำไม่สร้างหน่วยเพิ่ม
 - ช่องบังคับไม่ครบ = หน่วย `draft` (ไม่ขาย) · ครบ = `available`
-- สถานะหน่วย: `draft` · `available` (พร้อมขาย) · `reserved` (ชั่วคราวภายในธุรกรรมซื้อ) · `delivered` (ขายแล้ว) · `paused` · `expired` · `review` · `void`
+- สถานะหน่วย: `draft` · `available` (หน้าเว็บแสดง «ว่าง») · `reserved` (ชั่วคราวภายในธุรกรรมซื้อ) · `delivered` (ขายแล้ว) · `paused` · `expired` · `review` · `void`
 - ค่าความลับ (รหัสผ่าน PIN โค้ด ลิงก์เชิญ) เข้ารหัส AES-256-GCM (`INVENTORY_ENCRYPTION_KEY`)
   - ไม่เขียนลง log
   - ไม่ส่งไปหน้าสาธารณะ
@@ -37,13 +37,48 @@
 ออเดอร์เก็บ `order_items.snapshot` ไว้ตอนซื้อ: กฎ (ชื่อ เนื้อหา version) และช่องที่แสดง
 → ร้านแก้กฎภายหลัง ออเดอร์เก่าไม่เปลี่ยน
 
-## แจ้งเคลมและหน่วยทดแทน (ระยะ 2 · DB `premium_claim_unit`)
-- ลูกค้ากด "แจ้งเคลม" ในการ์ด (ภายใน `claim_days` นับจากเวลาชำระ) → หน่วยเดิมเป็น `review` (การ์ดซ่อนค่าเดิม)
-- หาหน่วยทดแทน: แพ็กเกจเดียวกัน พร้อมขาย ชุดอื่นก่อน และชุดต้องใช้ได้ไม่น้อยกว่าสิทธิ์เดิม
-  - มีของ = ส่งทันที (event `replaced`, เคลม `replaced`, ตั๋ว `resolved`)
-  - ไม่มีของ = เคลม `submitted` ให้ทีมงานดู
-- เปิดตั๋วในระบบแจ้งปัญหาเดิม (`support_tickets` + `warranty_claims`) แอดมินเห็นที่เมนูแจ้งเคลมเดิม
-- แจ้งซ้ำหน่วยเดิม = `claim_exists` · พ้นระยะ = `claim_closed` · ไม่ใช่เจ้าของ = 404
+## เคลมรายจอ: แอดมินเปลี่ยนเฉพาะหน่วยนั้น (migration `20261222000000_premium_claims.sql`)
+- ลูกค้ากด "แจ้งเคลม" ในการ์ด (ภายใน `claim_days` นับจากเวลาชำระ) → DB `premium_claim_unit`
+  - หน่วยเดิมเป็น `review` (การ์ดซ่อนค่าเดิม) + `premium_claims` สถานะ `pending`
+  - เปิดตั๋วในระบบแจ้งปัญหาเดิม (`support_tickets` + `warranty_claims`)
+  - **ระบบไม่เปลี่ยนให้เอง**
+- แอดมินตรวจที่ `/admin/premium` แท็บ «งานค้าง»
+  - «ส่งชิ้นใหม่ (อัตโนมัติ)» = `premium_replace_claim` (p_unit null)
+    - หยิบจอว่าง แพ็กเกจเดียวกัน ชุดอื่นก่อน ชุดต้องใช้ได้ไม่น้อยกว่าสิทธิ์เดิม
+    - ไม่มี = `no_replacement`
+  - «เลือกจอเอง» = ส่ง `unit_id` (ต้องแพ็กเกจเดียวกันและว่าง)
+  - «ไม่อนุมัติ» = `premium_reject_claim`: หน่วยเดิมกลับเป็น `delivered` + แจ้งเหตุผล
+- ประวัติสิทธิ์เดิม (`unit_id`) → สิทธิ์ใหม่ (`replacement_unit_id`) อยู่ใน `premium_claims`
+  - ลูกค้าเห็นใน "ประวัติการเคลม" ของการ์ด และหน่วยใหม่มีป้าย «ชิ้นทดแทน»
+- จอเดิมที่ถูกเปลี่ยนแล้ว**คง `review`** (ไม่กลับมาขายเอง)
+  - แสดงเป็น "จอเดิมรอตรวจ" ในงานค้าง
+  - แอดมินกด «ตรวจแล้ว ขายต่อได้» หรือ «ยกเลิกจอ»
+- ข้อผิดพลาด:
+  - แจ้งซ้ำ = `claim_exists`
+  - พ้นระยะ = `claim_closed`
+  - ไม่ใช่เจ้าของ = 404
+  - ตรวจซ้ำ = `claim_not_pending`
+
+## งานค้าง · อัปเดตหลายรายการ · CSV · แจ้งใกล้หมด (ระยะ 2)
+- `GET /admin/premium/worklist` คำนวณสดทุกครั้ง
+  - `problems` = outbox `failed` / ลองใหม่อยู่ · `claims` + `review_units` · `low_stock` · `expiring` (ชุดหมดอายุใน 7 วัน)
+  - ป้ายเมนู = `WorkCounts.premium` (เคลมรอตรวจ + outbox failed) ใน `admin/worklist.service.ts`
+- `POST /admin/premium/outbox/:id/retry` ส่งแจ้งเตือนออเดอร์เดิมใหม่ (ไม่หักเงิน/ไม่ตัดสต๊อก)
+- `POST /admin/premium/units/bulk { ids, action }`
+  - `pause` (ว่าง/ร่าง → พัก) · `resume` · `reviewed` (จอเดิมรอตรวจที่ไม่มีเคลมค้าง → ว่าง ล้างการผูกออเดอร์) · `void`
+  - จอที่สถานะไม่ตรงเงื่อนไขถูกข้าม และตอบ `{ changed, skipped }`
+- ตรวจรายการซ้ำใน `saveStock` (`summary.duplicates`)
+  - กุญแจ = ค่าอีเมล → โค้ด → ลิงก์เชิญตัวแรก + หมายเลขจอ
+  - `batch` = ซ้ำในรอบที่ส่ง · `stock` = ซ้ำกับสต๊อกเดิม (ถอดรหัสชุดของแพ็กเกจมาเทียบ ไม่รวมจอที่ยกเลิก)
+  - บันทึกจริงที่มีรายการซ้ำ = `409 duplicate_stock` เว้นแต่ `allow_duplicates: true`
+- นำเข้า CSV ทำที่หน้าเว็บ (`lib/premium-csv.ts`) แล้วส่งเป็นฟอร์มปกติ
+  - 1 แถว = 1 จอ · แถวบัญชีเดียวกันรวมเป็นฟอร์มเดียว
+  - วันเวลารองรับ ค.ศ./พ.ศ.
+- แจ้งเตือนใกล้หมด: trigger `inventory_low_stock_alert`
+  - จอว่างลดลงจนเหลือ ≤ `low_stock_threshold` → แจ้งเตือนในเว็บถึงพนักงาน `inventory.manage` 1 ครั้ง
+  - เติมเกินเกณฑ์ = รีเซ็ต (`product_variants.low_stock_alerted_at`)
+- ชนิดช่อง `link_expires_at` (วันหมดอายุลิงก์) แยกจาก `expires_at` (หมดอายุบัญชี)
+  - การ์ดแสดงแยก: สิทธิ์ใช้ได้ถึง · ลิงก์หมดอายุ · แจ้งเคลมได้ถึง
 
 ## แจ้งลูกค้าทั้งชุด (ระยะ 2)
 `POST /admin/premium/sets/:id/notify { title, message }` → แจ้งเตือนในเว็บ 1 ข้อความต่อออเดอร์ที่ได้หน่วยจากชุดนั้น (event `notified`)
@@ -57,7 +92,13 @@
 | GET | `/api/v1/premium/products/:id` | สาธารณะ | ข้อมูลก่อนซื้อ: จำนวนพร้อมขาย ช่องที่ลูกค้ากรอก สิ่งที่จะได้รับ กฎก่อนซื้อ (ไม่มีค่าจริง) |
 | POST | `/api/v1/premium/buy` | ล็อกอิน | `{ variant_id, quantity 1–10, inputs, idempotency_key }` → `{ order_id, order_no, status, amount_satang, existing }` |
 | GET | `/api/v1/premium/orders/:id/delivery` | เจ้าของ / `orders.manage` | ข้อมูลรับสินค้าทั้งออเดอร์ (ถอดรหัส) · คนอื่นได้ 404 |
-| POST | `/api/v1/premium/units/:id/claim` | เจ้าของ | `{ reason }` → `{ ticket_no, replaced, order_id }` |
+| POST | `/api/v1/premium/units/:id/claim` | เจ้าของ | `{ reason }` → `{ ticket_no, replaced: false, order_id }` (รอแอดมินเปลี่ยน) |
+| GET | `/api/v1/admin/premium/worklist` | `inventory.manage` | งานค้าง 4 หมวด |
+| GET | `/api/v1/admin/premium/claims?status=` | `inventory.manage` / `support.manage` | เคลม `pending`/`replaced`/`rejected` + จอเดิม/ใหม่ |
+| POST | `/api/v1/admin/premium/claims/:id/replace` | `inventory.manage` / `support.manage` | `{ unit_id?, note? }` เปลี่ยนเฉพาะหน่วยนั้น |
+| POST | `/api/v1/admin/premium/claims/:id/reject` | `inventory.manage` / `support.manage` | `{ note }` ไม่อนุมัติ |
+| POST | `/api/v1/admin/premium/units/bulk` | `inventory.manage` | `{ ids, action: pause\|resume\|reviewed\|void }` |
+| POST | `/api/v1/admin/premium/outbox/:id/retry` | `inventory.manage` | ส่งแจ้งเตือนออเดอร์เดิมใหม่ |
 | POST | `/api/v1/admin/premium/sets/:id/notify` | `inventory.manage` | `{ title, message }` → `{ notified }` |
 | GET | `/api/v1/admin/premium/kinds` | แอดมิน | ชนิดช่อง |
 | GET/POST | `/api/v1/admin/premium/templates` | `products.manage` | แม่แบบฟอร์ม |
@@ -78,14 +119,16 @@
 
 ## หน้าเว็บ (varinzxify-client)
 - หลังบ้าน `/admin/premium` มี 4 แท็บ:
-  - เพิ่มสต๊อก
-  - รายการสต๊อก
-  - ตั้งค่าแพ็กเกจ
+  - งานค้าง (`worklist.tsx`)
+  - เพิ่มสต๊อก (+ «นำเข้า CSV» `csv-import.tsx` · ปุ่ม «ลบฟอร์ม» «บันทึกทั้งหมด»)
+  - รายการสต๊อก (ติ๊กหลายจอ + แถบอัปเดตหลายรายการ)
   - แม่แบบฟอร์ม
+  - ตั้งแม่แบบ/กฎ/ช่วงเคลมของตัวเลือกสินค้าที่หน้าสินค้า `/admin/products/[id]` (`product-editor.tsx`)
   - คอมโพเนนต์อยู่ใน `components/features/admin/premium/`
 - หน้าสินค้า: `components/features/products/premium-buy.tsx` (ใน package-picker แทนปุ่มตะกร้า)
-- ข้อมูลรับสินค้า: `components/features/account/premium-delivery.tsx` ในหน้า `/account/orders/[id]`
-  - คัดลอกได้รายช่อง / ทั้งชิ้น / เฉพาะที่เลือก / ทั้งรอบ
+- ข้อมูลรับสินค้า: `components/features/account/premium-delivery.tsx` ในหน้า `/account/orders/[id]`, «ประวัติการสั่งซื้อ» และ «สินค้าของฉัน» (`/account/packages`, `my-products.tsx`)
+  - สถานะ «รับทันที» / «รอส่ง · ภายใน …» ของทุกรายการ: `delivery-status.tsx`
+  - «คัดลอกช่องนี้» · «คัดลอกรายการนี้» · «คัดลอกที่เลือก» · «คัดลอกทั้งรอบซื้อ»
   - มีแบบย่อและแบบเต็ม เวลาเป็นเวลาไทย
 - ชนิดช่องฝั่งหน้าเว็บ `lib/premium.ts` ต้องตรงกับ `dtos/premium.dto.ts`
 
@@ -104,7 +147,8 @@
 
 "premium phase 2: …" ครอบคลุม:
 - แจ้งเตือนล้มเหลวจริง: ซื้อสำเร็จ เปิดดูข้อมูลได้ คิวค้าง แล้ว cron ส่งสำเร็จโดยไม่ส่งซ้ำ
-- เคลมได้หน่วยจากชุดอื่น · เคลมซ้ำ · คนอื่นเคลม 404 · ของหมดรอทีมงาน · พ้นระยะ
+- เคลมรอแอดมิน · แอดมินเปลี่ยนได้จอจากชุดอื่น (จอเดิมยังรอตรวจ) · เปลี่ยนซ้ำ · ไม่อนุมัติ · คนอื่นเคลม 404 · พ้นระยะ
+- งานค้าง · อัปเดตหลายรายการ (ข้ามจอที่ขายแล้ว) · ตรวจรายการซ้ำ · แจ้งเตือนใกล้หมด 1 ครั้ง/รีเซ็ต · ส่งแจ้งเตือนใหม่ไม่หักเงิน
 - แจ้งลูกค้าทั้งชุด (ลูกค้าเห็นแค่ของตัวเอง)
 
 ข้อจำกัด: PGlite (ฐานข้อมูลจำลอง) มีการเชื่อมต่อเดียว การทดสอบพร้อมกันจึงยืนยันได้แค่ผลลัพธ์ ไม่ได้รันขนานจริง ส่วน Postgres จริงใช้การล็อกแถวแพ็กเกจและ `skip locked`

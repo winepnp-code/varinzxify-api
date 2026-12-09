@@ -11,6 +11,7 @@ export const FIELD_KINDS = {
   pin: { label: 'PIN', secret: true, buyer: false },
   expires_at: { label: 'วันและเวลาหมดอายุ', secret: false, buyer: false },
   invite_link: { label: 'ลิงก์เชิญ', secret: true, buyer: false },
+  link_expires_at: { label: 'วันหมดอายุลิงก์', secret: false, buyer: false },
   code: { label: 'โค้ดเปิดใช้งาน', secret: true, buyer: false },
   note: { label: 'หมายเหตุสำหรับลูกค้า', secret: false, buyer: true },
   text: { label: 'ข้อความ', secret: false, buyer: true },
@@ -49,7 +50,7 @@ export const formTemplateInput = z
     const keys = new Set(fields.map((f) => f.key));
     if (keys.size !== fields.length)
       ctx.addIssue({ code: 'custom', path: ['fields'], message: 'คีย์ช่องซ้ำกัน' });
-    for (const kind of ['slot', 'expires_at'] as const)
+    for (const kind of ['slot', 'expires_at', 'link_expires_at'] as const)
       if (fields.filter((f) => f.kind === kind).length > 1)
         ctx.addIssue({
           code: 'custom',
@@ -110,6 +111,8 @@ export const stockSaveInput = z.object({
     customer_note: z.string().trim().max(1000).optional(),
   }),
   forms: z.array(stockFormInput).min(1).max(50),
+  /** ยืนยันบันทึกแม้ซ้ำกับสต๊อกเดิม (ค่าเริ่มต้น = ปฏิเสธ duplicate_stock) */
+  allow_duplicates: z.boolean().default(false),
 });
 export type StockSaveInput = z.input<typeof stockSaveInput>;
 
@@ -134,6 +137,30 @@ export const setNotifyInput = z.object({
 /** POST /premium/units/:id/claim — ลูกค้าแจ้งว่าหน่วยที่ได้รับใช้งานไม่ได้ */
 export const unitClaimInput = z.object({
   reason: z.string().trim().min(3, 'กรุณาบอกอาการสั้นๆ').max(1000),
+});
+
+/** POST /admin/premium/claims/:id/replace — แอดมินส่งหน่วยใหม่แทนหน่วยที่แจ้งเคลม (unit_id ว่าง = ระบบเลือกจอว่างให้) */
+export const claimReplaceInput = z.object({
+  unit_id: z.uuid().nullish(),
+  note: z.string().trim().max(1000).optional(),
+});
+
+/** POST /admin/premium/claims/:id/reject — ไม่อนุมัติ (หน่วยเดิมกลับมาให้ลูกค้าใช้) */
+export const claimRejectInput = z.object({
+  note: z.string().trim().min(3, 'กรุณาบอกเหตุผล').max(1000),
+});
+
+/**
+ * POST /admin/premium/units/bulk — อัปเดตสต๊อกหลายรายการ
+ *   pause = ว่าง/ร่าง → พักขาย · resume = พักขาย → ว่าง (ข้อมูลไม่ครบ = ร่าง)
+ *   reviewed = จอเดิมที่รอตรวจ (ไม่มีเคลมค้าง) → ว่าง ขายต่อได้ · void = ยกเลิกจอ (ไม่ขายอีก)
+ *   (วันหมดอายุเป็นของทั้งชุด → แก้ที่ "แก้ข้อมูลชุด")
+ */
+export const BULK_ACTIONS = ['pause', 'resume', 'reviewed', 'void'] as const;
+export const unitsBulkInput = z.object({
+  ids: z.array(z.uuid()).min(1).max(500),
+  action: z.enum(BULK_ACTIONS),
+  note: z.string().trim().max(300).optional(),
 });
 
 /** POST /premium/buy — ซื้อทันทีด้วยยอดเงิน (idempotency_key ใหม่ต่อการตั้งใจซื้อ 1 ครั้ง) */

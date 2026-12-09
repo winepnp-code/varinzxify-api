@@ -45,9 +45,12 @@ export function buildUnits(
   const expiresAt = expiresField
     ? parseThaiDateTime(form.values[expiresField.key])
     : null;
+  // วันหมดอายุลิงก์ (แยกจากวันหมดอายุบัญชี) เก็บเป็น ISO เหมือนกัน
+  const linkField = stock.find((f) => f.kind === 'link_expires_at');
+  const linkExpires = linkField ? parseThaiDateTime(form.values[linkField.key]) : null;
   const problems: string[] = [];
-  if (expiresField && form.values[expiresField.key]?.trim() && !expiresAt)
-    problems.push(`${expiresField.label} รูปแบบไม่ถูกต้อง`);
+  for (const [f, d] of [[expiresField, expiresAt], [linkField, linkExpires]] as const)
+    if (f && form.values[f.key]?.trim() && !d) problems.push(`${f.label} รูปแบบไม่ถูกต้อง`);
 
   const units = slots.map((slot) => {
     const missing: string[] = [];
@@ -56,6 +59,7 @@ export function buildUnits(
       let value = '';
       if (f.kind === 'slot') value = slot ? `จอ ${slot}` : '';
       else if (f.kind === 'expires_at') value = expiresAt ? expiresAt.toISOString() : '';
+      else if (f.kind === 'link_expires_at') value = linkExpires ? linkExpires.toISOString() : '';
       else if (f.kind === 'pin' && f.per_slot && slot)
         value = (form.pins[String(slot)] ?? '').trim();
       else value = (form.values[f.key] ?? '').trim();
@@ -73,12 +77,27 @@ export function buildUnits(
       // ข้อความรวม (ระบบเปิดดูเดิมใช้ช่องนี้) — วันเวลาแสดงเป็นเวลาไทย
       text:
         out
-          .map((x) => `${x.label}: ${x.kind === 'expires_at' ? thaiDateTime(new Date(x.value)) : x.value}`)
+          .map((x) => `${x.label}: ${isDateKind(x.kind) ? thaiDateTime(new Date(x.value)) : x.value}`)
           .join('\n') || '-',
     };
     return { slot, payload, missing, ready: missing.length === 0 && problems.length === 0 };
   });
   return { expiresAt, units, problems };
+}
+
+/** ช่องวันเวลา (เก็บ ISO แสดงเวลาไทย) */
+export const isDateKind = (k?: string) => k === 'expires_at' || k === 'link_expires_at';
+
+/**
+ * กุญแจตรวจรายการซ้ำของ 1 ฟอร์ม = ค่าช่องตัวตนตัวแรก (อีเมล → โค้ด → ลิงก์เชิญ) ตัวพิมพ์เล็ก
+ * ไม่มีช่องตัวตน = null (ตรวจซ้ำไม่ได้) · ใช้ใน saveStock (นำเข้า CSV + ฟอร์มปกติ)
+ */
+export function identityOf(fields: TemplateField[], values: Record<string, string>) {
+  for (const kind of ['email', 'code', 'invite_link'] as const) {
+    const f = fields.find((x) => x.audience === 'stock' && x.kind === kind && values[x.key]?.trim());
+    if (f) return { label: f.label, kind: f.kind, value: values[f.key]!.trim().toLowerCase() };
+  }
+  return null;
 }
 
 /** ชื่อชนิดช่อง (ใช้ในข้อความแจ้ง) */

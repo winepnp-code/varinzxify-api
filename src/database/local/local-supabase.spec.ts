@@ -3177,7 +3177,7 @@ describe('local supabase', () => {
     await database.exec("update public.products set status = 'archived' where id in (select id from public.products where slug like 'netflix-share%')");
   });
 
-  it('premium phase 2: notify queue survives failures, claim swaps in a replacement, notify a set', async () => {
+  it('premium phase 2: notify queue survives failures, admin swaps the claimed unit, worklist, bulk, duplicates, low-stock alert', async () => {
     const database = await localDb();
     const { jobs } = await import('../../jobs');
     const { outboxHandlers } = await import('../../modules/premium/premium.outbox');
@@ -3268,7 +3268,7 @@ describe('local supabase', () => {
     expect(await notes()).toBe(1);
     expect(await jobs.outbox()).toMatchObject({ done: 0 }); // ไม่ส่งซ้ำ
 
-    // ---- แจ้งเคลม: หน่วยเดิมรอตรวจ + ได้หน่วยทดแทนจากชุดอื่นทันที ----
+    // ---- แจ้งเคลม: หน่วยเดิมรอตรวจ → แอดมินเปลี่ยนเฉพาะหน่วยนั้น (ระบบไม่เปลี่ยนเอง) ----
     const first = (await delivery()).items[0]!;
     expect(first.can_claim).toBe(true);
     const firstUnit = first.units[0]!;
@@ -3279,37 +3279,133 @@ describe('local supabase', () => {
     ).toBe(404);
     const claim = await call('POST', `/premium/units/${firstUnit.unit_id}/claim`, buyer.token, { reason: 'รหัสผ่านถูกเปลี่ยน' });
     expect(claim.status, JSON.stringify(claim.body)).toBe(201);
-    expect(claim.body!.data).toMatchObject({ replaced: true });
-    const afterClaim = (await delivery()).items[0]!.units;
-    expect(afterClaim.map((u) => u.under_review)).toEqual([false, true]);
-    // หน่วยทดแทนมาจากชุดอื่นก่อน (อีเมลบัญชีคนละตัว)
-    expect(afterClaim[0]!.fields.find((f) => f.key === 'email')!.value).not.toBe(firstEmail);
-    expect(afterClaim[1]!.fields).toEqual([]); // หน่วยที่แจ้งเคลมไม่แสดงค่าเดิม
-    expect(await available()).toBe(1);
+    expect(claim.body!.data).toMatchObject({ replaced: false });
+    expect((await delivery()).items[0]!.units.map((u) => u.under_review)).toEqual([true]);
+    expect((await delivery()).items[0]!.units[0]!.fields).toEqual([]); // ไม่แสดงค่าเดิมระหว่างตรวจ
+    expect(await available()).toBe(2); // ยังไม่ตัดสต๊อกจนแอดมินเปลี่ยน
     expect(
       (await call('POST', `/premium/units/${firstUnit.unit_id}/claim`, buyer.token, { reason: 'ซ้ำ' })).body?.error?.code,
     ).toBe('claim_exists');
+
+    type Work = {
+      problems: { id: string; order_id: string; status: string }[];
+      claims: { id: string; old_slot: number | null; order_no: string; variant_id: string }[];
+      review_units: { id: string }[];
+      low_stock: { variant_id: string; available: number }[];
+      expiring: { set_id: string }[];
+    };
+    const work = async () => (await call('GET', '/admin/premium/worklist', adminToken)).body!.data as Work;
+    const w1 = await work();
+    expect(w1.claims).toHaveLength(1);
+    expect(w1.claims[0]).toMatchObject({ variant_id: variantId });
+    expect((await call('GET', '/admin/premium/worklist', buyer.token)).status).toBe(403);
+    const claimId = w1.claims[0]!.id;
+    expect((await call('POST', `/admin/premium/claims/${claimId}/replace`, buyer.token, {})).status).toBe(403);
+
+    // แอดมินกด "ส่งชิ้นใหม่ (อัตโนมัติ)" → ได้จอจากชุดอื่นก่อน · หน่วยเดิมยังรอตรวจ (ไม่กลับมาขายเอง)
+    const replaced = await call('POST', `/admin/premium/claims/${claimId}/replace`, adminToken, {});
+    expect(replaced.status, JSON.stringify(replaced.body)).toBe(200);
+    const afterReplace = (await delivery()).items[0]! as unknown as {
+      units: { unit_id: string; under_review: boolean; replacement: boolean; fields: { key: string; value: string }[] }[];
+      claims: { status: string; old_slot: number | null; new_slot: number | null }[];
+    };
+    expect(afterReplace.units).toHaveLength(1);
+    expect(afterReplace.units[0]).toMatchObject({ under_review: false, replacement: true });
+    expect(afterReplace.units[0]!.fields.find((f) => f.key === 'email')!.value).not.toBe(firstEmail);
+    expect(afterReplace.claims).toEqual([expect.objectContaining({ status: 'replaced', new_slot: 1 })]);
+    expect(await available()).toBe(1);
+    const { rows: oldUnit } = await database.query<{ status: string }>('select status from public.inventory where id = $1', [firstUnit.unit_id]);
+    expect(oldUnit[0]!.status).toBe('review');
+    expect((await call('POST', `/admin/premium/claims/${claimId}/replace`, adminToken, {})).body?.error?.code).toBe('claim_not_pending');
     const { rows: claims } = await database.query<{ status: string }>(
       'select c.status from public.warranty_claims c join public.order_items oi on oi.id = c.order_item_id where oi.order_id = $1',
       [orderId],
     );
     expect(claims.map((c) => c.status)).toEqual(['replaced']);
+    expect((await work()).review_units.map((u) => u.id)).toEqual([firstUnit.unit_id]);
 
-    // เคลมหน่วยทดแทน → ได้หน่วยสุดท้าย · เคลมอีกครั้งตอนของหมด → รอทีมงาน (ไม่ทดแทน)
-    const second = await call('POST', `/premium/units/${afterClaim[0]!.unit_id}/claim`, buyer.token, { reason: 'เข้าไม่ได้' });
-    expect(second.body!.data).toMatchObject({ replaced: true });
+    // เคลมชิ้นทดแทน → แอดมินไม่อนุมัติ → ชิ้นเดิมกลับมาใช้ได้ + ประวัติ 2 รายการ
+    const replacementId = afterReplace.units[0]!.unit_id;
+    await call('POST', `/premium/units/${replacementId}/claim`, buyer.token, { reason: 'เข้าไม่ได้' });
+    const claim2 = (await work()).claims[0]!.id;
+    expect((await call('POST', `/admin/premium/claims/${claim2}/reject`, adminToken, { note: '' })).status).toBe(400);
+    expect((await call('POST', `/admin/premium/claims/${claim2}/reject`, adminToken, { note: 'ทดสอบแล้วเข้าได้ปกติ' })).status).toBe(200);
+    const afterReject = (await delivery()).items[0]! as unknown as typeof afterReplace;
+    expect(afterReject.units.map((u) => u.under_review)).toEqual([false]);
+    expect(afterReject.claims.map((c) => c.status)).toEqual(['replaced', 'rejected']);
+
+    // ---- อัปเดตหลายรายการ: ตรวจจอเดิมแล้วขายต่อ · พักขาย/เปิดขาย ข้ามจอที่ขายแล้ว ----
+    const bulk = (body: unknown) => call('POST', '/admin/premium/units/bulk', adminToken, body);
+    expect((await bulk({ ids: [firstUnit.unit_id], action: 'reviewed' })).body!.data).toEqual({ changed: 1, skipped: 0 });
+    expect(await available()).toBe(2);
+    expect((await work()).review_units).toEqual([]);
+    const allIds = (
+      await database.query<{ id: string }>('select id from public.inventory where variant_id = $1', [variantId])
+    ).rows.map((r) => r.id);
+    // ---- แจ้งเตือนใกล้หมด: เกณฑ์ 1 → พักจนเหลือ 0 แจ้ง 1 ครั้ง · เติมกลับรีเซ็ต แจ้งใหม่ได้ ----
+    const { rows: adminRow } = await database.query<{ id: string }>("select id from auth.users where email = 'admin@test.local'");
+    const stockAlerts = async () =>
+      Number(
+        (
+          await database.query<{ n: string }>(
+            "select count(*) as n from public.notifications where user_id = $1 and type = 'stock' and link like $2",
+            [adminRow[0]!.id, `%${variantId}%`],
+          )
+        ).rows[0]!.n,
+      );
+    await database.query('update public.product_variants set low_stock_threshold = 1 where id = $1', [variantId]);
+    // ขายจอแรกตอนต้นเทสต์ (เกณฑ์เดิม 3) แจ้งไปแล้ว 1 ครั้ง → ยังไม่แจ้งซ้ำจนกว่าจะเติมเกินเกณฑ์
+    const before = await stockAlerts();
+    expect(before).toBe(1);
+    expect((await bulk({ ids: allIds, action: 'pause' })).body!.data).toEqual({ changed: 2, skipped: 1 });
     expect(await available()).toBe(0);
-    const third = (await delivery()).items[0]!.units[0]!;
-    const noStock = await call('POST', `/premium/units/${third.unit_id}/claim`, buyer.token, { reason: 'ยังเข้าไม่ได้' });
-    expect(noStock.body!.data).toMatchObject({ replaced: false });
-    expect((await delivery()).items[0]!.units.every((u) => u.under_review)).toBe(true);
+    expect(await stockAlerts()).toBe(1);
+    expect((await work()).low_stock.map((v) => v.variant_id)).toContain(variantId);
+    expect((await bulk({ ids: allIds, action: 'resume' })).body!.data).toEqual({ changed: 2, skipped: 1 });
+    expect(await available()).toBe(2); // 2 > เกณฑ์ 1 → รีเซ็ต
+    await bulk({ ids: allIds, action: 'pause' });
+    expect(await stockAlerts()).toBe(2); // หมดอีกรอบ แจ้งใหม่
+    await bulk({ ids: allIds, action: 'resume' });
+    expect((await work()).low_stock.map((v) => v.variant_id)).not.toContain(variantId);
 
-    // ---- แจ้งลูกค้าทั้งชุด (ชุดแรกมีออเดอร์นี้ออเดอร์เดียว แม้ได้ 2 หน่วย) ----
+    // ---- ตรวจรายการซ้ำก่อนบันทึก: ซ้ำในชุดที่ส่ง + ซ้ำกับสต๊อกเดิม → บันทึกจริงถูกปฏิเสธ ----
+    const dupForms = {
+      variant_id: variantId,
+      receipt: { client_key: crypto.randomUUID() },
+      forms: [
+        { client_key: crypto.randomUUID(), values: { email: 'A@yt.test', password: 'x', expires: far }, slots: [2, 3] },
+        { client_key: crypto.randomUUID(), values: { email: 'new@yt.test', password: 'y', expires: far }, slots: [4] },
+        { client_key: crypto.randomUUID(), values: { email: 'new@yt.test', password: 'y', expires: far }, slots: [4] },
+      ],
+    };
+    const dry = await call('POST', '/admin/premium/stock', adminToken, { ...dupForms, dry_run: true });
+    expect((dry.body!.data as { summary: { duplicates: unknown[] } }).summary.duplicates).toEqual([
+      expect.objectContaining({ form_no: 1, slot: 2, where: 'stock', value: 'a@yt.test' }),
+      expect.objectContaining({ form_no: 3, slot: 4, where: 'batch' }),
+    ]);
+    const rejected = await call('POST', '/admin/premium/stock', adminToken, dupForms);
+    expect(rejected.status).toBe(409);
+    expect(rejected.body?.error?.code).toBe('duplicate_stock');
+
+    // ---- ส่งแจ้งเตือนใหม่จากงานค้าง: ไม่หักเงิน/ไม่สร้างออเดอร์ซ้ำ ----
+    const balance = async () =>
+      Number((await database.query<{ b: string }>('select balance_satang as b from public.profiles where id = $1', [buyer.id])).rows[0]!.b);
+    const bal = await balance();
+    await database.query("update public.outbox set status = 'failed', attempts = 5 where ref_id = $1", [orderId]);
+    const problem = (await work()).problems.find((p) => p.order_id === orderId)!;
+    expect(problem).toMatchObject({ status: 'failed' });
+    const retried = await call('POST', `/admin/premium/outbox/${problem.id}/retry`, adminToken);
+    expect(retried.body!.data).toMatchObject({ status: 'done' });
+    expect(await balance()).toBe(bal);
+    expect((await work()).problems.find((p) => p.order_id === orderId)).toBeUndefined();
+    const third = (await delivery()).items[0]!.units[0]!;
+
+    // ---- แจ้งลูกค้าทั้งชุด (ชุดของชิ้นทดแทน: ลูกค้าคนนี้คนเดียว) ----
     const units = (await call('GET', `/admin/premium/units?variant=${variantId}`, adminToken)).body!.data as {
       sets: { id: string; form_no: number }[];
     };
-    // ชุดของหน่วยแรกที่ซื้อ: ได้ 2 หน่วยในออเดอร์เดียว (หน่วยแรก + หน่วยทดแทนรอบที่สอง)
-    const setA = units.sets.find((x) => x.form_no === (firstEmail === 'a@yt.test' ? 1 : 2))!;
+    // ชิ้นทดแทนมาจากชุดอื่น (อีเมลคนละตัวกับชิ้นแรก) · จอเดิมคืนสต๊อกแล้ว ไม่ผูกออเดอร์
+    const setA = units.sets.find((x) => x.form_no === (firstEmail === 'a@yt.test' ? 2 : 1))!;
     const notified = await call('POST', `/admin/premium/sets/${setA.id}/notify`, adminToken, {
       title: 'บัญชี YouTube มีปัญหา',
       message: 'ทีมงานกำลังแก้ไข ขออภัยในความไม่สะดวก',
