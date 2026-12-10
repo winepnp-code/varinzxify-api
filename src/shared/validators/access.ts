@@ -60,6 +60,7 @@ export const SETTING_KEYS = [
   'premium_ops',
   'telegram',
   'retention',
+  'music',
 ] as const;
 export type SettingKey = (typeof SETTING_KEYS)[number];
 

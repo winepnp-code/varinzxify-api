@@ -156,3 +156,36 @@ describe('settingSchemas', () => {
     }
   });
 });
+
+describe('settingSchemas.music (กล่องเพลงประจำร้าน)', () => {
+  it('ส่งค่าว่างได้ค่าเริ่มต้นครบ (ปิดไว้ก่อน)', () => {
+    expect(settingSchemas.music.parse({})).toEqual({
+      enabled: false,
+      position: 'bottom-left',
+      default_volume: 25,
+      loop: true,
+      shuffle: false,
+      playlist: [],
+      festive: [],
+    });
+  });
+
+  it('รับรหัสวิดีโอ 11 ตัว และปฏิเสธลิงก์/รหัสผิดรูป', () => {
+    const ok = settingSchemas.music.safeParse({
+      playlist: [{ video_id: 'dQw4w9WgXcQ', title: 'เพลงร้าน' }],
+    });
+    expect(ok.success).toBe(true);
+    for (const video_id of [
+      'https://youtu.be/dQw4w9WgXcQ',
+      'short',
+      'dQw4w9WgXc!',
+    ]) {
+      expect(
+        settingSchemas.music.safeParse({ playlist: [{ video_id }] }).success,
+      ).toBe(false);
+    }
+    expect(
+      settingSchemas.music.safeParse({ default_volume: 101 }).success,
+    ).toBe(false);
+  });
+});

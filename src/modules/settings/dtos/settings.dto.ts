@@ -136,6 +136,17 @@ export const CHECK_EFFECTS = [
 export const MENU_ICONS = ['classic', 'cross', 'offset', 'compact'] as const;
 export const MENU_MOTIONS = ['slide', 'fold', 'pop', 'stagger'] as const;
 
+/** กล่องเพลงประจำร้าน (setting key "music") → หน้าเว็บ components/layout/music-box.tsx */
+export const MUSIC_POSITIONS = ['bottom-left', 'bottom-right'] as const;
+const musicTrack = z.object({
+  // รหัสวิดีโอ YouTube 11 ตัว (หลังบ้านแปลงลิงก์ที่วางเป็นรหัสให้ ← lib/youtube.ts ฝั่งเว็บ)
+  video_id: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{11}$/, 'รหัสวิดีโอ YouTube ไม่ถูกต้อง'),
+  title: z.string().trim().max(100).default(''),
+});
+const musicPlaylist = z.array(musicTrack).max(50).default([]);
+
 export const settingSchemas = {
   // หน้าตา & การเคลื่อนไหว: แอดมินเลือกที่ /admin/settings/ui → เว็บอ่านใน layout.tsx (UiProvider)
   // ทุกช่องมีค่าเริ่มต้น: เพิ่มช่องใหม่ในอนาคตได้ ข้อมูลเก่าไม่พัง
@@ -154,6 +165,28 @@ export const settingSchemas = {
     menu_motion: z.enum(MENU_MOTIONS).default('slide'),
     route_progress: z.boolean().default(true),
     overlay_blur: z.boolean().default(true),
+  }),
+  // กล่องเพลงประจำร้าน: แอดมินวางลิงก์ YouTube ที่ /admin/settings/music
+  // → หน้าเว็บ (main)/layout.tsx แสดง MusicBox (เล่นทันที ถ้าเบราว์เซอร์บล็อกจะเล่นเมื่อลูกค้าแตะหน้าเว็บครั้งแรก)
+  music: z.object({
+    enabled: z.boolean().default(false),
+    position: z.enum(MUSIC_POSITIONS).default('bottom-left'),
+    default_volume: z.number().int().min(0).max(100).default(25),
+    loop: z.boolean().default(true),
+    shuffle: z.boolean().default(false),
+    playlist: musicPlaylist,
+    // เพลงช่วงเทศกาล: วันนี้อยู่ในช่วง from–to (ข้ามปีได้ เช่น 12-20 → 01-05) ใช้ playlist นี้แทน
+    festive: z
+      .array(
+        z.object({
+          label: z.string().trim().max(40).default(''),
+          from: monthDay,
+          to: monthDay,
+          playlist: musicPlaylist,
+        }),
+      )
+      .max(12)
+      .default([]),
   }),
   // ดันสินค้าค้างสต๊อก: แอดมินตั้งที่ /admin/settings/stock_push
   // → ฐานข้อมูลอ่านใน clearance_list() (migrations/20261213000100_clearance.sql) ใช้คิดราคา/แจ้งเตือน
