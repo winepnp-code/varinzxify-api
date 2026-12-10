@@ -15,6 +15,7 @@ import { walletService } from '../wallet';
 import { adminService } from './admin.service';
 import { crudService } from './crud.service';
 import { emailAdminService } from './email-admin.service';
+import { storageService } from './storage.service';
 import { opsService } from './operations.service';
 import { getResource } from './resources';
 import { worklistService } from './worklist.service';
@@ -495,5 +496,7 @@ r.delete(
 // อีเมลถึงลูกค้า: สถานะช่องทาง + ส่งอีเมลทดสอบ (email-admin.service.ts → shared/mail/email.service.ts)
 r.get('/email', async (c) => emailAdminService.status(await c.actor()));
 r.post('/email/test', async (c) => emailAdminService.test(await c.actor(), await c.body()), { rate: 'write' });
+// พื้นที่เก็บข้อมูล: ใช้ไป/เหลือ/เพดาน (storage.service.ts ← DB storage_usage() · เพดาน env SITE_STORAGE_LIMIT_MB)
+r.get('/storage', async (c) => storageService.usage(await c.actor()));
 
 export const adminController = r.list;

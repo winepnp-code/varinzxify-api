@@ -3888,6 +3888,98 @@ describe('local supabase', () => {
   });
 
   // อีเมลถึงลูกค้า: สถานะ + ส่งทดสอบ (admin/email-admin.service.ts) — เทสต์ไม่มี RESEND/SMTP = ยังไม่ตั้งค่า
+  it('storage: usage counts uploads, a full site blocks shop images but not customer slips', async () => {
+    const b = browser();
+    const saved = process.env.SITE_STORAGE_LIMIT_MB;
+    delete process.env.SITE_STORAGE_LIMIT_MB;
+    try {
+      const customer = (
+        await b.auth.signUp({ email: 'storage@test.local', password: 'storage-pass-1' })
+      ).data.session!.access_token;
+      expect((await call('GET', '/admin/storage', customer)).status).toBe(403);
+
+      type Usage = {
+        files: { part: string; count: number; bytes: number }[];
+        database: { bytes: number; tables: { name: string; bytes: number }[] };
+        total_bytes: number;
+        limit_bytes: number | null;
+        remaining_bytes: number | null;
+        percent: number | null;
+      };
+      const usage = async () => {
+        const r = await call('GET', '/admin/storage', adminToken);
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+        return r.body!.data as Usage;
+      };
+      const before = await usage();
+      // ไม่ตั้งเพดาน = ไม่จำกัด แต่ยังเห็นยอดที่ใช้
+      expect(before.limit_bytes).toBeNull();
+      expect(before.percent).toBeNull();
+      expect(before.database.bytes).toBeGreaterThan(0);
+      expect(before.database.tables.length).toBeGreaterThan(0);
+      expect(JSON.stringify(before)).not.toMatch(/key|secret|token|password/i);
+
+      // อัปโหลดแบนเนอร์ 4 KB → ส่วน branding เพิ่มขึ้น
+      const up = await call('POST', '/admin/uploads', adminToken, { kind: 'banner', content_type: 'image/webp' });
+      expect(up.status, JSON.stringify(up.body)).toBe(201);
+      const { path, token } = up.body!.data as { path: string; token: string };
+      const bytes = new Uint8Array(4096);
+      expect(
+        (
+          await b.storage
+            .from('product-images')
+            .uploadToSignedUrl(path, token, new Blob([bytes], { type: 'image/webp' }), { contentType: 'image/webp' })
+        ).error,
+      ).toBeNull();
+      const after = await usage();
+      const part = (u: Usage) => u.files.find((f) => f.part === 'branding')?.bytes ?? 0;
+      expect(part(after) - part(before)).toBe(4096);
+
+      // เพดานเล็กมาก (เต็มแน่นอน) → รูปร้าน 422 storage_full · สลิปลูกค้ายังอัปได้
+      process.env.SITE_STORAGE_LIMIT_MB = '0.001';
+      // เปิด Telegram ชั่วคราว → แจ้งพื้นที่เต็มวันละ 1 ครั้ง (เรียกซ้ำไม่แจ้งซ้ำ)
+      const database = await localDb();
+      await database.query(`update public.store_settings set value = value || '{"enabled": true, "chat_id": "-1001"}'::jsonb where key = 'telegram'`);
+      const full = await usage();
+      await usage();
+      const { rows: alerts } = await database.query<{ text: string }>(
+        "select payload ->> 'text' as text from public.outbox where kind = 'telegram' and payload ->> 'event' = 'storage'",
+      );
+      await database.query(`update public.store_settings set value = value || '{"enabled": false}'::jsonb where key = 'telegram'`);
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]!.text).toContain('พื้นที่เว็บเต็มแล้ว');
+      expect(full.limit_bytes).toBe(1049);
+      expect(full.remaining_bytes).toBe(0);
+      expect(full.percent).toBe(100);
+      const blocked = await call('POST', '/admin/uploads', adminToken, { kind: 'branding', content_type: 'image/webp' });
+      expect(blocked.status).toBe(422);
+      expect(blocked.body!.error).toMatchObject({ code: 'storage_full' });
+      const products = (await call('GET', '/products?limit=1')).body!.data as { id: string }[];
+      expect(
+        (
+          await call('POST', `/admin/products/${products[0]!.id}/images/upload`, adminToken, {
+            content_type: 'image/webp',
+          })
+        ).status,
+      ).toBe(422);
+      expect(
+        (await call('POST', '/wallet/topups/upload', customer, { content_type: 'image/png' })).status,
+      ).toBe(201);
+      // Dashboard แสดงงานค้าง "พื้นที่เต็ม"
+      const work = (await call('GET', '/admin/worklist', adminToken)).body!.data as { key: string; title: string }[];
+      expect(work.find((s) => s.key === 'storage')?.title).toBe('พื้นที่เก็บข้อมูลเต็ม');
+
+      // เพดานใหญ่ → อัปโหลดได้อีก และไม่มีงานค้างเรื่องพื้นที่
+      process.env.SITE_STORAGE_LIMIT_MB = '5000';
+      expect((await call('POST', '/admin/uploads', adminToken, { kind: 'branding', content_type: 'image/webp' })).status).toBe(201);
+      const ok = (await call('GET', '/admin/worklist', adminToken)).body!.data as { key: string }[];
+      expect(ok.some((s) => s.key === 'storage')).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.SITE_STORAGE_LIMIT_MB;
+      else process.env.SITE_STORAGE_LIMIT_MB = saved;
+    }
+  });
+
   it('email settings: status hides secrets, test needs settings.manage and a valid address', async () => {
     const customer = (
       await browser().auth.signUp({ email: 'mailtest@test.local', password: 'mail-pass-1' })

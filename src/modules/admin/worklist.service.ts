@@ -4,6 +4,7 @@ import type { SaleType } from '../../database';
 import { db } from '../../database/supabase.service';
 import type { Permission } from '../../shared/validators/access';
 import { clearanceRows, stockPushSettings } from '../products/clearance';
+import { readStorageUsage, STORAGE_WARN_PERCENT, storageLimitBytes } from './storage.service';
 
 /**
  * รายการงานค้างใน Dashboard — คำนวณสดจากข้อมูลจริงทุกครั้ง จัดการเสร็จแล้วหายเอง (ไม่มีสถานะ "ทำแล้ว" ให้ค้าง)
@@ -35,7 +36,8 @@ export type WorkSectionKey =
   | 'preorder'
   | 'low_stock'
   | 'stuck_stock'
-  | 'best_sellers';
+  | 'best_sellers'
+  | 'storage';
 
 /** ตรวจสิทธิ์เข้า Dashboard ก่อนกรองข้อมูลตามสิทธิ์รายเมนู */
 function requireStaff(actor: Actor | null) {
@@ -181,6 +183,32 @@ export const worklistService = {
       ]);
 
     const sections: WorkSection[] = [];
+    // พื้นที่เว็บใกล้เต็ม (มีเพดาน SITE_STORAGE_LIMIT_MB เท่านั้น) → storage.service.ts
+    if (can('settings.manage') && storageLimitBytes() !== null) {
+      const u = await readStorageUsage();
+      if (u.percent !== null && u.percent >= STORAGE_WARN_PERCENT) {
+        const full = u.percent >= 100;
+        sections.push({
+          key: 'storage',
+          title: full ? 'พื้นที่เก็บข้อมูลเต็ม' : 'พื้นที่เก็บข้อมูลใกล้เต็ม',
+          hint: full ? 'อัปโหลดรูปใหม่ไม่ได้ · ลูกค้ายังซื้อและส่งสลิปได้' : 'ลบรูปที่ไม่ใช้ หรือขอเพิ่มพื้นที่',
+          icon: 'cloud',
+          href: '/admin/storage',
+          total: 1,
+          items: [
+            {
+              id: 'storage',
+              title: `ใช้ไป ${u.percent}%`,
+              detail: 'ดูว่าอะไรใช้พื้นที่มากที่สุด',
+              href: '/admin/storage',
+              status: full ? 'เต็ม' : 'ใกล้เต็ม',
+              tone: full ? 'danger' : 'warning',
+              at: null,
+            },
+          ],
+        });
+      }
+    }
     if (approvals.allowed)
       sections.push({
         key: 'approvals',

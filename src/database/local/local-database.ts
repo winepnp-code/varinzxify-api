@@ -114,6 +114,9 @@ create table if not exists storage.objects (
   created_at timestamptz not null default now(),
   unique (bucket_id, name)
 );
+-- เหมือน Supabase จริง: ขนาด/ชนิดไฟล์อยู่ใน metadata (storage_usage() อ่านจากตรงนี้) · แถวเก่าเติมจากคอลัมน์ size
+alter table storage.objects add column if not exists metadata jsonb;
+update storage.objects set metadata = jsonb_build_object('size', size, 'mimetype', content_type) where metadata is null;
 create or replace function storage.foldername(name text) returns text[] language sql immutable as
   $f$ select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $f$;
 create schema if not exists local_meta;

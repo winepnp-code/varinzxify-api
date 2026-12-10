@@ -34,7 +34,7 @@
 | แจ้งเตือนในเว็บ / อีเมล | 🟡 | notifications, shared/mail, shared/notify | อีเมลถึงลูกค้าส่งผ่าน Resend หรือ SMTP (เช่น Gmail) ตาม env ฝั่ง API (`shared/mail/email.service.ts` → `deliver()`) · สถานะ/ส่งทดสอบ `GET /admin/email` · `POST /admin/email/test` (การ์ดในหน้าตั้งค่าระบบ) · Telegram ใช้ได้แล้ว (`shared/notify/telegram.ts`, คิว outbox) ดูหัวข้อ 5 |
 | แอปพรีเมียม (สต๊อกรายจอ) | ✅ ระยะ 1–3 | premium | `/premium/...` — ดู `src/modules/premium/README.md` |
 | ไอคอน / โลโก้แอปของสินค้า | ✅ | products (`products.icon`) | เลือกที่หน้าแก้สินค้า (ไอคอนเส้น หรือโลโก้แอป `brand:<ชื่อ>`) · หน้าเว็บแสดง รูปที่อัปโหลด → โลโก้ → ไอคอนหมวด · หน้าเว็บไม่ใช้อิโมจิ (ยกเว้นข้อความ Telegram/อีเมล) |
-| พื้นที่เก็บข้อมูล + เพดานสำหรับเว็บเช่า | ⬜ กำลังทำ | admin (`storage.service.ts`) | `GET /admin/storage` · เพดานจาก env `SITE_STORAGE_LIMIT_MB` (ผู้เช่าแก้ไม่ได้) · เต็ม = อัปโหลดรูปร้านไม่ได้ แต่สลิปลูกค้ายังได้ |
+| พื้นที่เก็บข้อมูล + เพดานสำหรับเว็บเช่า | ✅ | admin (`storage.service.ts`) | `GET /admin/storage` (หน้า `/admin/storage`) · DB `storage_usage()` · เพดานจาก env `SITE_STORAGE_LIMIT_MB` (ผู้เช่าแก้ไม่ได้) · เต็ม = อัปโหลดรูปร้าน 422 `storage_full` แต่สลิปลูกค้ายังได้ · ≥ 80% = งานค้างใน Dashboard + Telegram วันละครั้ง (`on_storage`) · ยังไม่มี: ลบสลิป/บันทึกเก่าอัตโนมัติ |
 | เมนูหลังบ้านจัดตามงาน + แท็บ | ⬜ กำลังทำ | (หน้าเว็บ) `admin-menu.ts` | รวมหน้าที่เกี่ยวกันเป็นแท็บ · ระบบอนาคตแสดง "เร็ว ๆ นี้" |
 
 ---

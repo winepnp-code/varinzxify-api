@@ -16,6 +16,7 @@ import { oneGameDelivery } from '../orders/game-delivery';
 import { spentByUser } from '../users/user.service';
 
 import { toCsv } from './csv';
+import { assertUploadSpace } from './storage.service';
 
 const term = (q: unknown) =>
   typeof q === 'string'
@@ -88,6 +89,7 @@ export const opsService = {
     requirePermission(actor, 'products.manage');
     const ext = IMAGE_EXT[contentType];
     if (!ext) throw errors.badRequest('รองรับ WEBP, AVIF, PNG, JPG');
+    await assertUploadSpace(); // พื้นที่เต็ม → 422 storage_full (storage.service.ts)
     const path = `${productId}/${crypto.randomUUID()}.${ext}`;
     const res = await db()
       .storage.from('product-images')
@@ -172,6 +174,7 @@ export const opsService = {
     );
     const ext = IMAGE_EXT[contentType];
     if (!ext) throw errors.badRequest('รองรับ WEBP, AVIF, PNG, JPG');
+    await assertUploadSpace(); // พื้นที่เต็ม → 422 storage_full (storage.service.ts)
     const path = `${k === 'branding' ? 'branding' : 'banners'}/${crypto.randomUUID()}.${ext}`;
     const res = await db()
       .storage.from('product-images')

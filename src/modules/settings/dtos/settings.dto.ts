@@ -401,6 +401,7 @@ export const settingSchemas = {
     on_report: z.boolean().default(true),
     on_tax_request: z.boolean().default(true), // คำขอใบกำกับภาษี (migration 20261224000000)
     on_topup: z.boolean().default(true), // สลิปรอตรวจ + เงินเข้ากระเป๋า
+    on_storage: z.boolean().default(true), // พื้นที่เว็บใกล้เต็ม ≥ 80% (admin/storage.service.ts · migration 20261225000100)
   }),
 } as const;
 

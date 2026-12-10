@@ -146,8 +146,10 @@ async function writeObject(
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, bytes);
   const { rows } = await db.query<{ id: string }>(
-    `insert into storage.objects (bucket_id, name, content_type, size) values ($1, $2, $3, $4)
-     on conflict (bucket_id, name) do update set content_type = excluded.content_type, size = excluded.size, created_at = now()
+    `insert into storage.objects (bucket_id, name, content_type, size, metadata)
+     values ($1, $2, $3, $4, jsonb_build_object('size', $4::bigint, 'mimetype', $3::text))
+     on conflict (bucket_id, name) do update set content_type = excluded.content_type, size = excluded.size,
+       metadata = excluded.metadata, created_at = now()
      returning id`,
     [bucket, path, contentType, bytes.byteLength],
   );

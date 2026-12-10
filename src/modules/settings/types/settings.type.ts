@@ -201,6 +201,7 @@ export interface PrivateSettings {
     on_report: boolean;
     on_tax_request: boolean;
     on_topup: boolean;
+    on_storage: boolean;
   };
 }
 
