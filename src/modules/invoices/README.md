@@ -41,5 +41,10 @@ curl -X POST $API/api/v1/tax/requests -H "Authorization: Bearer $TOKEN" -H "Cont
        "branch_type":"head","buyer_address":"99/1 ถนน… กรุงเทพฯ 10110","email":"a@b.co","save_profile":true}'
 ```
 
+## ส่งอีเมลใบกำกับ
+- ใช้ช่องทางกลาง `shared/mail/email.service.ts` (`deliver()`): `RESEND_API_KEY` ก่อน ไม่มีจึงใช้ SMTP (`SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS`) ไม่มีทั้งคู่ = ไม่ส่ง (คำขอค้าง `approved` กดส่งซ้ำได้)
+- Gmail: เปิด 2-Step Verification → สร้างรหัสผ่านแอป → `smtp.gmail.com` / `465` · ผู้ส่งจะเป็นอีเมล Gmail นั้น
+- ทดสอบ: หลังบ้าน → ตั้งค่าระบบ → การ์ด "อีเมลถึงลูกค้า" → ส่งอีเมลทดสอบ (`POST /admin/email/test`)
+
 ## เทสต์
 `src/database/local/local-supabase.spec.ts` → "tax invoice: top-ups of 1,000+ only, approval required, owner-only access"

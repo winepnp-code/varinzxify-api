@@ -31,7 +31,7 @@
 | ใบกำกับภาษีจากการเติมเงิน | ✅ ระยะที่ 1 | invoices | `/tax/...` — ดูหัวข้อ 2 |
 | เอฟเฟกต์เทศกาล (หิมะ ซากุระ ฯลฯ) + ตัวโหลด/ปุ่ม | 🟡 | settings (`effects`, `ui`) | ยังไม่มีเอฟเฟกต์จิ้มจอ/ลายเส้นลอย — ดูหัวข้อ 3 |
 | เลขาส่วนตัว | ✅ | secretary | `/admin/secretary` |
-| แจ้งเตือนในเว็บ / อีเมล | 🟡 | notifications, shared/mail, shared/notify | Telegram ใช้ได้แล้วกับแอปพรีเมียม (`shared/notify/telegram.ts`, คิว outbox) — ระบบอื่นยังไม่ส่ง ดูหัวข้อ 5 |
+| แจ้งเตือนในเว็บ / อีเมล | 🟡 | notifications, shared/mail, shared/notify | อีเมลถึงลูกค้าส่งผ่าน Resend หรือ SMTP (เช่น Gmail) ตาม env ฝั่ง API (`shared/mail/email.service.ts` → `deliver()`) · สถานะ/ส่งทดสอบ `GET /admin/email` · `POST /admin/email/test` (การ์ดในหน้าตั้งค่าระบบ) · Telegram ใช้ได้แล้ว (`shared/notify/telegram.ts`, คิว outbox) ดูหัวข้อ 5 |
 | แอปพรีเมียม (สต๊อกรายจอ) | ✅ ระยะ 1–3 | premium | `/premium/...` — ดู `src/modules/premium/README.md` |
 
 ---

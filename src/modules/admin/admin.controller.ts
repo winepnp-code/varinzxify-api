@@ -14,6 +14,7 @@ import { walletService } from '../wallet';
 
 import { adminService } from './admin.service';
 import { crudService } from './crud.service';
+import { emailAdminService } from './email-admin.service';
 import { opsService } from './operations.service';
 import { getResource } from './resources';
 import { worklistService } from './worklist.service';
@@ -490,5 +491,9 @@ r.delete(
     crudService.remove(await c.actor(), c.param('resource'), c.param('id')),
   { status: 204 },
 );
+
+// อีเมลถึงลูกค้า: สถานะช่องทาง + ส่งอีเมลทดสอบ (email-admin.service.ts → shared/mail/email.service.ts)
+r.get('/email', async (c) => emailAdminService.status(await c.actor()));
+r.post('/email/test', async (c) => emailAdminService.test(await c.actor(), await c.body()), { rate: 'write' });
 
 export const adminController = r.list;

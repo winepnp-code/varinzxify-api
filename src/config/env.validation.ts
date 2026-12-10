@@ -17,6 +17,11 @@ const schema = z.object({
     .optional(),
   RESEND_API_KEY: z.string().startsWith('re_').optional(),
   EMAIL_FROM: z.string().default('varinzxify <no-reply@example.com>'),
+  // ส่งอีเมลผ่าน SMTP (ใช้เมื่อไม่มี RESEND_API_KEY) เช่น Gmail: smtp.gmail.com · 465 · อีเมล · รหัสผ่านแอป → shared/mail/email.service.ts
+  SMTP_HOST: z.string().regex(/^[a-zA-Z0-9.-]+$/).optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
+  SMTP_USER: z.string().min(3).optional(),
+  SMTP_PASS: z.string().min(1).optional(),
   // 32 ไบต์ base64 — สร้างด้วย `openssl rand -base64 32`
   INVENTORY_ENCRYPTION_KEY: z.string().min(40).optional(),
   CRON_SECRET: z.string().min(16).optional(),
@@ -41,6 +46,10 @@ function read() {
     REDIS_URL: e.REDIS_URL || undefined,
     RESEND_API_KEY: e.RESEND_API_KEY || undefined,
     EMAIL_FROM: e.EMAIL_FROM || undefined,
+    SMTP_HOST: e.SMTP_HOST || undefined,
+    SMTP_PORT: e.SMTP_PORT || undefined,
+    SMTP_USER: e.SMTP_USER || undefined,
+    SMTP_PASS: e.SMTP_PASS || undefined,
     INVENTORY_ENCRYPTION_KEY: e.INVENTORY_ENCRYPTION_KEY || undefined,
     CRON_SECRET: e.CRON_SECRET || undefined,
     SLIP_PROVIDER: e.SLIP_PROVIDER || undefined,

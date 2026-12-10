@@ -3838,6 +3838,22 @@ describe('local supabase', () => {
     );
   });
 
+  // อีเมลถึงลูกค้า: สถานะ + ส่งทดสอบ (admin/email-admin.service.ts) — เทสต์ไม่มี RESEND/SMTP = ยังไม่ตั้งค่า
+  it('email settings: status hides secrets, test needs settings.manage and a valid address', async () => {
+    const customer = (
+      await browser().auth.signUp({ email: 'mailtest@test.local', password: 'mail-pass-1' })
+    ).data.session!.access_token;
+    expect((await call('GET', '/admin/email', customer)).status).toBe(403);
+    expect((await call('POST', '/admin/email/test', customer, { to: 'a@b.test' })).status).toBe(403);
+    const status = await call('GET', '/admin/email', adminToken);
+    expect(status.status).toBe(200);
+    expect(status.body!.data).toEqual({ provider: null, from: null });
+    expect((await call('POST', '/admin/email/test', adminToken, { to: 'ไม่ใช่อีเมล' })).status).toBe(400);
+    const test = await call('POST', '/admin/email/test', adminToken, { to: 'owner@shop.test' });
+    expect(test.status).toBe(422);
+    expect(test.body!.error).toMatchObject({ code: 'email_not_configured' });
+  });
+
   it('wePAY connection set in back office: encrypted, locked on save, unlock needs owner + phrase', async () => {
     const { clearWepayCredentialsCache } =
       await import('../../modules/game-topup/wepay.credentials');

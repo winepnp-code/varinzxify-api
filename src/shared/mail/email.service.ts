@@ -1,12 +1,91 @@
+import { createTransport, type Transporter } from 'nodemailer';
 import { Resend } from 'resend';
 
 import { env } from '../../config/env.validation';
 import { formatTHB } from '../validators';
 
+/**
+ * ส่งอีเมลถึงลูกค้า/ร้าน — เลือกช่องทางจาก env ฝั่ง API (ไม่ส่งไปหน้าเว็บ):
+ *   1) RESEND_API_KEY มีค่า → Resend (ต้องยืนยันโดเมนผู้ส่งใน Resend)
+ *   2) SMTP_HOST + SMTP_USER + SMTP_PASS มีค่า → SMTP (เช่น Gmail + รหัสผ่านแอป ไม่ต้องมีโดเมน)
+ *   3) ไม่มีทั้งคู่ → ไม่ส่ง (ฟังก์ชันคืน false · ใบเสร็จข้ามไป)
+ * ทดสอบจากหลังบ้าน: POST /admin/email/test (modules/admin/admin.controller.ts)
+ */
 let resend: Resend | null | undefined;
-function client() {
-  resend ??= env().RESEND_API_KEY ? new Resend(env().RESEND_API_KEY) : null;
-  return resend;
+let smtp: Transporter | null | undefined;
+
+/** ช่องทางที่ใช้อยู่ตอนนี้ */
+export function emailProvider(): 'resend' | 'smtp' | null {
+  const e = env();
+  if (e.RESEND_API_KEY) return 'resend';
+  if (e.SMTP_HOST && e.SMTP_USER && e.SMTP_PASS) return 'smtp';
+  return null;
+}
+
+/** ผู้ส่ง: EMAIL_FROM · ถ้ายังเป็นค่าตัวอย่างและใช้ SMTP → ใช้อีเมลที่ล็อกอิน SMTP (Gmail บังคับให้ตรงกัน) */
+export function emailFrom() {
+  const e = env();
+  if (emailProvider() === 'smtp' && /@example\.com>?$/.test(e.EMAIL_FROM)) return `varinzxify <${e.SMTP_USER}>`;
+  return e.EMAIL_FROM;
+}
+
+type Mail = { to: string | string[]; subject: string; html: string };
+
+/**
+ * ส่ง 1 ฉบับ: คืน true = ส่งแล้ว · false = ยังไม่ตั้งค่าอีเมล · ส่งไม่ผ่าน = โยนข้อผิดพลาด (ให้คิวลองใหม่)
+ *   key = กันส่งซ้ำ (Resend ใช้ idempotency key · SMTP ใช้เป็น Message-ID ให้กล่องอีเมลรู้ว่าเป็นฉบับเดียวกัน)
+ */
+async function deliver(mail: Mail, key: string, label: string): Promise<boolean> {
+  const provider = emailProvider();
+  if (!provider) {
+    console.info(`[email] ยังไม่ได้ตั้งค่าอีเมล (RESEND_API_KEY หรือ SMTP_*) ข้าม${label}`);
+    return false;
+  }
+  if (provider === 'resend') {
+    resend ??= new Resend(env().RESEND_API_KEY);
+    const { error } = await resend.emails.send({ from: emailFrom(), ...mail }, { idempotencyKey: key });
+    if (error) throw new Error(`ส่ง${label}ไม่สำเร็จ: ${error.message}`);
+    return true;
+  }
+  const e = env();
+  smtp ??= createTransport({
+    host: e.SMTP_HOST,
+    port: e.SMTP_PORT,
+    secure: e.SMTP_PORT === 465, // 465 = SSL ตั้งแต่ต้น · 587 = STARTTLS
+    requireTLS: e.SMTP_PORT !== 465,
+    auth: { user: e.SMTP_USER, pass: e.SMTP_PASS },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
+  });
+  const domain = (e.SMTP_USER ?? '').split('@')[1] || 'varinzxify.local';
+  try {
+    await smtp.sendMail({
+      from: emailFrom(),
+      ...mail,
+      messageId: `<${key.replace(/[^\w.-]+/g, '.')}@${domain}>`,
+    });
+  } catch (err) {
+    // ข้อความผิดพลาดจาก SMTP ไม่มีรหัสผ่าน (ไม่ใส่ค่า auth ลงข้อความ)
+    throw new Error(`ส่ง${label}ไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return true;
+}
+
+/** อีเมลทดสอบจากหลังบ้าน (ปุ่ม "ส่งอีเมลทดสอบ") */
+export async function sendTestEmail(to: string) {
+  return deliver(
+    {
+      to,
+      subject: 'ทดสอบการส่งอีเมลจากร้าน varinzxify',
+      html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:480px;margin:auto">
+      <h2 style="font-weight:500">ส่งอีเมลได้แล้ว ✅</h2>
+      <p>ระบบส่งใบเสร็จ ใบกำกับภาษี และแจ้งเตือนถึงลูกค้าผ่านช่องทาง <b>${emailProvider()}</b></p>
+    </div>`,
+    },
+    `test/${Date.now()}`,
+    'อีเมลทดสอบ',
+  );
 }
 
 function escapeHtml(s: string) {
@@ -26,14 +105,6 @@ export async function sendOrderReceipt(input: {
   amountSatang: number;
   items: { name: string; quantity: number }[];
 }) {
-  const resend = client();
-  if (!resend) {
-    console.info(
-      '[email] RESEND_API_KEY ไม่ได้ตั้งค่า ข้ามการส่งใบเสร็จ',
-      input.orderNo,
-    );
-    return;
-  }
   const link = `${env().SITE_URL}/orders?no=${encodeURIComponent(input.orderNo)}`;
   const rows = input.items
     .map(
@@ -42,9 +113,8 @@ export async function sendOrderReceipt(input: {
     )
     .join('');
 
-  const { error } = await resend.emails.send(
+  await deliver(
     {
-      from: env().EMAIL_FROM,
       to: input.to,
       subject: `ใบเสร็จคำสั่งซื้อ ${input.orderNo}`,
       html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:480px;margin:auto">
@@ -55,9 +125,9 @@ export async function sendOrderReceipt(input: {
       <p><a href="${link}" style="color:#b83e78">ดูสถานะคำสั่งซื้อ</a></p>
     </div>`,
     },
-    { idempotencyKey: `receipt/${input.orderId}` },
-  );
-  if (error) console.error('[email] ส่งใบเสร็จไม่สำเร็จ', error);
+    `receipt/${input.orderId}`,
+    'ใบเสร็จ',
+  ).catch((err) => console.error('[email]', err instanceof Error ? err.message : err));
 }
 
 /** ใบกำกับภาษีเต็มรูปแบบ (HTML ในอีเมล) — ตรวจรูปแบบกับผู้ทำบัญชีก่อนใช้งานจริง */
@@ -82,14 +152,6 @@ export async function sendTaxInvoiceEmail(inv: {
   total_satang: number;
   issued_at: string;
 }) {
-  const resend = client();
-  if (!resend) {
-    console.info(
-      '[email] RESEND_API_KEY ไม่ได้ตั้งค่า ข้ามการส่งใบกำกับภาษี',
-      inv.invoice_no,
-    );
-    return false; // ไม่ได้ส่งจริง → ผู้เรียกต้องไม่บันทึกว่า "ส่งอีเมลแล้ว" (modules/invoices/tax.service.ts)
-  }
   const rows = inv.lines
     .map(
       (l) =>
@@ -100,9 +162,8 @@ export async function sendTaxInvoiceEmail(inv: {
     dateStyle: 'long',
     timeZone: 'Asia/Bangkok',
   });
-  const { error } = await resend.emails.send(
+  return deliver(
     {
-      from: env().EMAIL_FROM,
       to: inv.email,
       subject: `ใบกำกับภาษี/ใบเสร็จรับเงิน เลขที่ ${inv.invoice_no}`,
       html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:640px;margin:auto">
@@ -122,10 +183,9 @@ export async function sendTaxInvoiceEmail(inv: {
         </table>
       </div>`,
     },
-    { idempotencyKey: `tax-invoice/${inv.id}` },
+    `tax-invoice/${inv.id}`,
+    'ใบกำกับภาษี',
   );
-  if (error) throw new Error(`ส่งใบกำกับภาษีไม่สำเร็จ: ${error.message}`);
-  return true;
 }
 
 /**
@@ -141,15 +201,9 @@ export async function sendTaxInvoiceVoidedEmail(input: {
   amountSatang: number;
   reason: string;
 }) {
-  const resend = client();
-  if (!resend) {
-    console.info('[email] RESEND_API_KEY ไม่ได้ตั้งค่า ข้ามการแจ้งยกเลิกใบกำกับ', input.invoiceNo);
-    return false;
-  }
   const link = `${env().SITE_URL}/account/tax-invoices`;
-  const { error } = await resend.emails.send(
+  return deliver(
     {
-      from: env().EMAIL_FROM,
       to: input.to,
       subject: `ยกเลิกใบกำกับภาษี เลขที่ ${input.invoiceNo}`,
       html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:480px;margin:auto">
@@ -161,10 +215,9 @@ export async function sendTaxInvoiceVoidedEmail(input: {
       <p><a href="${link}" style="color:#b83e78">ไปที่หน้าใบกำกับภาษี</a></p>
     </div>`,
     },
-    { idempotencyKey: `tax-invoice-void/${input.invoiceId}` },
+    `tax-invoice-void/${input.invoiceId}`,
+    'แจ้งยกเลิกใบกำกับ',
   );
-  if (error) throw new Error(`แจ้งยกเลิกใบกำกับไม่สำเร็จ: ${error.message}`);
-  return true;
 }
 
 /**
@@ -179,20 +232,14 @@ export async function sendExpiryReminder(input: {
   slot: number | null;
   expiresAt: string;
 }) {
-  const resend = client();
-  if (!resend) {
-    console.info('[email] RESEND_API_KEY ไม่ได้ตั้งค่า ข้ามอีเมลแจ้งหมดอายุ');
-    return false;
-  }
   const when = new Date(input.expiresAt).toLocaleString('th-TH', {
     dateStyle: 'long',
     timeStyle: 'short',
     timeZone: 'Asia/Bangkok',
   });
   const link = `${env().SITE_URL}/account/packages`;
-  const { error } = await resend.emails.send(
+  return deliver(
     {
-      from: env().EMAIL_FROM,
       to: input.to,
       subject: `${input.product} ใกล้หมดอายุ`,
       html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:480px;margin:auto">
@@ -203,10 +250,9 @@ export async function sendExpiryReminder(input: {
     </div>`,
     },
     // ต่ออายุแล้วหมดอีกรอบ = วันใหม่ → key ใหม่
-    { idempotencyKey: `expiring/${input.unitId}/${input.expiresAt.slice(0, 16)}` },
+    `expiring/${input.unitId}/${input.expiresAt.slice(0, 16)}`,
+    'อีเมลแจ้งหมดอายุ',
   );
-  if (error) throw new Error(`ส่งอีเมลแจ้งหมดอายุไม่สำเร็จ: ${error.message}`);
-  return true;
 }
 
 /** รายงานแอปพรีเมียมทางอีเมล (premium/premium.ops.ts) — ตัวเลขสรุป ไม่มีข้อมูลลูกค้าหรือค่าความลับ */
@@ -216,20 +262,14 @@ export async function sendPremiumReport(input: {
   lines: [string, string][];
   key: string;
 }) {
-  const resend = client();
-  if (!resend) {
-    console.info('[email] RESEND_API_KEY ไม่ได้ตั้งค่า ข้ามรายงานทางอีเมล');
-    return false;
-  }
   const rows = input.lines
     .map(
       ([k, v]) =>
         `<tr><td style="padding:6px 0">${escapeHtml(k)}</td><td style="text-align:right"><b>${escapeHtml(v)}</b></td></tr>`,
     )
     .join('');
-  const { error } = await resend.emails.send(
+  return deliver(
     {
-      from: env().EMAIL_FROM,
       to: input.to,
       subject: input.title,
       html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:520px;margin:auto">
@@ -238,8 +278,7 @@ export async function sendPremiumReport(input: {
       <p><a href="${env().SITE_URL}/admin/premium?tab=report" style="color:#b83e78">ดูรายงานเต็มในหลังบ้าน</a></p>
     </div>`,
     },
-    { idempotencyKey: `premium-report/${input.key}` },
+    `premium-report/${input.key}`,
+    'รายงาน',
   );
-  if (error) throw new Error(`ส่งรายงานไม่สำเร็จ: ${error.message}`);
-  return true;
 }
