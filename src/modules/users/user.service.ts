@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { z } from 'zod';
 
 import {
@@ -5,23 +7,100 @@ import {
   requireActor,
   requirePermission,
 } from '../../common/guards/actor.guard';
+import { rateLimit } from '../../common/guards/rate-limit.guard';
 import {
+  AppError,
+  errors,
   pageMeta,
   paginationSchema,
   rangeOf,
   unwrap,
 } from '../../common/http/http';
+import { logger } from '../../common/logger/logger';
+import { createAdminClient } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
+import {
+  passwordChange,
+  profileSelfUpdate,
+  usernameRule,
+  usernameSet,
+} from '../../shared/validators/profile';
 
-export const profileUpdate = z.object({
-  display_name: z.string().trim().min(1).max(60),
-  phone: z
-    .string()
-    .trim()
-    .regex(/^0\d{8,9}$/, 'เบอร์โทรไม่ถูกต้อง')
-    .nullish(),
-  marketing_consent: z.boolean().default(false),
-});
+import {
+  diffProfile,
+  listProfileHistory,
+  logProfileChanges,
+  logProfileEvent,
+} from './profile-history';
+
+/** ช่องข้อมูลบัญชีที่หน้าเว็บอ่านได้ (ของตัวเองเท่านั้น) */
+export const PROFILE_COLUMNS =
+  'id, customer_code, username, display_name, first_name, last_name, email, phone, birth_date, gender, line_id, facebook_url, avatar_path, stars, balance_satang, referral_code, marketing_consent, created_at, updated_at';
+
+/** ข้อมูลบัญชีที่ GET /me/profile คืน (หน้าเว็บใช้ชนิดนี้ผ่าน api-types) */
+export interface ProfileView {
+  id: string;
+  customer_code: string;
+  username: string | null;
+  display_name: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  email: string | null;
+  phone: string | null;
+  birth_date: string | null;
+  gender: 'male' | 'female' | 'other' | 'unspecified' | null;
+  line_id: string | null;
+  facebook_url: string | null;
+  avatar_path: string | null;
+  stars: number;
+  balance_satang: number;
+  referral_code: string;
+  marketing_consent: boolean;
+  created_at: string;
+  updated_at: string;
+  /** false = สมัครด้วย Google อย่างเดียว (ไม่มีรหัสผ่านให้เปลี่ยน) */
+  has_password: boolean;
+}
+
+/** รูปโปรไฟล์ → bucket avatars (migration 20261230000000_profile_v2.sql) */
+const AVATAR_MIME = ['image/webp', 'image/png', 'image/jpeg'] as const;
+const AVATAR_EXT: Record<string, string> = {
+  'image/webp': 'webp',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+};
+
+/** ลบรูปโปรไฟล์เก่า (ไม่สำเร็จไม่เป็นไร แค่บันทึก log) */
+export async function removeAvatar(path: string | null | undefined) {
+  if (!path) return;
+  const { error } = await db().storage.from('avatars').remove([path]);
+  if (error) logger.warn('avatar.remove_failed', { path, err: error });
+}
+
+/** ชื่อผู้ใช้นี้มีคนใช้แล้วหรือยัง (ไม่สนตัวพิมพ์) — ยกเว้นบัญชี exceptId */
+export async function usernameTaken(username: string, exceptId?: string) {
+  let q = db().from('profiles').select('id').eq('username', username);
+  if (exceptId) q = q.neq('id', exceptId);
+  const { data, error } = await q.limit(1);
+  if (error) throw error;
+  return (data ?? []).length > 0;
+}
+
+/** unique index ชนกันตอนบันทึกพร้อมกัน → ตอบ 409 แทน 500 */
+export function usernameConflict(error: { code?: string; message?: string }) {
+  return (
+    error.code === '23505' ||
+    /profiles_username_key/.test(error.message ?? '')
+  );
+}
+
+const USERNAME_TAKEN = () =>
+  errors.conflict('username_taken', 'ชื่อผู้ใช้นี้มีคนใช้แล้ว');
+const USERNAME_LOCKED = () =>
+  errors.conflict(
+    'username_locked',
+    'ตั้งชื่อผู้ใช้ไปแล้ว เปลี่ยนเองไม่ได้ — ติดต่อแอดมิน',
+  );
 
 const PAID = ['paid', 'processing', 'delivered'];
 
@@ -48,29 +127,155 @@ export async function spentByUser(ids: string[]) {
 }
 
 export const userService = {
-  async me(actor: Actor | null) {
+  /** GET /me/profile — ข้อมูลบัญชีของตัวเอง + has_password (บัญชี Google ล้วนไม่มีรหัสผ่าน) */
+  async me(actor: Actor | null): Promise<ProfileView> {
     const a = requireActor(actor);
-    return unwrap(
+    const profile = unwrap(
       await db()
         .from('profiles')
-        .select(
-          'id, customer_code, display_name, phone, avatar_path, stars, balance_satang, referral_code, marketing_consent, created_at',
-        )
+        .select(PROFILE_COLUMNS)
         .eq('id', a.userId)
         .single(),
-    );
+    ) as unknown as Omit<ProfileView, 'has_password'>;
+    const { data } = await db().auth.admin.getUserById(a.userId);
+    const providers = (data.user?.app_metadata?.providers ?? []) as string[];
+    return { ...profile, has_password: providers.includes('email') };
   },
 
+  /** PATCH /me/profile — ลูกค้าแก้ข้อมูลเอง (ยกเว้นชื่อผู้ใช้/อีเมล) + บันทึกประวัติ */
   async updateMe(actor: Actor | null, input: unknown) {
     const a = requireActor(actor);
-    return unwrap(
+    const data = profileSelfUpdate.parse(input);
+    if (data.avatar_path && !data.avatar_path.startsWith(`${a.userId}/`))
+      throw errors.forbidden();
+    const keys = Object.keys(data);
+    if (!keys.length) return { id: a.userId };
+    const before = unwrap(
       await db()
         .from('profiles')
-        .update(profileUpdate.parse(input))
+        .select(keys.join(', '))
+        .eq('id', a.userId)
+        .single(),
+    ) as unknown as Record<string, unknown>;
+    const saved = unwrap(
+      await db()
+        .from('profiles')
+        .update(data)
         .eq('id', a.userId)
         .select('id')
         .single(),
     );
+    // ชื่อที่แสดงเก็บใน auth ด้วย (ตรงกับตอนสมัคร)
+    if (data.display_name && data.display_name !== before.display_name)
+      await db().auth.admin.updateUserById(a.userId, {
+        user_metadata: { display_name: data.display_name },
+      });
+    if ('avatar_path' in data && before.avatar_path !== data.avatar_path)
+      await removeAvatar(before.avatar_path as string | null);
+    await logProfileChanges(
+      a.userId,
+      a.userId,
+      'self',
+      diffProfile(before, data),
+    );
+    return saved;
+  },
+
+  /** POST /me/username — ตั้งชื่อผู้ใช้ได้ครั้งเดียว (มีแล้ว = 409 username_locked) */
+  async setUsername(actor: Actor | null, input: unknown) {
+    const a = requireActor(actor);
+    const { username } = usernameSet.parse(input);
+    const current = unwrap(
+      await db()
+        .from('profiles')
+        .select('username')
+        .eq('id', a.userId)
+        .single(),
+    ) as { username: string | null };
+    if (current.username) throw USERNAME_LOCKED();
+    if (await usernameTaken(username)) throw USERNAME_TAKEN();
+    // .is('username', null) กันกดพร้อมกัน 2 ครั้ง
+    const { data, error } = await db()
+      .from('profiles')
+      .update({ username })
+      .eq('id', a.userId)
+      .is('username', null)
+      .select('username');
+    if (error) {
+      if (usernameConflict(error)) throw USERNAME_TAKEN();
+      throw error;
+    }
+    if (!data?.length) throw USERNAME_LOCKED();
+    await logProfileEvent(a.userId, a.userId, 'self', 'username', username);
+    return { username };
+  },
+
+  /** GET /users/username-available — ใช้ตอนสมัคร (สาธารณะ จำกัดความถี่ต่อ IP) */
+  async usernameAvailable(params: Record<string, unknown>, ip: string) {
+    const limit = await rateLimit('api', `username:${ip}`);
+    if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
+    const parsed = usernameRule.safeParse(params.username ?? '');
+    if (!parsed.success)
+      return {
+        available: false,
+        reason: parsed.error.issues[0]?.message ?? 'ไม่ถูกต้อง',
+      };
+    const taken = await usernameTaken(parsed.data);
+    return {
+      available: !taken,
+      reason: taken ? 'ชื่อผู้ใช้นี้มีคนใช้แล้ว' : null,
+    };
+  },
+
+  /** POST /me/avatar/upload — ออก signed upload URL ไปโฟลเดอร์ของตัวเองใน bucket avatars */
+  async createAvatarUpload(actor: Actor | null, input: unknown) {
+    const a = requireActor(actor);
+    const { content_type } = z
+      .object({
+        content_type: z.enum(AVATAR_MIME, 'รองรับเฉพาะไฟล์ WEBP, PNG, JPG'),
+      })
+      .parse(input);
+    const limit = await rateLimit('slip', `avatar:${a.userId}`);
+    if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
+    const path = `${a.userId}/${randomUUID()}.${AVATAR_EXT[content_type]}`;
+    const res = await db().storage.from('avatars').createSignedUploadUrl(path);
+    if (res.error) throw res.error;
+    return { path, token: res.data.token, signed_url: res.data.signedUrl };
+  },
+
+  /**
+   * POST /me/password — ลูกค้าเปลี่ยนรหัสผ่านเอง ต้องใส่รหัสเดิมให้ถูก
+   * ตรวจรหัสเดิมด้วย client ตัวใหม่ที่ทิ้งหลังใช้ (ห้ามใช้ db() ตัวกลาง เพราะ session จะติดไปกับทุก query)
+   */
+  async changePassword(actor: Actor | null, input: unknown) {
+    const a = requireActor(actor);
+    const limit = await rateLimit('auth', `password:${a.userId}`);
+    if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
+    const data = passwordChange.parse(input);
+    if (!a.email)
+      throw errors.unprocessable('no_email', 'บัญชีนี้ไม่มีอีเมล');
+    const check = await createAdminClient().auth.signInWithPassword({
+      email: a.email,
+      password: data.current_password,
+    });
+    if (check.error || !check.data.user)
+      throw new AppError(401, 'wrong_password', 'รหัสผ่านเดิมไม่ถูกต้อง');
+    const { error } = await db().auth.admin.updateUserById(a.userId, {
+      password: data.new_password,
+    });
+    if (error) {
+      if (/password/i.test(error.message))
+        throw errors.unprocessable('weak_password', 'รหัสผ่านไม่ปลอดภัยพอ');
+      throw error;
+    }
+    await logProfileEvent(a.userId, a.userId, 'self', 'password', 'เปลี่ยนแล้ว');
+    return { ok: true };
+  },
+
+  /** GET /me/profile/history — ประวัติการแก้ไขบัญชีของตัวเอง 20 รายการล่าสุด */
+  async myHistory(actor: Actor | null) {
+    const a = requireActor(actor);
+    return listProfileHistory(a.userId, 20);
   },
 
   /** สินค้าที่ชอบของผู้ใช้ปัจจุบัน */
@@ -90,19 +295,22 @@ export const userService = {
     const page = paginationSchema.parse({ pageSize: 25, ...params });
     const q =
       typeof params.q === 'string'
-        ? params.q.replace(/[%,()*\\:"']/g, '').slice(0, 60)
+        ? params.q
+            .replace(/[%,()*\\:"']/g, '')
+            .replace(/^@/, '') // ค้นด้วย @ชื่อผู้ใช้ ได้
+            .slice(0, 60)
         : '';
     let req = db()
       .from('profiles')
       .select(
-        'id, customer_code, display_name, email, phone, stars, balance_satang, banned_at, created_at',
+        'id, customer_code, username, display_name, email, phone, stars, balance_satang, banned_at, created_at',
         { count: 'exact' },
       )
       .order('created_at', { ascending: false })
       .range(...rangeOf(page));
     if (q)
       req = req.or(
-        `customer_code.ilike.%${q}%,display_name.ilike.%${q}%,email.ilike.%${q}%,phone.ilike.%${q}%`,
+        `customer_code.ilike.%${q}%,username.ilike.%${q}%,display_name.ilike.%${q}%,email.ilike.%${q}%,phone.ilike.%${q}%`,
       );
     if (params.status === 'banned') req = req.not('banned_at', 'is', null);
     if (params.status === 'active') req = req.is('banned_at', null);

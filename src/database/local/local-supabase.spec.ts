@@ -797,6 +797,206 @@ describe('local supabase', () => {
     ).toBe(422);
   });
 
+  it('profile v2: username once, self edits with history, password + email change, admin edits all', async () => {
+    const b = browser();
+    // สมัครพร้อมชื่อผู้ใช้ → trigger บันทึกให้ · ชื่อซ้ำ/คำสงวน → ปล่อยว่าง (สมัครไม่ล้ม)
+    const a1 = await b.auth.signUp({
+      email: 'pv-a@test.local',
+      password: 'profile-pass-1',
+      options: { data: { display_name: 'A', username: 'Nova_A' } },
+    });
+    expect(a1.error).toBeNull();
+    const a2 = await browser().auth.signUp({
+      email: 'pv-b@test.local',
+      password: 'profile-pass-1',
+      options: { data: { display_name: 'B', username: 'nova_a' } },
+    });
+    expect(a2.error).toBeNull();
+    const avail = await call('GET', '/users/username-available?username=NOVA_A');
+    expect(avail.body!.data).toMatchObject({ available: false });
+    expect(
+      (await call('GET', '/users/username-available?username=admin')).body!
+        .data,
+    ).toMatchObject({ available: false });
+    expect(
+      (await call('GET', '/users/username-available?username=fresh_name'))
+        .body!.data,
+    ).toMatchObject({ available: true });
+
+    const tokenOf = async (email: string, password: string) => {
+      const s = await browser().auth.signInWithPassword({ email, password });
+      expect(s.error).toBeNull();
+      return s.data.session!.access_token;
+    };
+    const tokA = await tokenOf('pv-a@test.local', 'profile-pass-1');
+    const tokB = await tokenOf('pv-b@test.local', 'profile-pass-1');
+    const profA = (await call('GET', '/me/profile', tokA)).body!.data as {
+      id: string;
+      username: string | null;
+      has_password: boolean;
+    };
+    expect(profA.username).toBe('nova_a');
+    expect(profA.has_password).toBe(true);
+    const profB = (await call('GET', '/me/profile', tokB)).body!.data as {
+      id: string;
+      username: string | null;
+    };
+    expect(profB.username).toBeNull();
+
+    // ตั้งชื่อผู้ใช้ครั้งแรก: ซ้ำ = 409 · ถูก = 200 · ครั้งที่ 2 = 409 locked
+    const dup = await call('POST', '/me/username', tokB, { username: 'NOVA_A' });
+    expect(dup.status).toBe(409);
+    expect(dup.body!.error!.code).toBe('username_taken');
+    expect(
+      (await call('POST', '/me/username', tokB, { username: 'root' })).status,
+    ).toBe(400);
+    expect(
+      (await call('POST', '/me/username', tokB, { username: 'nova_b' })).status,
+    ).toBe(200);
+    const again = await call('POST', '/me/username', tokB, {
+      username: 'nova_bb',
+    });
+    expect(again.body!.error!.code).toBe('username_locked');
+
+    // แก้ข้อมูลเอง: username ส่งมาก็ไม่เปลี่ยน (ไม่อยู่ใน schema) + บันทึกประวัติเฉพาะช่องที่เปลี่ยน
+    const edit = await call('PATCH', '/me/profile', tokB, {
+      display_name: 'Bee',
+      first_name: 'นภา',
+      last_name: 'ใจดี',
+      birth_date: '1998-04-02',
+      gender: 'female',
+      line_id: '@napa',
+      facebook_url: 'https://facebook.com/napa',
+      username: 'hacked_name',
+    });
+    expect(edit.status, JSON.stringify(edit.body)).toBe(200);
+    const after = (await call('GET', '/me/profile', tokB)).body!.data as Record<
+      string,
+      unknown
+    >;
+    expect(after).toMatchObject({
+      username: 'nova_b',
+      first_name: 'นภา',
+      birth_date: '1998-04-02',
+      line_id: '@napa',
+    });
+    expect(
+      (
+        await call('PATCH', '/me/profile', tokB, {
+          facebook_url: 'https://evil.example/x',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await call('PATCH', '/me/profile', tokB, { birth_date: '2999-01-01' }))
+        .status,
+    ).toBe(400);
+    // รูปของคนอื่นใช้ไม่ได้
+    expect(
+      (
+        await call('PATCH', '/me/profile', tokB, {
+          avatar_path: `${profA.id}/00000000-0000-4000-8000-000000000000.webp`,
+        })
+      ).status,
+    ).toBe(403);
+    const up = await call('POST', '/me/avatar/upload', tokB, {
+      content_type: 'image/webp',
+    });
+    expect(up.status, JSON.stringify(up.body)).toBe(200);
+    expect((up.body!.data as { path: string }).path).toMatch(
+      new RegExp(`^${profB.id}/`),
+    );
+
+    const hist = (await call('GET', '/me/profile/history', tokB)).body!
+      .data as { field: string; source: string; new_value: string | null }[];
+    const fields = hist.map((h) => h.field);
+    expect(fields).toEqual(
+      expect.arrayContaining(['username', 'first_name', 'birth_date', 'gender']),
+    );
+    expect(hist.map((h) => h.new_value)).not.toContain('hacked_name');
+    expect(hist.every((h) => h.source === 'self')).toBe(true);
+    // คนอื่นเห็นแค่ประวัติของตัวเอง
+    const histA = (await call('GET', '/me/profile/history', tokA)).body!
+      .data as unknown[];
+    expect(histA).toHaveLength(0);
+    // ลูกค้าเรียก endpoint แอดมินไม่ได้
+    expect(
+      (await call('GET', `/admin/customers/${profB.id}/history`, tokA)).status,
+    ).toBe(403);
+
+    // เปลี่ยนรหัสผ่านเอง: รหัสเดิมผิด = 401 · ถูก = ใช้รหัสใหม่ได้ + ประวัติไม่มีค่ารหัส
+    const wrong = await call('POST', '/me/password', tokB, {
+      current_password: 'nope-nope-1',
+      new_password: 'BrandNew12345',
+    });
+    expect(wrong.status).toBe(401);
+    const changed = await call('POST', '/me/password', tokB, {
+      current_password: 'profile-pass-1',
+      new_password: 'BrandNew12345',
+    });
+    expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+    const tokB2 = await tokenOf('pv-b@test.local', 'BrandNew12345');
+    // หลังตรวจรหัสเดิม client กลางยังเป็น service role (อ่านทุกบัญชีได้)
+    expect(
+      (await call('GET', `/admin/customers/${profA.id}`, adminToken)).status,
+    ).toBe(200);
+
+    // เปลี่ยนอีเมล (โหมดพัฒนาเปลี่ยนทันที) → trigger sync เข้า profiles + บันทึกประวัติ
+    const local = browser();
+    await local.auth.setSession({ access_token: tokB2, refresh_token: 'x' });
+    const upd = await local.auth.updateUser({ email: 'pv-b2@test.local' });
+    expect(upd.error).toBeNull();
+    const prof2 = (await call('GET', '/me/profile', tokB2)).body!.data as {
+      email: string;
+    };
+    expect(prof2.email).toBe('pv-b2@test.local');
+
+    // แอดมินแก้ได้ทุกช่อง รวมชื่อผู้ใช้ (ซ้ำ = 409) และเห็นประวัติพร้อมชื่อคนแก้
+    expect(
+      (
+        await call('PATCH', `/admin/customers/${profB.id}`, adminToken, {
+          username: 'nova_a',
+        })
+      ).status,
+    ).toBe(409);
+    const adm = await call('PATCH', `/admin/customers/${profB.id}`, adminToken, {
+      username: 'nova_bee',
+      last_name: 'มีสุข',
+      email: 'pv-b3@test.local',
+    });
+    expect(adm.status, JSON.stringify(adm.body)).toBe(200);
+    expect(adm.body!.data).toMatchObject({
+      username: 'nova_bee',
+      email: 'pv-b3@test.local',
+    });
+    const ah = (
+      await call('GET', `/admin/customers/${profB.id}/history`, adminToken)
+    ).body!.data as {
+      field: string;
+      source: string;
+      old_value: string | null;
+      new_value: string | null;
+      actor: { display_name: string } | null;
+    }[];
+    const byAdmin = ah.filter((h) => h.source === 'admin');
+    expect(byAdmin.map((h) => h.field).sort()).toEqual([
+      'email',
+      'last_name',
+      'username',
+    ]);
+    expect(byAdmin[0]!.actor?.display_name).toBe('Admin');
+    // trigger อีเมลไม่บันทึกซ้ำตอนแอดมินเปลี่ยน
+    expect(ah.filter((h) => h.field === 'email')).toHaveLength(2);
+    const pwRow = ah.find((h) => h.field === 'password');
+    expect(pwRow?.old_value).toBeNull();
+    expect(pwRow?.new_value).toBe('เปลี่ยนแล้ว');
+    await tokenOf('pv-b3@test.local', 'BrandNew12345');
+    // แท็บประวัติสั่งซื้อ: กรองตามประเภทได้ (ยังไม่มีออเดอร์ = ว่าง)
+    const kindList = await call('GET', '/orders?kind=game', tokB2);
+    expect(kindList.status, JSON.stringify(kindList.body)).toBe(200);
+    expect(kindList.body!.data).toEqual([]);
+  });
+
   it('wallet: top up with a slip → admin approves → pay an order from the balance', async () => {
     const b = browser();
     const su = await b.auth.signUp({

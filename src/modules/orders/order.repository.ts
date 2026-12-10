@@ -93,7 +93,38 @@ export const orderRepository = {
     return data ? normalizeOrder(data as unknown as RawRow) : null;
   },
 
-  async listForUser(userId: string, page: { page: number; pageSize: number }) {
+  async listForUser(
+    userId: string,
+    page: { page: number; pageSize: number },
+    kind?: 'app' | 'game' | 'font',
+  ) {
+    // กรองตามประเภทสินค้า: หา id ของหน้านั้นจาก order_ids_by_kind (migration 20261230000000) แล้วค่อยดึงรายละเอียด
+    if (kind) {
+      const [from, to] = rangeOf(page);
+      const ids = await db().rpc('order_ids_by_kind', {
+        p_user_id: userId,
+        p_kind: kind,
+        p_limit: to - from + 1,
+        p_offset: from,
+      });
+      if (ids.error) throw ids.error;
+      const rows = (ids.data ?? []) as { id: string; total: number }[];
+      if (!rows.length) return { items: [], total: 0 };
+      const { data, error } = await db()
+        .from('orders')
+        .select(ORDER_VIEW)
+        .eq('user_id', userId)
+        .in(
+          'id',
+          rows.map((r) => r.id),
+        )
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      return {
+        items: ((data ?? []) as unknown as RawRow[]).map(normalizeOrder),
+        total: Number(rows[0]!.total),
+      };
+    }
     const { data, error, count } = await db()
       .from('orders')
       .select(ORDER_VIEW, { count: 'exact' })

@@ -122,6 +122,13 @@ r.patch('/customers/:id', async (c) =>
 r.post('/customers/:id/password', async (c) =>
   memberService.setPassword(await c.actor(), c.param('id'), await c.body()),
 );
+// ลบรูปโปรไฟล์ / ดูประวัติการแก้ไขบัญชี (users/member.service.ts · ตาราง profile_history)
+r.delete('/customers/:id/avatar', async (c) =>
+  memberService.removeAvatar(await c.actor(), c.param('id')),
+);
+r.get('/customers/:id/history', async (c) =>
+  memberService.history(await c.actor(), c.param('id')),
+);
 r.post('/customers/:id/ban', async (c) =>
   memberService.ban(await c.actor(), c.param('id'), await c.body()),
 );

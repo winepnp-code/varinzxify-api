@@ -413,6 +413,23 @@ export async function handleAuth(
         [u.id, hashPassword(body.password)],
       );
     }
+    // เปลี่ยนอีเมล: ของจริงส่งลิงก์ยืนยันไปอีเมลใหม่ก่อน · โหมดพัฒนาบนเครื่องเปลี่ยนทันที (ไม่มีระบบส่งอีเมล)
+    if (typeof body.email === 'string' && body.email.trim()) {
+      const email = body.email.trim().toLowerCase();
+      const taken = await db.query(
+        'select 1 from auth.users where email = $1 and id <> $2',
+        [email, u.id],
+      );
+      if (taken.rows.length)
+        return fail(422, 'email_exists', 'A user with this email address has already been registered');
+      await db.query(
+        'update auth.users set email = $2, updated_at = now() where id = $1',
+        [u.id, email],
+      );
+      console.info(
+        `[local-supabase] เปลี่ยนอีเมลเป็น ${email} — โหมดพัฒนาบนเครื่องข้ามการยืนยันทางอีเมล`,
+      );
+    }
     if (body.data && typeof body.data === 'object') {
       await db.query(
         `update auth.users set raw_user_meta_data = raw_user_meta_data || $2::jsonb, updated_at = now() where id = $1`,

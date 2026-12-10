@@ -30,6 +30,25 @@ r.patch(
   async (c) => userService.updateMe(await c.actor(), await c.body()),
   { rate: 'write' },
 );
+/** ตั้งชื่อผู้ใช้ครั้งแรก (ครั้งเดียว) */
+r.post(
+  '/username',
+  async (c) => userService.setUsername(await c.actor(), await c.body()),
+  { rate: 'write' },
+);
+/** ขอ URL อัปโหลดรูปโปรไฟล์ → อัปโหลดเสร็จแล้ว PATCH /me/profile { avatar_path } */
+r.post(
+  '/avatar/upload',
+  async (c) => userService.createAvatarUpload(await c.actor(), await c.body()),
+  { rate: 'write' },
+);
+/** เปลี่ยนรหัสผ่านเอง (ต้องใส่รหัสเดิม) — จำกัดความถี่ใน service */
+r.post('/password', async (c) =>
+  userService.changePassword(await c.actor(), await c.body()),
+);
+r.get('/profile/history', async (c) =>
+  userService.myHistory(await c.actor()),
+);
 r.get('/coupons', async (c) => couponService.mine(await c.actor()));
 r.get('/subscriptions', async (c) =>
   subscriptionService.listMine(await c.actor()),
@@ -44,4 +63,10 @@ r.post('/notifications/read-all', async (c) => {
   return null;
 });
 
-export const userController = r.list;
+/** สาธารณะ: เช็กชื่อผู้ใช้ว่างไหม (หน้าสมัครสมาชิก) */
+const pub = routes('/users');
+pub.get('/username-available', async (c) =>
+  userService.usernameAvailable(c.query, c.ip),
+);
+
+export const userController = [...r.list, ...pub.list];

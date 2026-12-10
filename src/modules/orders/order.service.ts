@@ -133,7 +133,15 @@ export const orderService = {
   async listMine(actor: Actor | null, params: Record<string, unknown>) {
     const a = requireActor(actor);
     const page = paginationSchema.parse({ pageSize: 10, ...params });
-    const { items, total } = await orderRepository.listForUser(a.userId, page);
+    // ?kind=app|game|font → แท็บประวัติสั่งซื้อในหน้าบัญชี (ค่าอื่นไม่กรอง)
+    const kind = (['app', 'game', 'font'] as const).find(
+      (k) => k === params.kind,
+    );
+    const { items, total } = await orderRepository.listForUser(
+      a.userId,
+      page,
+      kind,
+    );
     return { items: items.map(strip), meta: pageMeta(page, total) };
   },
 
