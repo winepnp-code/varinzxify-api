@@ -8,7 +8,9 @@ import type {
   EFFECTS,
   EffectsSettings,
   MOTION_LEVELS,
+  MUSIC_PAGES,
   MUSIC_POSITIONS,
+  MUSIC_SOURCES,
   MENU_ICONS,
   MENU_MOTIONS,
   TOAST_POSITIONS,
@@ -37,9 +39,20 @@ export interface MusicTrack {
   title: string;
 }
 
-/** กล่องเพลงประจำร้าน (ดู settingSchemas.music) → หน้าเว็บ components/layout/music-box.tsx */
+/** กล่องเพลงประจำร้าน (ดู settingSchemas.music) → หน้าเว็บ components/music/ */
 export interface MusicSettings {
   enabled: boolean;
+  /** file = ลิงก์ไฟล์เสียง (ปุ่มเครื่องดนตรี) · youtube = รายการ YouTube */
+  source: (typeof MUSIC_SOURCES)[number];
+  /** ลิงก์ไฟล์เสียง https (MP3/OGG) */
+  audio_url: string | null;
+  audio_title: string;
+  /** gramophone | record | piano | violin | radio | musicbox (เว็บไม่รู้จัก → gramophone) */
+  instrument: string;
+  floating_notes: boolean;
+  /** theme หรือ #RRGGBB */
+  tint: string;
+  pages: (typeof MUSIC_PAGES)[number];
   /** แบบกล่องเพลง: vinyl | pill | note | card (เว็บไม่รู้จัก → vinyl) */
   style: string;
   autoplay: boolean;
@@ -54,7 +67,12 @@ export interface MusicSettings {
   loop: boolean;
   shuffle: boolean;
   playlist: MusicTrack[];
-  festive: { label: string; from: string; to: string; playlist: MusicTrack[] }[];
+  festive: {
+    label: string;
+    from: string;
+    to: string;
+    playlist: MusicTrack[];
+  }[];
 }
 
 /** ช่องทางขาย / โหมดหน้าเว็บ (ดู settingSchemas.channels และ modules/channels/channel.registry.ts) */

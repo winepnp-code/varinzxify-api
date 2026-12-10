@@ -53,6 +53,33 @@ export function parseImageLink(input: string): string | null {
   return url.href;
 }
 
+/**
+ * ลิงก์ไฟล์เสียงของร้าน (แหล่ง file) → URL ที่ <audio> เล่นได้
+ * ลิงก์แชร์ Google Drive → ลิงก์ดาวน์โหลดตรง · Dropbox (dl=0) → raw=1 · ลิงก์ https อื่นคืนค่าเดิม · ผิดรูป/ไม่ใช่ https → null
+ * ใช้ที่: หลังบ้าน music-editor.tsx (ตรวจตอนวางลิงก์) · หน้าร้าน components/music/instrument-dock.tsx (ก่อนเล่น)
+ */
+export function parseAudioLink(input: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:') return null;
+  if (url.hostname === 'drive.google.com') {
+    const id =
+      url.pathname.match(/\/file\/d\/([A-Za-z0-9_-]{10,})/)?.[1] ??
+      url.searchParams.get('id');
+    if (!id || !/^[A-Za-z0-9_-]{10,}$/.test(id)) return null;
+    return `https://drive.google.com/uc?export=download&id=${id}`;
+  }
+  if (url.hostname === 'www.dropbox.com' || url.hostname === 'dropbox.com') {
+    url.searchParams.delete('dl');
+    url.searchParams.set('raw', '1');
+  }
+  return url.href;
+}
+
 /** เพลงหนึ่งเพลง (ตรงกับ MusicTrack ใน settings.type.ts) */
 export interface MusicTrackLike {
   video_id: string;

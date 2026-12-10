@@ -136,13 +136,15 @@ export const CHECK_EFFECTS = [
 export const MENU_ICONS = ['classic', 'cross', 'offset', 'compact'] as const;
 export const MENU_MOTIONS = ['slide', 'fold', 'pop', 'stagger'] as const;
 
-/** กล่องเพลงประจำร้าน (setting key "music") → หน้าเว็บ components/layout/music-box.tsx */
+/** กล่องเพลงประจำร้าน (setting key "music") → หน้าเว็บ components/music/ (MusicDock) */
 export const MUSIC_POSITIONS = ['bottom-left', 'bottom-right'] as const;
+/** แหล่งเพลง: file = ลิงก์ไฟล์เสียงโดยตรง (MP3/OGG ไม่มีวิดีโอ) · youtube = รายการ YouTube (วิดีโอเด้งตอนเล่น) */
+export const MUSIC_SOURCES = ['file', 'youtube'] as const;
+/** หน้าที่แสดงกล่องเพลง: ทุกหน้า / หน้าแรก / หน้าสินค้า+หมวดหมู่ */
+export const MUSIC_PAGES = ['all', 'home', 'shop'] as const;
 const musicTrack = z.object({
   // รหัสวิดีโอ YouTube 11 ตัว (หลังบ้านแปลงลิงก์ที่วางเป็นรหัสให้ ← lib/youtube.ts ฝั่งเว็บ)
-  video_id: z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{11}$/, 'รหัสวิดีโอ YouTube ไม่ถูกต้อง'),
+  video_id: z.string().regex(/^[A-Za-z0-9_-]{11}$/, 'รหัสวิดีโอ YouTube ไม่ถูกต้อง'),
   title: z.string().trim().max(100).default(''),
 });
 const musicPlaylist = z.array(musicTrack).max(50).default([]);
@@ -170,6 +172,29 @@ export const settingSchemas = {
   // → หน้าเว็บ (main)/layout.tsx แสดง MusicDock (components/music/) ปุ่มเล็ก + วิดีโอเด้งตอนเล่น
   music: z.object({
     enabled: z.boolean().default(false),
+    // แหล่งเพลง (ค่าเริ่ม youtube = ร้านเดิมไม่เปลี่ยน) · file = เครื่องดนตรี 6 แบบ + แผงเล็ก ลูกค้ากดเล่นเอง
+    source: z.enum(MUSIC_SOURCES).default('youtube'),
+    // ลิงก์ไฟล์เสียงโดยตรง (https เท่านั้น กันเนื้อหาปนบนหน้า https) + ชื่อเพลงที่แสดง
+    audio_url: z
+      .url()
+      .max(500)
+      .refine((u) => u.startsWith('https://'), 'ลิงก์ไฟล์เสียงต้องขึ้นต้นด้วย https://')
+      .nullable()
+      .default(null),
+    audio_title: z.string().trim().max(80).default(''),
+    // เครื่องดนตรี (แหล่ง file) เก็บเป็นข้อความ: เพิ่มแบบใหม่ที่เว็บได้เลย (components/music/instruments.ts)
+    instrument: z
+      .string()
+      .regex(/^[a-z0-9-]{1,30}$/, 'ชื่อเครื่องดนตรีไม่ถูกต้อง')
+      .default('gramophone'),
+    // โน้ต ♪ ♫ ลอยตอนเพลงเล่น
+    floating_notes: z.boolean().default(true),
+    // สีปุ่มเพลง: theme = สีตามธีม หรือ #RRGGBB
+    tint: z
+      .string()
+      .regex(/^(theme|#[0-9a-fA-F]{6})$/, 'สีปุ่มเพลงไม่ถูกต้อง')
+      .default('theme'),
+    pages: z.enum(MUSIC_PAGES).default('all'),
     // แบบกล่องเพลง เก็บเป็นข้อความ: เว็บเพิ่มแบบใหม่ได้โดยไม่ต้องแก้ API (ทะเบียน components/music/skins/registry.ts)
     style: z
       .string()
@@ -443,7 +468,15 @@ export const settingSchemas = {
   // แจ้งร้านผ่าน Telegram (ไม่เปิดเผยหน้าร้าน) · Bot token อยู่ใน env TELEGRAM_BOT_TOKEN ฝั่ง API เท่านั้น
   telegram: z.object({
     enabled: z.boolean().default(false),
-    chat_id: z.string().trim().max(40).regex(/^(-?\d{1,20}|@[A-Za-z0-9_]{4,32})?$/, 'chat id เป็นตัวเลข หรือ @ชื่อช่อง').default(''),
+    chat_id: z
+      .string()
+      .trim()
+      .max(40)
+      .regex(
+        /^(-?\d{1,20}|@[A-Za-z0-9_]{4,32})?$/,
+        'chat id เป็นตัวเลข หรือ @ชื่อช่อง',
+      )
+      .default(''),
     on_order_paid: z.boolean().default(true),
     on_low_stock: z.boolean().default(true),
     on_claim: z.boolean().default(true),

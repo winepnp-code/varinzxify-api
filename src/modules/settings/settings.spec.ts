@@ -161,6 +161,13 @@ describe('settingSchemas.music (กล่องเพลงประจำร้
   it('ส่งค่าว่างได้ค่าเริ่มต้นครบ (ปิดไว้ก่อน)', () => {
     expect(settingSchemas.music.parse({})).toEqual({
       enabled: false,
+      source: 'youtube',
+      audio_url: null,
+      audio_title: '',
+      instrument: 'gramophone',
+      floating_notes: true,
+      tint: 'theme',
+      pages: 'all',
       style: 'vinyl',
       autoplay: true,
       cover_path: null,
@@ -193,5 +200,26 @@ describe('settingSchemas.music (กล่องเพลงประจำร้
     expect(
       settingSchemas.music.safeParse({ default_volume: 101 }).success,
     ).toBe(false);
+  });
+
+  it('แหล่งไฟล์เสียง: รับลิงก์ https และปฏิเสธ http/สี/หน้าผิดรูป', () => {
+    const ok = settingSchemas.music.safeParse({
+      source: 'file',
+      audio_url: 'https://example.com/song.mp3',
+      instrument: 'piano',
+      tint: '#aa3366',
+      pages: 'shop',
+    });
+    expect(ok.success).toBe(true);
+    for (const bad of [
+      { audio_url: 'http://example.com/song.mp3' },
+      { audio_url: 'not a url' },
+      { tint: 'red' },
+      { pages: 'cart' },
+      { source: 'spotify' },
+      { instrument: 'Piano!' },
+    ]) {
+      expect(settingSchemas.music.safeParse(bad).success).toBe(false);
+    }
   });
 });

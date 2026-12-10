@@ -4,6 +4,7 @@ import {
   activePlaylist,
   formatTHB,
   inMonthDayRange,
+  parseAudioLink,
   parseImageLink,
   parseYoutubeId,
   playerUidSchema,
@@ -112,4 +113,29 @@ describe('parseImageLink (รูปปกแผ่นเสียง)', () => {
   ])('ปฏิเสธ %s', (input) => {
     expect(parseImageLink(input)).toBeNull();
   });
+});
+
+describe('parseAudioLink (ไฟล์เสียงหน้าร้าน)', () => {
+  it('ลิงก์แชร์ Drive → ลิงก์ดาวน์โหลดตรง', () => {
+    const id = '1AbCdEfGhIjKlMnOpQrStUv';
+    expect(
+      parseAudioLink(`https://drive.google.com/file/d/${id}/view?usp=sharing`),
+    ).toBe(`https://drive.google.com/uc?export=download&id=${id}`);
+  });
+
+  it('Dropbox dl=0 → raw=1 · ลิงก์ https อื่นคืนค่าเดิม', () => {
+    expect(parseAudioLink('https://www.dropbox.com/s/abc/song.mp3?dl=0')).toBe(
+      'https://www.dropbox.com/s/abc/song.mp3?raw=1',
+    );
+    expect(parseAudioLink('https://cdn.example.com/a.ogg')).toBe(
+      'https://cdn.example.com/a.ogg',
+    );
+  });
+
+  it.each(['', 'song.mp3', 'http://example.com/a.mp3', 'javascript:alert(1)'])(
+    '%s → null',
+    (input) => {
+      expect(parseAudioLink(input)).toBeNull();
+    },
+  );
 });

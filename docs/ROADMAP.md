@@ -222,9 +222,21 @@
 
 ---
 
-## 4. Music Studio (เพลงประจำร้าน) ✅ v2 (หลายแบบ)
+## 4. Music Studio (เพลงประกอบหน้าร้าน) ✅ v3 (เครื่องดนตรี + ไฟล์เสียง)
 
-**กติกา**
+มี 2 แหล่งเพลง (`source`) เลือกที่หลังบ้าน:
+
+**แหล่ง `file` — ปุ่มเครื่องดนตรี (v3, แนะนำ)**
+- เล่นเฉพาะไฟล์เสียงจากลิงก์โดยตรง (MP3/OGG, https เท่านั้น) ด้วย `<audio>` ตัวเดียว ไม่มีวิดีโอ
+  - ลิงก์แชร์ Google Drive / Dropbox แปลงเป็นลิงก์ตรงด้วย `parseAudioLink` (`shared/validators/music.ts`)
+- ลูกค้ากดเล่นเอง (ไม่เล่นอัตโนมัติ) · ไม่โหลดไฟล์จนกว่าจะกด (`preload="none"`)
+- ปุ่ม 58px รูปเครื่องดนตรีลายเส้นวินเทจ 6 แบบ (`public/music/<key>.webp` ~15 KB/รูป)
+  - กดแล้วเปิดแผงเล็ก (Popover): ชื่อเพลง · เล่น/พัก · ระดับเสียง · ซ่อนปุ่มเพลง
+  - × = ย่อแผง เพลงเล่นต่อ · "ซ่อนปุ่มเพลง" = หยุดเพลงและเอาปุ่มออก (จำในเครื่อง) เปิดกลับจากปุ่มในเมนูบน/เมนูมือถือ
+- เสียงเล่นจริง → เครื่องดนตรีโยกเบาๆ + โน้ต ♪ ♫ ลอยทีละตัว (ไม่เกิน 2) · พัก/จบ/เล่นไม่ได้ = หยุดแอนิเมชัน
+- พรีวิวหลังบ้านกดเล่นได้จริง · ช่องลิงก์ว่าง = ทำนองกล่องดนตรีตัวอย่าง (Web Audio, เฉพาะหลังบ้าน)
+
+**แหล่ง `youtube` (v2)**
 - ใช้ **YouTube IFrame Player API ตามข้อกำหนดของ YouTube**:
   - **ห้ามซ่อน player ตอนเล่น** ไม่ดึงเสียงอย่างเดียว
   - ปกติแสดงเป็นปุ่มเล็ก → ตอนเล่น วิดีโอ ~200px เด้งขึ้นเหนือปุ่ม (`video-popup.tsx`)
@@ -244,9 +256,13 @@
   - หยุดเมื่อแท็บถูกซ่อน และเมื่อ `ui.motion = off`
   - ปิดตาม `prefers-reduced-motion`
 
-**ค่าตั้ง (setting key `music`, public)** — migration `20261226000000`, `20261227000000`
+**ค่าตั้ง (setting key `music`, public)** — migration `20261226000000`, `20261227000000`, `20261228000000`
 ```jsonc
-{ "enabled": false, "style": "vinyl|pill|note|card", "autoplay": true,
+{ "enabled": false,
+  "source": "youtube|file", "pages": "all|home|shop",   // ร้านเดิม = youtube · หน้าที่แสดง (ไม่ตรง = ซ่อนปุ่ม + พักเพลง)
+  "audio_url": null, "audio_title": "",                  // แหล่ง file: ลิงก์ https + ชื่อเพลง
+  "instrument": "gramophone|record|piano|violin|radio|musicbox", "floating_notes": true, "tint": "theme|#RRGGBB",
+  "style": "vinyl|pill|note|card", "autoplay": true,
   "position": "bottom-left|bottom-right", "default_volume": 25, "loop": true, "shuffle": false,
   "cover_path": null, "cover_url": null,              // รูปปกแผ่นเสียง: อัปโหลด หรือลิงก์รูป/ลิงก์แชร์ Google Drive
   "note_color": "theme|#RRGGBB", "disc_color": "theme|black|#RRGGBB",
@@ -264,6 +280,7 @@
 - `frame-src`: youtube-nocookie / youtube
 - `script-src`: youtube.com, s.ytimg.com
 - `img-src`: i.ytimg.com, drive.google.com, *.googleusercontent.com
+- `media-src 'self' https:` (ไฟล์เสียงแหล่ง file)
 
 **หน้าเว็บ** (`varinzxify-client/src/components/music/`)
 - `music-dock.tsx` (ตัวหลัก)
@@ -271,20 +288,21 @@
 - `video-popup.tsx`
 - `skins/` (registry + แบบกล่อง)
 - `music.css`
-- หลังบ้าน `/admin/settings/music` (`music-editor.tsx`): เลือกแบบพร้อมตัวอย่างเคลื่อนไหว, รูปปก, สี, เล่นเอง, ตำแหน่ง
+- แหล่ง file: `instrument-dock.tsx` (หน้าร้าน) · `instrument-widget.tsx` (ปุ่ม+แผง ใช้ร่วมกับพรีวิว) · `use-audio.ts` · `instruments.ts` (ทะเบียน) · `music-prefs.ts` (ซ่อน/ระดับเสียงในเครื่อง) · `music-restore.tsx` (ปุ่มเปิดกลับในเมนู) · `demo-melody.ts`
+- หลังบ้าน `/admin/settings/music` (`music-editor.tsx` + `music-editor-ui.tsx` + `music-youtube-fields.tsx`): 2 คอลัมน์ ตั้งค่า | พรีวิวติดจอกดเล่นได้
 
 **แผนอนาคตกล่องเพลง** (ยังไม่ทำ)
 - ⬜ **แบบเพิ่ม** (1 ไฟล์ใน `skins/` + 1 บรรทัดใน `registry.ts` ไม่แก้ API):
   - เทปคาสเซ็ต
   - แถบ equalizer ขอบจอ
   - ปุ่มเพลงในเมนูบน (ไม่กินพื้นที่ลอยเลย)
-- ⬜ **ไฟล์เพลง MP3 ของร้าน**:
-  - เพิ่มช่อง `source: "youtube" | "file"` + อัปโหลดเข้า storage
-  - เล่นด้วย `<audio>` เบากว่า YouTube มาก และไม่ต้องมีวิดีโอเด้ง
-  - ต้องเป็นเพลงที่ร้านมีสิทธิ์ใช้
+- ✅ ~~ลิงก์ไฟล์เสียง MP3/OGG~~ (v3) · ⬜ **อัปโหลดไฟล์เสียงเข้า storage** (ไม่ต้องหาที่ฝากไฟล์เอง, จำกัดขนาด ~5 MB, ต้องเป็นเพลงที่ร้านมีสิทธิ์ใช้)
+- ⬜ **หลายเพลงแบบไฟล์**: รายการเพลง + ปุ่มถัดไปในแผง (ใช้ `festive` กับไฟล์ได้ด้วย)
+- ⬜ **เครื่องดนตรีเพิ่ม** (วางรูปใน `public/music/` + 1 บรรทัดใน `instruments.ts`) และ "สีตามเครื่องดนตรี"
+- ⬜ **ค่อยๆ เบาเสียงตอนพัก/เปลี่ยนหน้า (fade)** และจำตำแหน่งเพลงเมื่อรีโหลด
 - ⬜ **ตั้งเวลา**: เพลงตามช่วงเวลาของวัน (เช้า/ค่ำ) แบบเดียวกับเทศกาล
-- ⬜ **เลือกหน้า**: เปิดเพลงเฉพาะบางหน้า (เช่น หน้าแรก)
-- ⬜ **ลูกค้าตั้งเอง**: "ไม่ต้องแสดงอีก" ซ่อนกล่องถาวรในเครื่องลูกค้า
+- ✅ ~~เลือกหน้า~~ (`pages`: ทุกหน้า/หน้าแรก/สินค้า) · ⬜ เลือกหน้าแบบละเอียด (ติ๊กทีละหน้า)
+- ✅ ~~ลูกค้าซ่อนปุ่ม~~ (แหล่ง file) · ⬜ ให้แบบ YouTube ซ่อนได้ด้วย
 - ⬜ **สถิติ**: นับกดเล่น/หยุด (เมื่อมีระบบ analytics)
 
 ---
