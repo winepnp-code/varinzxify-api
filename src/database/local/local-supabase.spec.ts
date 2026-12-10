@@ -1064,6 +1064,45 @@ describe('local supabase', () => {
     expect((adj.body!.data as { balance_satang: number }).balance_satang).toBe(
       40000,
     );
+    // คืนเครดิต ไม่ใส่หมายเหตุก็ได้ → บันทึกเป็น reason refund · คืนเครดิตยอดติดลบไม่ได้
+    const credit = await call(
+      'POST',
+      `/admin/customers/${id}/balance`,
+      adminToken,
+      { delta_satang: 5000, kind: 'refund' },
+    );
+    expect(credit.status, JSON.stringify(credit.body)).toBe(200);
+    expect(
+      (credit.body!.data as { balance_satang: number }).balance_satang,
+    ).toBe(45000);
+    const badCredit = await call(
+      'POST',
+      `/admin/customers/${id}/balance`,
+      adminToken,
+      { delta_satang: -5000, kind: 'refund' },
+    );
+    expect(badCredit.status).toBe(400); // ข้อมูลไม่ผ่านการตรวจ (zod) → 400
+    const noNote = await call(
+      'POST',
+      `/admin/customers/${id}/balance`,
+      adminToken,
+      { delta_satang: -5000, note: '' },
+    );
+    expect(noNote.status, JSON.stringify(noNote.body)).toBe(200);
+    const ledger = await call(
+      'GET',
+      `/admin/customers/${id}/wallet`,
+      adminToken,
+    );
+    expect(ledger.status).toBe(200);
+    const rows = ledger.body!.data as {
+      reason: string;
+      note: string | null;
+    }[];
+    expect(rows.slice(0, 2).map((r) => [r.reason, r.note])).toEqual([
+      ['adjust', null],
+      ['refund', null],
+    ]);
 
     // buy with wallet
     const detail = await call('GET', '/products/test-wallet-product');
@@ -1104,8 +1143,11 @@ describe('local supabase', () => {
       transactions: { reason: string }[];
     };
     expect(wallet.balance_satang).toBe(10000);
+    // ใหม่ → เก่า: ซื้อ, หัก (ไม่มีหมายเหตุ), คืนเครดิต, หัก, เติมเงิน
     expect(wallet.transactions.map((t) => t.reason)).toEqual([
       'purchase',
+      'adjust',
+      'refund',
       'adjust',
       'topup',
     ]);

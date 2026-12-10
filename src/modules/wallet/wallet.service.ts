@@ -175,9 +175,9 @@ export const walletService = {
     const balance = (await rpc('wallet_apply', {
       p_user: userId,
       p_delta: data.delta_satang,
-      p_reason: 'adjust',
+      p_reason: data.kind, // adjust = ปรับยอด · refund = คืนเครดิต
       p_ref: null,
-      p_note: data.note,
+      p_note: data.note ?? null, // หมายเหตุไม่บังคับ
       p_actor: a.userId,
     })) as number;
     return { balance_satang: Number(balance) };

@@ -18,10 +18,26 @@ export const topupReview = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
-export const balanceAdjust = z.object({
-  delta_satang: z
-    .number()
-    .int()
-    .refine((v) => v !== 0 && Math.abs(v) <= 10_000_000, 'จำนวนเงินไม่ถูกต้อง'),
-  note: z.string().trim().min(3, 'กรุณาระบุเหตุผล').max(300),
-});
+/**
+ * แอดมินปรับยอดเงินลูกค้า (หน้า /admin/customers/[id])
+ * kind: adjust = เพิ่ม/หักเงิน · refund = คืนเครดิต (ต้องเป็นยอดบวก) → บันทึกใน wallet_transactions.reason
+ * note = หมายเหตุ ไม่บังคับ (เว้นว่างได้)
+ */
+export const balanceAdjust = z
+  .object({
+    delta_satang: z
+      .number()
+      .int()
+      .refine((v) => v !== 0 && Math.abs(v) <= 10_000_000, 'จำนวนเงินไม่ถูกต้อง'),
+    kind: z.enum(['adjust', 'refund']).default('adjust'),
+    note: z
+      .string()
+      .trim()
+      .max(300)
+      .optional()
+      .transform((v) => v || undefined),
+  })
+  .refine((d) => d.kind !== 'refund' || d.delta_satang > 0, {
+    message: 'คืนเครดิตต้องเป็นยอดบวก',
+    path: ['delta_satang'],
+  });
