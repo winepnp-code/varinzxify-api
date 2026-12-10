@@ -3706,6 +3706,68 @@ describe('local supabase', () => {
     await database.query(`update public.store_settings set value = value || '{"enabled": false}'::jsonb where key = 'telegram'`);
   });
 
+  // Telegram แจ้งคำขอใบกำกับภาษี + เติมเงิน (migration 20261224000000_telegram_tax_topup.sql)
+  it('telegram: tax request and top-up alerts follow their switches and carry no personal data', async () => {
+    const database = await localDb();
+    const events = async (event: string) =>
+      (
+        await database.query<{ text: string }>(
+          "select payload ->> 'text' as text from public.outbox where kind = 'telegram' and payload ->> 'event' = $1 order by id",
+          [event],
+        )
+      ).rows.map((r) => r.text);
+    const { rows: s } = await database.query<{ v: Record<string, unknown> }>(
+      "select value as v from public.store_settings where key = 'telegram'",
+    );
+    expect(s[0]!.v).toMatchObject({ on_tax_request: true, on_topup: true });
+    const { rows: u } = await database.query<{ id: string }>('select id from public.profiles limit 1');
+    const userId = u[0]!.id;
+    const beforeTax = (await events('tax_request')).length;
+    const beforeTopup = (await events('topup')).length;
+
+    // ปิด Telegram อยู่ → ไม่เข้าคิว
+    await database.query(
+      "insert into public.wallet_topups (user_id, amount_satang, storage_path) values ($1, 150000, 'tg-test/off.jpg')",
+      [userId],
+    );
+    expect((await events('topup')).length).toBe(beforeTopup);
+
+    await database.query(
+      `update public.store_settings set value = value || '{"enabled": true, "chat_id": "-100123"}'::jsonb where key = 'telegram'`,
+    );
+    const { rows: t } = await database.query<{ id: string }>(
+      "insert into public.wallet_topups (user_id, amount_satang, storage_path) values ($1, 150000, 'tg-test/on.jpg') returning id",
+      [userId],
+    );
+    await database.query("select public.wallet_apply($1, 150000, 'topup', $2)", [userId, t[0]!.id]);
+    const topups = await events('topup');
+    expect(topups.slice(beforeTopup)).toEqual(['📥 สลิปเติมเงินรอตรวจ · ฿1,500.00', '💰 เติมเงินเข้าแล้ว · ฿1,500.00']);
+
+    const { rows: tr } = await database.query<{ id: string }>(
+      `insert into public.tax_requests (user_id, topup_id, amount_satang, buyer_type, buyer_name, buyer_tax_id, buyer_address, email)
+       values ($1, $2, 150000, 'company', 'บริษัท ทดสอบ จำกัด', '1234567890123', '99 ถนนทดสอบ เขตทดสอบ กรุงเทพ', 'tax@shop.test') returning id`,
+      [userId, t[0]!.id],
+    );
+    await database.query("update public.tax_requests set status = 'needs_changes' where id = $1", [tr[0]!.id]);
+    await database.query("update public.tax_requests set status = 'pending' where id = $1", [tr[0]!.id]);
+    const tax = (await events('tax_request')).slice(beforeTax);
+    expect(tax).toEqual([
+      '🧾 คำขอใบกำกับภาษีใหม่ · ฿1,500.00 · นิติบุคคล',
+      '🧾 ลูกค้าแก้คำขอใบกำกับภาษีแล้ว รอตรวจ · ฿1,500.00 · นิติบุคคล',
+    ]);
+    expect(tax.join(' ')).not.toMatch(/1234567890123|tax@shop|ถนนทดสอบ/);
+
+    // ปิดสวิตช์รายเรื่อง → เรื่องนั้นไม่แจ้ง
+    await database.query(`update public.store_settings set value = value || '{"on_topup": false}'::jsonb where key = 'telegram'`);
+    await database.query("select public.wallet_apply($1, 5000, 'topup')", [userId]);
+    expect((await events('topup')).length).toBe(beforeTopup + 2);
+
+    await database.query("update public.tax_requests set status = 'cancelled' where id = $1", [tr[0]!.id]);
+    await database.query(
+      `update public.store_settings set value = value || '{"enabled": false, "on_topup": true}'::jsonb where key = 'telegram'`,
+    );
+  });
+
   it('wePAY connection set in back office: encrypted, locked on save, unlock needs owner + phrase', async () => {
     const { clearWepayCredentialsCache } =
       await import('../../modules/game-topup/wepay.credentials');

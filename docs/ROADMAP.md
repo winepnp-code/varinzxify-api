@@ -238,11 +238,11 @@
 ---
 
 ## 5. แจ้งเตือน Telegram ✅ (ทำพร้อมแอปพรีเมียมระยะ 3)
-- ตั้งค่าในหลังบ้าน (key `telegram`, **private**): `{ enabled, chat_id, on_order_paid, on_low_stock, on_claim, on_delivery_failed, on_paid_no_stock, on_report }`
+- ตั้งค่าในหลังบ้าน (key `telegram`, **private**): `{ enabled, chat_id, on_order_paid, on_low_stock, on_claim, on_delivery_failed, on_paid_no_stock, on_report, on_tax_request, on_topup }`
 - **Bot token เก็บใน env `TELEGRAM_BOT_TOKEN` ฝั่ง API เท่านั้น** ห้ามส่งไปหน้าเว็บ/ฐานข้อมูลที่หน้าร้านอ่านได้
 - ส่งแบบเบื้องหลัง: `src/shared/notify/telegram.ts` + คิวตาราง `outbox` เดิม (kind `telegram`, ข้อความอยู่ใน `payload`) · ฐานข้อมูลใส่คิวผ่าน `queue_telegram()` · งาน `outbox` (ทุก 1 นาที, `premium/premium.outbox.ts`) ส่งออก
 - API: `GET/PUT /admin/settings/telegram` · `POST /admin/telegram/test` (ส่งข้อความทดสอบ)
-- ยังไม่ทำ ⬜: แจ้งคำขอใบกำกับภาษี (`tax_request`) และการเติมเงิน (`topup`)
+- คำขอใบกำกับภาษี + สลิปเติมเงินรอตรวจ + เงินเข้ากระเป๋า: trigger ใน `20261224000000_telegram_tax_topup.sql` (ส่งแค่ยอดเงินและชนิด ไม่ส่งเลขภาษี/ที่อยู่/อีเมลลูกค้า)
 
 ---
 

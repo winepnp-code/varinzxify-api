@@ -157,7 +157,7 @@
 - ตัวแทนไม่ใช่พนักงาน: ไม่มีสิทธิ์หลังบ้าน ไม่ขึ้นในรายชื่อพนักงาน
 
 **5) Telegram** — `shared/notify/telegram.ts` · token `TELEGRAM_BOT_TOKEN` อยู่ฝั่ง API เท่านั้น · chat id + เหตุการณ์ที่ /admin/settings/telegram
-- DB `queue_telegram(event, text)` ใส่คิว outbox `telegram` เมื่อเปิดใช้ + เปิดเหตุการณ์นั้น: `order_paid` · `low_stock` · `claim` · `delivery_failed` (งานคิวล้มเหลวครบ 5 ครั้ง) · `paid_no_stock` · `report`
+- DB `queue_telegram(event, text)` ใส่คิว outbox `telegram` เมื่อเปิดใช้ + เปิดเหตุการณ์นั้น: `order_paid` · `low_stock` · `claim` · `delivery_failed` (งานคิวล้มเหลวครบ 5 ครั้ง) · `paid_no_stock` · `report` · นอกระบบพรีเมียม: `tax_request` (คำขอใบกำกับภาษี) · `topup` (สลิปรอตรวจ + เงินเข้ากระเป๋า) ใน `20261224000000_telegram_tax_topup.sql`
 - ข้อความไม่มีค่าความลับ และไม่ใส่ข้อความที่ลูกค้าพิมพ์ตอนเคลม · ปุ่มทดสอบ `POST /admin/telegram/test`
 
 **6) รายงานทางอีเมล** — cron `premium-report` 08:00 เวลาไทย · `premium_ops.report_enabled` / `report_emails` / `report_frequency` (daily = เมื่อวาน · weekly = วันจันทร์ สรุป 7 วัน)

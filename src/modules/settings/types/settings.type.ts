@@ -199,6 +199,8 @@ export interface PrivateSettings {
     on_delivery_failed: boolean;
     on_paid_no_stock: boolean;
     on_report: boolean;
+    on_tax_request: boolean;
+    on_topup: boolean;
   };
 }
 

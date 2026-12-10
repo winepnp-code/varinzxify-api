@@ -399,6 +399,8 @@ export const settingSchemas = {
     on_delivery_failed: z.boolean().default(true),
     on_paid_no_stock: z.boolean().default(true),
     on_report: z.boolean().default(true),
+    on_tax_request: z.boolean().default(true), // คำขอใบกำกับภาษี (migration 20261224000000)
+    on_topup: z.boolean().default(true), // สลิปรอตรวจ + เงินเข้ากระเป๋า
   }),
 } as const;
 
