@@ -403,6 +403,14 @@ export const settingSchemas = {
     on_topup: z.boolean().default(true), // สลิปรอตรวจ + เงินเข้ากระเป๋า
     on_storage: z.boolean().default(true), // พื้นที่เว็บใกล้เต็ม ≥ 80% (admin/storage.service.ts · migration 20261225000100)
   }),
+  // ลบสลิป/ประวัติเก่าอัตโนมัติ (งาน cron cleanup ← admin/retention.service.ts · migration 20261225000200)
+  //   ขั้นต่ำกันตั้งพลาด: สลิป 30 วัน · ประวัติทีมงาน 90 วัน · บันทึกอื่น 7 วัน (ฐานข้อมูลบังคับขั้นต่ำซ้ำอีกชั้น)
+  retention: z.object({
+    enabled: z.boolean().default(true),
+    slip_days: z.number().int().min(30).max(3650).default(180), // ลบไฟล์รูปสลิปที่ตรวจแล้ว (ข้อมูลการชำระเงินยังอยู่)
+    audit_days: z.number().int().min(90).max(3650).default(365), // ประวัติการดำเนินการของทีมงาน
+    log_days: z.number().int().min(7).max(3650).default(90), // คิวงานที่เสร็จ แจ้งเตือนที่อ่านแล้ว ประวัติค้นรหัส ประวัติดึงราคา
+  }),
 } as const;
 
 export const sectionsUpdate = z

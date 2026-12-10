@@ -247,6 +247,14 @@ export const paymentService = {
   /** เปิดดูสลิปผ่าน signed URL อายุสั้น */
   async slipUrl(actor: Actor | null, path: string) {
     requirePermission(actor, 'payments.manage');
+    // ไฟล์ถูกลบตามระยะเก็บข้อมูลแล้ว (admin/retention.service.ts) → แจ้งชัด ๆ แทน error ของ Storage
+    const [slip, topup] = await Promise.all([
+      db().from('payment_slips').select('file_deleted_at').eq('storage_path', path).maybeSingle(),
+      db().from('wallet_topups').select('file_deleted_at').eq('storage_path', path).maybeSingle(),
+    ]);
+    const gone = (slip.data as { file_deleted_at: string | null } | null)?.file_deleted_at ??
+      (topup.data as { file_deleted_at: string | null } | null)?.file_deleted_at;
+    if (gone) throw errors.notFound('รูปสลิป (ลบอัตโนมัติตามระยะเก็บข้อมูลแล้ว)');
     const res = await db()
       .storage.from('payment-slips')
       .createSignedUrl(path, 60);

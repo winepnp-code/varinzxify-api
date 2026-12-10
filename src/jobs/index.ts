@@ -7,6 +7,7 @@ import { runGameDelivery } from '../modules/orders/game-delivery';
 import { runExpiryReminders, runPremiumReport } from '../modules/premium/premium.ops';
 import { runOutbox } from '../modules/premium/premium.outbox';
 import { fulfilWaiting } from '../modules/premium/premium.service';
+import { runRetention } from '../modules/admin/retention.service';
 
 /**
  * Background jobs — เรียกผ่าน Vercel Cron (varinzxify-api/vercel.json) ที่ /api/cron/<job>
@@ -154,6 +155,9 @@ export const jobs = {
     }
     return { low: low.length };
   },
+
+  /** ลบรูปสลิปที่ตรวจแล้ว + ประวัติเก่าตามค่าตั้ง retention — วันละครั้ง 03:30 เวลาไทย (admin/retention.service.ts) */
+  cleanup: () => runRetention(),
 } as const;
 
 export type JobName = keyof typeof jobs;

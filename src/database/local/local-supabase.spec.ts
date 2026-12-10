@@ -3980,6 +3980,101 @@ describe('local supabase', () => {
     }
   });
 
+  it('retention: old reviewed slips lose their file, logs are trimmed, money records and tax-linked slips stay', async () => {
+    const { existsSync } = await import('node:fs');
+    const { jobs } = await import('../../jobs');
+    const database = await localDb();
+    const b = browser();
+    const su = await b.auth.signUp({ email: 'retention@test.local', password: 'retention-pass-1' });
+    const token = su.data.session!.access_token;
+    const userId = su.data.user!.id;
+    expect((await call('GET', '/admin/retention', token)).status).toBe(403);
+    expect((await call('POST', '/admin/retention/run', token)).status).toBe(403);
+
+    // สลิปเติมเงิน 4 ใบ (อัปโหลดไฟล์จริง)
+    async function topup() {
+      const up = await call('POST', '/wallet/topups/upload', token, { content_type: 'image/png' });
+      const { path, token: t } = up.body!.data as { path: string; token: string };
+      const png = new Blob([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 7])], { type: 'image/png' });
+      expect((await b.storage.from('payment-slips').uploadToSignedUrl(path, t, png, { contentType: 'image/png' })).error).toBeNull();
+      const r = await call('POST', '/wallet/topups', token, { amount_satang: 120000, storage_path: path });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      // ตั้งเป็นตรวจแล้วทันที (ลูกค้ามีรายการรอตรวจได้ไม่เกิน 3)
+      const { rows } = await database.query<{ id: string }>(
+        "update public.wallet_topups set status = 'approved' where storage_path = $1 returning id",
+        [path],
+      );
+      return { id: rows[0]!.id, path };
+    }
+    const oldDone = await topup(); // ตรวจแล้ว + เก่า → ลบไฟล์
+    const oldTax = await topup(); // ตรวจแล้ว + เก่า แต่ขอใบกำกับภาษี → เก็บ
+    const oldPending = await topup(); // เก่าแต่ยังรอตรวจ → เก็บ
+    const recent = await topup(); // ตรวจแล้วแต่ใหม่ → เก็บ
+    const old = "now() - interval '400 days'";
+    await database.query(`update public.wallet_topups set created_at = ${old} where id = any($1::uuid[])`, [
+      [oldDone.id, oldTax.id, oldPending.id],
+    ]);
+    await database.query("update public.wallet_topups set status = 'pending' where id = $1", [oldPending.id]);
+    await database.query(
+      `insert into public.tax_requests (user_id, topup_id, amount_satang, buyer_type, buyer_name, buyer_tax_id, buyer_address, email)
+       values ($1, $2, 120000, 'person', 'ทดสอบ เก็บสลิป', '1234567890121', '1 ถนนทดสอบ กรุงเทพฯ 10100', 'retention@test.local')`,
+      [userId, oldTax.id],
+    );
+    // ประวัติเก่า + ใหม่
+    await database.query(`insert into public.audit_logs (action, table_name, created_at) values ('old.test', 'retention_test', ${old}), ('new.test', 'retention_test', now())`);
+    await database.query(
+      `insert into public.notifications (user_id, type, title, read_at, created_at) values
+        ($1, 'system', 'อ่านแล้วเก่า', now(), ${old}), ($1, 'system', 'ยังไม่อ่านเก่า', null, ${old})`,
+      [userId],
+    );
+    await database.query(`insert into public.mail_code_lookups (email, service, result, created_at) values ('x@shop.test', 'netflix', 'found', ${old})`);
+
+    // ดูยอดที่จะลบ (ยังไม่ลบ)
+    const st = await call('GET', '/admin/retention', adminToken);
+    expect(st.status, JSON.stringify(st.body)).toBe(200);
+    const status = st.body!.data as { settings: { enabled: boolean; slip_days: number }; pending: Record<string, number>; last: unknown };
+    expect(status.settings).toMatchObject({ enabled: true, slip_days: 180 });
+    expect(status.pending).toMatchObject({ slips: 1, notifications: 1, mail_code_lookups: 1 });
+    expect(status.pending.audit_logs).toBeGreaterThanOrEqual(1);
+
+    // ค่าตั้งต่ำกว่าขั้นต่ำ → 400 · ปิดลบอัตโนมัติ → งาน cron ข้าม
+    expect((await call('PUT', '/admin/settings/retention', adminToken, { enabled: true, slip_days: 5, audit_days: 365, log_days: 90 })).status).toBe(400);
+    expect((await call('PUT', '/admin/settings/retention', adminToken, { enabled: false, slip_days: 180, audit_days: 365, log_days: 90 })).status).toBe(200);
+    expect(await jobs.cleanup()).toEqual({ skipped: 'disabled' });
+    expect((await call('PUT', '/admin/settings/retention', adminToken, { enabled: true, slip_days: 180, audit_days: 365, log_days: 90 })).status).toBe(200);
+
+    const ran = await jobs.cleanup();
+    expect(ran).toMatchObject({ slips: 1, notifications: 1, mail_code_lookups: 1 });
+    const files = async (path: string) =>
+      Number((await database.query<{ n: string }>("select count(*) as n from storage.objects where bucket_id = 'payment-slips' and name = $1", [path])).rows[0]!.n);
+    const dataDir = process.env.LOCAL_DATA_DIR!;
+    expect(await files(oldDone.path)).toBe(0);
+    expect(existsSync(join(dataDir, 'storage', 'payment-slips', oldDone.path))).toBe(false);
+    for (const t of [oldTax, oldPending, recent]) expect(await files(t.path)).toBe(1);
+    // แถวเติมเงินยังอยู่ (หลักฐานการเงิน) แค่ไฟล์ถูกลบ
+    const { rows: kept } = await database.query<{ status: string; file_deleted_at: string | null }>(
+      'select status, file_deleted_at from public.wallet_topups where id = $1',
+      [oldDone.id],
+    );
+    expect(kept[0]!.status).toBe('approved');
+    expect(kept[0]!.file_deleted_at).not.toBeNull();
+    const url = await call('POST', '/admin/payments/slips/url', adminToken, { path: oldDone.path });
+    expect(url.status).toBe(404);
+    expect(url.body!.error).toMatchObject({ message: expect.stringContaining('ลบอัตโนมัติ') });
+    expect((await call('POST', '/admin/payments/slips/url', adminToken, { path: recent.path })).status).toBe(200);
+    // ประวัติ: ลบของเก่า เก็บของใหม่ และแจ้งเตือนที่ยังไม่อ่าน
+    const { rows: logs } = await database.query<{ action: string }>("select action from public.audit_logs where table_name = 'retention_test'");
+    expect(logs.map((l) => l.action)).toEqual(['new.test']);
+    const { rows: notes } = await database.query<{ title: string }>('select title from public.notifications where user_id = $1', [userId]);
+    expect(notes.map((n) => n.title)).toEqual(['ยังไม่อ่านเก่า']);
+
+    // รอบถัดไปไม่มีอะไรให้ลบ · หน้าเว็บเห็นผลครั้งล่าสุด
+    expect((await call('POST', '/admin/retention/run', adminToken)).body!.data).toMatchObject({ slips: 0, notifications: 0 });
+    const after = (await call('GET', '/admin/retention', adminToken)).body!.data as { last: { counts: { slips: number } } | null; pending: { slips: number } };
+    expect(after.pending.slips).toBe(0);
+    expect(after.last?.counts.slips).toBe(0);
+  });
+
   it('email settings: status hides secrets, test needs settings.manage and a valid address', async () => {
     const customer = (
       await browser().auth.signUp({ email: 'mailtest@test.local', password: 'mail-pass-1' })

@@ -15,6 +15,7 @@ import { walletService } from '../wallet';
 import { adminService } from './admin.service';
 import { crudService } from './crud.service';
 import { emailAdminService } from './email-admin.service';
+import { retentionService } from './retention.service';
 import { storageService } from './storage.service';
 import { opsService } from './operations.service';
 import { getResource } from './resources';
@@ -498,5 +499,8 @@ r.get('/email', async (c) => emailAdminService.status(await c.actor()));
 r.post('/email/test', async (c) => emailAdminService.test(await c.actor(), await c.body()), { rate: 'write' });
 // พื้นที่เก็บข้อมูล: ใช้ไป/เหลือ/เพดาน (storage.service.ts ← DB storage_usage() · เพดาน env SITE_STORAGE_LIMIT_MB)
 r.get('/storage', async (c) => storageService.usage(await c.actor()));
+// ลบสลิป/ประวัติเก่า: ดูยอดที่จะลบ + ลบตอนนี้ (retention.service.ts ← DB retention_slips / retention_logs)
+r.get('/retention', async (c) => retentionService.status(await c.actor()));
+r.post('/retention/run', async (c) => retentionService.run(await c.actor()), { rate: 'write' });
 
 export const adminController = r.list;

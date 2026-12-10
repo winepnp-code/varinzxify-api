@@ -203,6 +203,13 @@ export interface PrivateSettings {
     on_topup: boolean;
     on_storage: boolean;
   };
+  /** ลบสลิป/ประวัติเก่าอัตโนมัติ → modules/admin/retention.service.ts */
+  retention: {
+    enabled: boolean;
+    slip_days: number;
+    audit_days: number;
+    log_days: number;
+  };
 }
 
 export type SettingKey = keyof StoreSettings | keyof PrivateSettings;
