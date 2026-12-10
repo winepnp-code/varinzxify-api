@@ -80,6 +80,12 @@ export const variantSetupInput = z.object({
   rule_set_ids: z.array(z.uuid()).max(20).default([]),
   expiry_mode: z.enum(['none', 'fixed', 'from_paid']).default('none'),
   claim_days: z.number().int().min(0).max(365).nullable().default(null),
+  // ระยะ 3: ราคาตัวแทน (ว่าง = ใช้ราคาปลีก) + โควตาตัวแทนต่อวัน/เดือน (ว่าง = ไม่จำกัด)
+  reseller_price_satang: z.number().int().min(0).max(100_000_000).nullable().optional(),
+  reseller_quota: z.number().int().min(1).max(100_000).nullable().optional(),
+  reseller_quota_period: z.enum(['day', 'month']).optional(),
+  // ระยะ 3: ผูกผู้ให้บริการ (ว่าง = ส่งจากสต๊อกของร้าน) → premium.provider.ts
+  provider_connector_id: z.uuid().nullable().optional(),
 });
 
 const slotNo = z.number().int().min(1).max(10);
@@ -169,6 +175,22 @@ export const buyNowInput = z.object({
   quantity: z.number().int().min(1).max(10),
   inputs: z.record(z.string(), z.string().trim().max(300)).default({}),
   idempotency_key: z.string().min(8).max(100),
+});
+
+/** ระยะ 3: จ่ายตรง QR/บัตร (ไม่ใช้ยอดเงิน) — card_token จาก Omise.js หน้าเว็บ (ไม่มีเลขบัตรผ่าน API เรา) */
+export const directBuyInput = buyNowInput.extend({
+  method: z.enum(['promptpay', 'card']),
+  card_token: z.string().regex(/^tokn_[\w]+$/).max(100).optional(),
+});
+
+/** ระยะ 3: ต่ออายุจอเดิมด้วยยอดเงิน */
+export const renewInput = z.object({
+  idempotency_key: z.string().min(8).max(100),
+});
+
+/** ระยะ 3: คืนเงินเป็นยอดเงินให้รายการที่ส่งไม่ได้ (หลังบ้าน) */
+export const itemRefundInput = z.object({
+  note: z.string().trim().max(300).optional(),
 });
 
 /** ค่าที่เข้ารหัสเก็บในแต่ละหน่วย (inventory.secret_ciphertext) — ใช้รูปแบบ version 1 เดิม + key/kind/slot */

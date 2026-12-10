@@ -118,6 +118,10 @@ r.post('/customers/:id/ban', async (c) =>
 r.post('/customers/:id/unban', async (c) =>
   memberService.unban(await c.actor(), c.param('id')),
 );
+// ตั้ง/ยกเลิกตัวแทน → ราคาตัวแทน + โควตาแอปพรีเมียม (users/member.service.ts setReseller)
+r.post('/customers/:id/reseller', async (c) =>
+  memberService.setReseller(await c.actor(), c.param('id'), await c.body()),
+);
 r.post('/customers/:id/balance', async (c) =>
   walletService.adjust(await c.actor(), c.param('id'), await c.body()),
 );

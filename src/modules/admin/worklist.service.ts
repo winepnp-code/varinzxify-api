@@ -69,7 +69,7 @@ export interface WorkCounts {
   tax_requests: number;
   /** งานเติมเกมที่ต้องให้ทีมงานตรวจ (game_delivery_jobs.status = review ← modules/game-topup) */
   game_review: number;
-  /** แอปพรีเมียม: เคลมรอตรวจ + ส่งแจ้งเตือนล้มเหลว (← modules/premium worklist) */
+  /** แอปพรีเมียม: เคลมรอตรวจ + งานคิวล้มเหลว + จ่ายแล้วรอส่ง (← modules/premium worklist) */
   premium: number;
 }
 
@@ -128,7 +128,7 @@ export const worklistService = {
   /** จำนวนงานค้าง (ป้ายตัวเลขบนเมนู) — คิวที่ไม่มีสิทธิ์เป็น 0 */
   async counts(actor: Actor | null): Promise<WorkCounts> {
     const a = requireStaff(actor);
-    const [{ data, error }, tax, game, claims, failed] = await Promise.all([
+    const [{ data, error }, tax, game, claims, failed, waiting] = await Promise.all([
       db().rpc('admin_worklist_counts'),
       db()
         .from('tax_requests')
@@ -140,13 +140,19 @@ export const worklistService = {
         .eq('status', 'review'),
       db().from('premium_claims').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
       db().from('outbox').select('id', { count: 'exact', head: true }).eq('status', 'failed'),
+      // จ่ายแล้วแต่รอของ / รอผู้ให้บริการ (ระยะ 3)
+      db()
+        .from('order_items')
+        .select('id', { count: 'exact', head: true })
+        .in('delivery_note', ['paid_no_stock', 'provider_pending'])
+        .is('delivered_at', null),
     ]);
     if (error) throw error;
     const row: Record<string, number | string> = {
       ...(((data ?? []) as Record<string, number | string>[])[0] ?? {}),
       tax_requests: tax.count ?? 0,
       game_review: game.count ?? 0,
-      premium: (claims.count ?? 0) + (failed.count ?? 0),
+      premium: (claims.count ?? 0) + (failed.count ?? 0) + (waiting.count ?? 0),
     };
     return Object.fromEntries(
       (Object.keys(COUNT_PERMISSION) as (keyof WorkCounts)[]).map((k) => [
@@ -587,6 +593,13 @@ async function waitingItems() {
     } else if (r.delivery_note === 'awaiting_stock') {
       status = 'ของหมด · รอสต๊อก';
       tone = 'danger';
+    } else if (r.delivery_note === 'paid_no_stock') {
+      // แอปพรีเมียมจ่ายตรง QR/บัตร: เงินเข้าแล้วแต่ของไม่พอ → จัดการที่ /admin/premium งานค้าง
+      status = 'จ่ายแล้ว · ของไม่พอ';
+      tone = 'danger';
+    } else if (r.delivery_note === 'provider_pending') {
+      status = 'รอผู้ให้บริการออกสิทธิ์';
+      tone = 'info';
     }
     return {
       note: r.delivery_note,

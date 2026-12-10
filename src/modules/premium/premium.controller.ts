@@ -1,5 +1,10 @@
 import { routes } from '../../common/router/router';
 
+import { requirePermission } from '../../common/guards/actor.guard';
+import { sendTelegram } from '../../shared/notify/telegram';
+
+import { premiumOps } from './premium.ops';
+import { providerService } from './premium.provider';
 import { premiumKinds, premiumService } from './premium.service';
 
 /**
@@ -8,7 +13,10 @@ import { premiumKinds, premiumService } from './premium.service';
  *   GET  /api/v1/premium/products/:id            ข้อมูลก่อนซื้อของแพ็กเกจพรีเมียมในสินค้า (สาธารณะ ไม่มีค่าความลับ)
  *   POST /api/v1/premium/buy                     ซื้อทันทีด้วยยอดเงิน { variant_id, quantity, inputs, idempotency_key }
  *   GET  /api/v1/premium/orders/:id/delivery     ข้อมูลรับสินค้าทั้งออเดอร์ (เจ้าของ/แอดมิน orders.manage · คนอื่น 404)
- *   POST /api/v1/premium/units/:id/claim         แจ้งเคลมหน่วย { reason } → ส่งหน่วยทดแทนอัตโนมัติถ้ามีของ (เจ้าของเท่านั้น)
+ *   POST /api/v1/premium/units/:id/claim         แจ้งเคลมหน่วย { reason } → เปิดเรื่องให้แอดมินเปลี่ยน (เจ้าของเท่านั้น)
+ *   GET  /api/v1/premium/products/:id/me         ราคาของผู้ซื้อคนนี้ (ตัวแทน/VIP) + โควตาที่เหลือ          (ระยะ 3)
+ *   POST /api/v1/premium/buy-direct              จ่ายตรง QR/บัตร { ...buy, method, card_token? }           (ระยะ 3)
+ *   POST /api/v1/premium/units/:id/renew         ต่ออายุจอเดิมด้วยยอดเงิน { idempotency_key }              (ระยะ 3)
  * หลังบ้าน:
  *   GET  /api/v1/admin/premium/kinds                      ชนิดช่องที่ใช้ได้
  *   GET|POST /api/v1/admin/premium/templates              แม่แบบฟอร์ม (products.manage)
@@ -26,7 +34,14 @@ import { premiumKinds, premiumService } from './premium.service';
  *   GET  /api/v1/admin/premium/claims?status=              เคลมรายจอ (inventory.manage / support.manage)
  *   POST /api/v1/admin/premium/claims/:id/replace|reject   เปลี่ยนเฉพาะหน่วยนั้น / ไม่อนุมัติ
  *   POST /api/v1/admin/premium/units/bulk                  อัปเดตหลายจอ (pause|resume|reviewed|void)
- *   POST /api/v1/admin/premium/outbox/:id/retry            ส่งแจ้งเตือนออเดอร์เดิมใหม่
+ *   POST /api/v1/admin/premium/outbox/:id/retry            ส่งงานคิวเดิมใหม่
+ * ระยะ 3:
+ *   POST /api/v1/admin/premium/items/:id/fulfil            ส่งรายการที่จ่ายแล้วแต่รอของ/รอผู้ให้บริการ ตอนนี้ (orders.manage)
+ *   POST /api/v1/admin/premium/items/:id/refund            คืนเป็นยอดเงิน { note? } (orders.manage)
+ *   GET  /api/v1/admin/premium/report?from=&to=            รายงานต้นทุน/กำไรตามรอบรับเข้า (inventory.manage)
+ *   GET|POST /api/v1/admin/premium/providers               ตัวเชื่อมผู้ให้บริการ (products.manage)
+ *   PUT|DELETE /api/v1/admin/premium/providers/:id
+ *   POST /api/v1/admin/telegram/test                       ส่งข้อความทดสอบเข้า Telegram ร้าน (settings.manage)
  * คลังกฎใช้ทรัพยากรหลังบ้านทั่วไป: /api/v1/admin/resources/rule_sets (admin/resources.ts)
  */
 const r = routes('');
@@ -132,6 +147,58 @@ r.post(
 r.post(
   '/admin/premium/outbox/:id/retry',
   async (c) => premiumService.retryOutbox(await c.actor(), c.param('id')),
+  { rate: 'write' },
+);
+
+// ระยะ 3: ราคาตัวแทน · จ่ายตรง QR/บัตร · ต่ออายุ · รายการรอส่ง · รายงาน · ผู้ให้บริการ · Telegram
+r.get('/premium/products/:id/me', async (c) => premiumService.myPrices(await c.actor(), c.param('id')));
+r.post(
+  '/premium/buy-direct',
+  async (c) => premiumService.buyDirect(await c.actor(), await c.body(), c.ip),
+  { status: 201 },
+);
+r.post(
+  '/premium/units/:id/renew',
+  async (c) => premiumService.renew(await c.actor(), c.param('id'), await c.body(), c.ip),
+  { status: 201 },
+);
+r.post(
+  '/admin/premium/items/:id/fulfil',
+  async (c) => premiumService.fulfilItem(await c.actor(), c.param('id')),
+  { rate: 'write' },
+);
+r.post(
+  '/admin/premium/items/:id/refund',
+  async (c) => premiumService.refundItem(await c.actor(), c.param('id'), await c.body()),
+  { rate: 'write' },
+);
+r.get('/admin/premium/report', async (c) =>
+  premiumOps.report(await c.actor(), { from: c.query.from, to: c.query.to }),
+);
+r.get('/admin/premium/providers', async (c) => providerService.list(await c.actor()));
+r.post(
+  '/admin/premium/providers',
+  async (c) => providerService.save(await c.actor(), await c.body()),
+  { status: 201, rate: 'write' },
+);
+r.put(
+  '/admin/premium/providers/:id',
+  async (c) => providerService.save(await c.actor(), await c.body(), c.param('id')),
+  { rate: 'write' },
+);
+r.delete(
+  '/admin/premium/providers/:id',
+  async (c) => providerService.remove(await c.actor(), c.param('id')),
+  { rate: 'write' },
+);
+// ปุ่ม "ส่งข้อความทดสอบ" ที่ /admin/settings/telegram (shared/notify/telegram.ts)
+r.post(
+  '/admin/telegram/test',
+  async (c) => {
+    requirePermission(await c.actor(), 'settings.manage');
+    await sendTelegram('✅ ทดสอบการแจ้งเตือนจากร้าน VARINZXIFY');
+    return { ok: true };
+  },
   { rate: 'write' },
 );
 

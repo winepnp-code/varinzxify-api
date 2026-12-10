@@ -67,6 +67,11 @@ export const variantInput = z
     rule_set_ids: z.array(z.uuid()).max(20).optional(),
     expiry_mode: z.enum(['none', 'fixed', 'from_paid']).optional(),
     claim_days: z.number().int().min(0).max(365).nullish(),
+    // แอปพรีเมียม ระยะ 3: ราคาตัวแทน + โควตาตัวแทน + ผูกผู้ให้บริการ (premium.provider.ts) — ไม่ส่งมา = ไม่แตะ
+    reseller_price_satang: z.number().int().min(0).max(100_000_000).nullish(),
+    reseller_quota: z.number().int().min(1).max(100_000).nullish(),
+    reseller_quota_period: z.enum(['day', 'month']).optional(),
+    provider_connector_id: z.uuid().nullish(),
   })
   .refine(
     (v) => !v.form_template_id || (v.delivery_mode === 'inventory' && v.sale_type === 'instant'),

@@ -6,17 +6,24 @@ import {
 import { rateLimit } from '../../common/guards/rate-limit.guard';
 import { AppError, errors, unwrap } from '../../common/http/http';
 import { logger } from '../../common/logger/logger';
-import { requireEnv } from '../../config/env.validation';
+import { env, requireEnv } from '../../config/env.validation';
 import { db } from '../../database/supabase.service';
+import { getOmise } from '../../shared/payments/services/omise.service';
 import {
   decryptSecret,
   encryptSecret,
 } from '../../shared/security/services/crypto.service';
+import { afterOrderPaid } from '../orders/order.fulfillment';
+import { paymentRepository } from '../payments/payment.repository';
+import { readSetting } from '../settings/read-setting';
 
 import {
   buyNowInput,
   claimRejectInput,
   claimReplaceInput,
+  directBuyInput,
+  itemRefundInput,
+  renewInput,
   FIELD_KINDS,
   formTemplateInput,
   isSecretKind,
@@ -55,6 +62,11 @@ type Variant = {
   duration_days: number | null;
   delivery_mode: string;
   sale_type: string;
+  renewable: boolean;
+  reseller_price_satang: number | null;
+  reseller_quota: number | null;
+  reseller_quota_period: 'day' | 'month';
+  provider_connector_id: string | null;
 };
 type Rule = {
   id: string;
@@ -66,7 +78,7 @@ type Rule = {
 };
 
 const VARIANT_COLUMNS =
-  'id, name, product_id, form_template_id, rule_set_ids, expiry_mode, claim_days, duration_days, delivery_mode, sale_type';
+  'id, name, product_id, form_template_id, rule_set_ids, expiry_mode, claim_days, duration_days, delivery_mode, sale_type, renewable, reseller_price_satang, reseller_quota, reseller_quota_period, provider_connector_id';
 
 async function variantById(id: string) {
   return unwrap(
@@ -177,6 +189,19 @@ async function findDuplicates(
   return dups.sort((x, y) => x.form_no - y.form_no);
 }
 
+/**
+ * ส่งรายการที่จ่ายแล้วแต่รอของ (DB premium_fulfil_waiting) — เรียกหลังเพิ่มสต๊อก, cron 'premium-fulfil' และปุ่ม "ส่งตอนนี้"
+ * ล้มเหลว = แค่ log (ไม่ทำให้การบันทึกสต๊อกล้ม) · ลูกค้าได้แจ้งเตือนในเว็บจาก DB
+ */
+export async function fulfilWaiting(variantId: string | null = null, itemId: string | null = null) {
+  const { data, error } = await db().rpc('premium_fulfil_waiting', { p_variant: variantId, p_item: itemId });
+  if (error) {
+    logger.warn('premium.fulfil_failed', { variant: variantId, item: itemId, err: error.message });
+    return 0;
+  }
+  return Number(data ?? 0);
+}
+
 function encryptUnits(units: ReturnType<typeof buildUnits>['units']) {
   return units.map((u) => ({
     slot: u.slot,
@@ -184,6 +209,255 @@ function encryptUnits(units: ReturnType<typeof buildUnits>['units']) {
     ready: u.ready,
     missing: u.missing,
   }));
+}
+
+// ===================================================================
+// ตัวช่วยของการซื้อ (ซื้อทันที / จ่ายตรง / ต่ออายุ)
+// ===================================================================
+
+/**
+ * ตรวจช่องที่ลูกค้ากรอกก่อนซื้อ + สร้างสำเนากฎ/รูปแบบแสดงผล ณ ตอนซื้อ (ร้านแก้ภายหลังไม่กระทบออเดอร์นี้)
+ * ใช้โดย: buy (ยอดเงิน) และ buyDirect (QR/บัตร)
+ */
+async function prepareBuy(data: { variant_id: string; inputs: Record<string, string> }) {
+  const v = await variantById(data.variant_id);
+  if (!v.form_template_id) throw errors.unprocessable('not_instant', 'แพ็กเกจนี้ไม่ได้ขายแบบซื้อทันที');
+  const fields = await templateFields(v.form_template_id);
+  const inputs: { key: string; label: string; value: string }[] = [];
+  for (const f of fields.filter((x) => x.audience === 'buyer')) {
+    const value = (data.inputs[f.key] ?? '').trim();
+    if (f.required && !value) throw errors.unprocessable('input_required', `กรุณากรอก${f.label}`);
+    if (value && f.kind === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
+      throw errors.unprocessable('input_invalid', `${f.label} ไม่ถูกต้อง`);
+    if (value) inputs.push({ key: f.key, label: f.label, value });
+  }
+  const rules = await rulesFor(v.rule_set_ids);
+  const snapshot = {
+    rules: rules.map(({ id, title, body, phase, version }) => ({ id, title, body, phase, version })),
+    display: fields
+      .filter((f) => f.audience === 'stock' && f.deliver)
+      .map(({ key, kind, label }) => ({ key, kind, label, secret: isSecretKind(kind) })),
+  };
+  return { inputs, snapshot };
+}
+
+/**
+ * ผลจากฟังก์ชันสร้างออเดอร์ในฐานข้อมูล → { order_id, existing }
+ *   out_of_stock:<เหลือ> = 409 พร้อมจำนวนที่เหลือ · reseller_quota:<เหลือ> = 409 โควตาตัวแทน
+ *   คำขอซ้ำพร้อมกันด้วย key เดิมชน unique → คืนออเดอร์ที่สำเร็จแล้ว
+ */
+async function placedOrRetry(userId: string, idempotencyKey: string, res: unknown, error: { message: string; code?: string } | null) {
+  if (!error) return res as { order_id: string; existing: boolean };
+  const msg = error.message ?? '';
+  if (msg.startsWith('out_of_stock')) {
+    const left = Number(msg.split(':')[1] ?? 0) || 0;
+    throw new AppError(
+      409,
+      'out_of_stock',
+      left ? `เหลือพร้อมขาย ${left} ที่ กรุณาปรับจำนวนแล้วกดซื้ออีกครั้ง` : 'สินค้าหมดแล้ว',
+      { available: left },
+    );
+  }
+  if (msg.startsWith('reseller_quota')) {
+    const left = Number(msg.split(':')[1] ?? 0) || 0;
+    throw new AppError(
+      409,
+      'reseller_quota',
+      left ? `โควตาตัวแทนรอบนี้เหลือ ${left} ชิ้น` : 'ใช้โควตาตัวแทนรอบนี้ครบแล้ว',
+      { quota_left: left },
+    );
+  }
+  if (error.code === '23505' || msg.includes('orders_user_id_idempotency_key')) {
+    const { data: o } = await db()
+      .from('orders')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('idempotency_key', idempotencyKey)
+      .maybeSingle();
+    if (o) return { order_id: (o as { id: string }).id, existing: true };
+  }
+  unwrap({ data: null, error });
+  throw errors.badRequest();
+}
+
+async function ownOrder(userId: string, orderId: string) {
+  const order = unwrap(
+    await db()
+      .from('orders')
+      .select('id, order_no, status, amount_satang, user_id, reserved_until')
+      .eq('id', orderId)
+      .maybeSingle(),
+    'คำสั่งซื้อ',
+  ) as { id: string; order_no: string; status: string; amount_satang: number; user_id: string; reserved_until: string | null };
+  if (order.user_id !== userId) throw errors.notFound('คำสั่งซื้อ');
+  return order;
+}
+
+/** ทำงานคิวของออเดอร์นี้ทันที: อีเมล/แจ้งเตือน (ref = ออเดอร์) + ขอสิทธิ์จากผู้ให้บริการ (ref = รายการ) */
+async function runOrderJobs(orderId: string) {
+  const { data } = await db()
+    .from('order_items')
+    .select('id')
+    .eq('order_id', orderId)
+    .eq('delivery_note', 'provider_pending');
+  for (const ref of [orderId, ...((data ?? []) as { id: string }[]).map((i) => i.id)])
+    await runOutbox({ ref, limit: 1 }).catch((err) =>
+      logger.warn('premium.notify_deferred', { ref, err: String(err) }),
+    );
+}
+
+/** ช่องทางจ่ายตรงที่เปิดได้จริง: เปิดในค่าตั้ง premium + ตั้ง OMISE_SECRET_KEY ที่ API แล้ว */
+async function directMethods() {
+  const s = await readSetting('premium');
+  const omise = Boolean(env().OMISE_SECRET_KEY);
+  return { promptpay: omise && s.direct_promptpay, card: omise && s.direct_card };
+}
+
+type PaymentNext =
+  | { type: 'qr'; qr_url: string; expires_at: string | null }
+  | { type: 'redirect'; url: string }
+  | { type: 'paid' };
+
+/** สร้างชาร์จ Omise ของออเดอร์จ่ายตรง (บันทึก payments) — เงินเข้าจริงยืนยันโดย webhook omise */
+async function startDirectCharge(
+  order: { id: string; amount_satang: number; reserved_until: string | null },
+  method: 'promptpay' | 'card',
+  cardToken?: string,
+): Promise<PaymentNext> {
+  const expiresAt = order.reserved_until ? new Date(order.reserved_until) : new Date(Date.now() + 15 * 60_000);
+  if (method === 'promptpay') {
+    const { charge, qrUrl } = await getOmise().createPromptPayCharge({
+      amountSatang: order.amount_satang,
+      orderId: order.id,
+      expiresAt,
+    });
+    await paymentRepository.create({
+      order_id: order.id,
+      method: 'promptpay',
+      provider: 'omise',
+      amount_satang: order.amount_satang,
+      provider_charge_id: charge.id,
+      qr_url: qrUrl,
+      expires_at: expiresAt.toISOString(),
+    });
+    return { type: 'qr', qr_url: qrUrl, expires_at: expiresAt.toISOString() };
+  }
+  const charge = await getOmise().createCardCharge({
+    amountSatang: order.amount_satang,
+    orderId: order.id,
+    cardToken: cardToken!,
+    returnUri: `${env().SITE_URL}/payment?order=${order.id}`,
+  });
+  const p = await paymentRepository.create({
+    order_id: order.id,
+    method: 'card',
+    provider: 'omise',
+    amount_satang: order.amount_satang,
+    provider_charge_id: charge.id,
+    authorize_uri: charge.authorize_uri,
+    expires_at: expiresAt.toISOString(),
+  });
+  if (charge.status === 'successful' && charge.paid) {
+    // บัตรที่ไม่ต้องยืนยัน 3DS: ตัดสต๊อก + ส่งของทันที (webhook ที่ตามมาจะเห็นว่าจ่ายแล้ว ไม่ทำซ้ำ)
+    if (await paymentRepository.markPaid(order.id, p.id, charge.amount)) await afterOrderPaid(order.id);
+    return { type: 'paid' };
+  }
+  if (charge.status === 'failed') throw new Error(charge.failure_message ?? 'card_failed');
+  if (charge.authorize_uri) return { type: 'redirect', url: charge.authorize_uri };
+  return { type: 'paid' };
+}
+
+/** งานค้าง (ระยะ 3): รายการจ่ายแล้วแต่ยังส่งไม่ได้ — ของไม่พอหลังเงินเข้า (จ่ายตรง) / รอผู้ให้บริการออกสิทธิ์ */
+async function waitingItems() {
+  const { data } = await db()
+    .from('order_items')
+    .select('id, quantity, delivery_note, variant_id, snapshot, order:orders(id, order_no, paid_at, payment_method, status, user_id)')
+    .in('delivery_note', ['paid_no_stock', 'provider_pending'])
+    .is('delivered_at', null)
+    .limit(200);
+  const rows = ((data ?? []) as unknown as {
+    id: string;
+    quantity: number;
+    delivery_note: 'paid_no_stock' | 'provider_pending';
+    variant_id: string;
+    snapshot: { product_name?: string; variant_name?: string } | null;
+    order: { id: string; order_no: string; paid_at: string | null; payment_method: string; status: string; user_id: string | null } | null;
+  }[]).filter((r) => r.order?.status === 'processing');
+  // ข้อความผิดพลาดล่าสุดของการขอสิทธิ์ (ไม่มีค่าความลับ)
+  const providerIds = rows.filter((r) => r.delivery_note === 'provider_pending').map((r) => r.id);
+  const errs = new Map<string, string | null>();
+  if (providerIds.length) {
+    const { data: ob } = await db().from('outbox').select('ref_id, last_error').eq('kind', 'provider_allocate').in('ref_id', providerIds);
+    for (const o of (ob ?? []) as { ref_id: string; last_error: string | null }[]) errs.set(o.ref_id, o.last_error);
+  }
+  return rows
+    .map((r) => ({
+      item_id: r.id,
+      order_id: r.order!.id,
+      order_no: r.order!.order_no,
+      paid_at: r.order!.paid_at,
+      payment_method: r.order!.payment_method,
+      reason: r.delivery_note,
+      name: `${r.snapshot?.product_name ?? ''} · ${r.snapshot?.variant_name ?? ''}`,
+      variant_id: r.variant_id,
+      quantity: r.quantity,
+      can_refund: Boolean(r.order!.user_id),
+      error: errs.get(r.id)?.slice(0, 160) ?? null,
+    }))
+    .sort((x, y) => String(x.paid_at).localeCompare(String(y.paid_at)));
+}
+
+type RenewCtx = { slug: string | null; renewable: boolean; duration_days: number | null; price_satang: number };
+
+/** ข้อมูลต่ออายุต่อแพ็กเกจ: เปิดต่ออายุไหม + ราคาของผู้ซื้อคนนี้ (ตัวแทน/VIP) + slug ไว้ "ซื้อซ้ำ" */
+async function renewContext(userId: string, variantIds: string[]) {
+  const out = new Map<string, RenewCtx>();
+  if (!variantIds.length) return out;
+  const { data } = await db()
+    .from('product_variants')
+    .select('id, renewable, duration_days, expiry_mode, active, provider_connector_id, product:products(slug, status)')
+    .in('id', variantIds);
+  for (const v of (data ?? []) as unknown as {
+    id: string;
+    renewable: boolean;
+    duration_days: number | null;
+    expiry_mode: string;
+    active: boolean;
+    provider_connector_id: string | null;
+    product: { slug: string; status: string } | null;
+  }[]) {
+    const open = v.active && ['active', 'out_of_stock'].includes(v.product?.status ?? '');
+    const renewable = open && v.renewable && Boolean(v.duration_days) && v.expiry_mode !== 'none' && !v.provider_connector_id;
+    let price = 0;
+    if (renewable) {
+      const { data: pr } = await db().rpc('premium_price_for', { p_user: userId, p_variant: v.id });
+      const p = ((pr ?? []) as { unit_price: number; vip_percent: number }[])[0];
+      if (p) price = Number(p.unit_price) - Math.floor((Number(p.unit_price) * Number(p.vip_percent)) / 100);
+    }
+    out.set(v.id, {
+      slug: open && v.product?.status === 'active' ? v.product.slug : null,
+      renewable,
+      duration_days: v.duration_days,
+      price_satang: price,
+    });
+  }
+  return out;
+}
+
+/**
+ * ต่ออายุจอนี้ได้ไหม (คำนวณแบบเดียวกับ DB premium_renew_unit)
+ *   ok = ชุดยังเปิดและใช้ได้ถึงวันใหม่ · set_ends = บัญชีหมดก่อน → เสนอ "ซื้อซ้ำ" · null = แพ็กเกจไม่เปิดต่ออายุ
+ */
+function renewOption(
+  rc: RenewCtx | undefined,
+  u: { account_expires_at: string | null; set_id: string | null },
+  set: { status: string; expires_at: string | null } | undefined,
+) {
+  if (!rc?.renewable || !rc.duration_days || !u.set_id || !set) return null;
+  const base = Math.max(u.account_expires_at ? Date.parse(u.account_expires_at) : 0, Date.now());
+  const until = new Date(base + rc.duration_days * 86_400_000).toISOString();
+  const ok = set.status === 'active' && (!set.expires_at || Date.parse(set.expires_at) >= Date.parse(until));
+  return { status: ok ? ('ok' as const) : ('set_ends' as const), until, price_satang: rc.price_satang };
 }
 
 export const premiumService = {
@@ -363,7 +637,9 @@ export const premiumService = {
       }),
     ) as Record<string, unknown>;
     logger.info('premium.stock_saved', { actor: a.userId, variant: data.variant_id, ...saved });
-    return { dry_run: false, summary: { ...summary, duplicates }, saved };
+    // เติมของแล้ว → ส่งให้รายการที่จ่ายแล้วแต่ของไม่พอ (จ่ายตรง QR/บัตร) ทันที ตามลำดับเวลาจ่าย
+    const fulfilled = await fulfilWaiting(data.variant_id);
+    return { dry_run: false, summary: { ...summary, duplicates }, saved, fulfilled };
   },
 
   /** รอบรับเข้าของแพ็กเกจ (ใช้กรอง + คัดลอกรอบรับเข้า) */
@@ -611,7 +887,7 @@ export const premiumService = {
     const variants = unwrap(
       await db()
         .from('product_variants')
-        .select('code, name, account_type, duration_days, original_price_satang, sale_price_satang, cost_price_satang, delivery_mode, low_stock_threshold, devices, warranty, warranty_days, renewable, active, sort, sale_type, lead_days_min, lead_days_max, form_template_id, rule_set_ids, expiry_mode, claim_days')
+        .select('code, name, account_type, duration_days, original_price_satang, sale_price_satang, cost_price_satang, delivery_mode, low_stock_threshold, devices, warranty, warranty_days, renewable, active, sort, sale_type, lead_days_min, lead_days_max, form_template_id, rule_set_ids, expiry_mode, claim_days, reseller_price_satang, reseller_quota, reseller_quota_period, provider_connector_id')
         .eq('product_id', productId),
     ) as Record<string, unknown>[];
     if (variants.length)
@@ -628,7 +904,11 @@ export const premiumService = {
   // ===================================================================
   // หน้าร้าน
   // ===================================================================
-  /** GET /premium/products/:id — ข้อมูลก่อนซื้อของแพ็กเกจพรีเมียม (ช่องที่ลูกค้ากรอก + กฎก่อนซื้อ + จำนวนพร้อมขาย) */
+  /**
+   * GET /premium/products/:id — ข้อมูลก่อนซื้อของแพ็กเกจพรีเมียม (ช่องที่ลูกค้ากรอก + กฎก่อนซื้อ + จำนวนพร้อมขาย)
+   *   available = null → แพ็กเกจผูกผู้ให้บริการ (ไม่ใช้สต๊อกร้าน ไม่จำกัดจำนวน)
+   *   direct    = ช่องทางจ่ายตรงที่เปิด (ค่าตั้ง premium + ต้องตั้ง Omise ที่ API)
+   */
   async productInfo(productId: string) {
     const { data } = await db()
       .from('product_variants')
@@ -638,19 +918,25 @@ export const premiumService = {
       .not('form_template_id', 'is', null);
     const variants = (data ?? []) as unknown as Variant[];
     if (!variants.length) return [];
-    const { data: stock } = await db().rpc('public_variant_stock', { p_product: productId });
+    const [{ data: stock }, direct] = await Promise.all([
+      db().rpc('public_variant_stock', { p_product: productId }),
+      directMethods(),
+    ]);
     return Promise.all(
       variants.map(async (v) => {
         const fields = await templateFields(v.form_template_id);
         const rules = await rulesFor(v.rule_set_ids);
         return {
           variant_id: v.id,
-          available:
-            ((stock ?? []) as { variant_id: string; available: number }[]).find((s) => s.variant_id === v.id)
-              ?.available ?? 0,
+          available: v.provider_connector_id
+            ? null
+            : (((stock ?? []) as { variant_id: string; available: number }[]).find((s) => s.variant_id === v.id)
+                ?.available ?? 0),
           expiry_mode: v.expiry_mode,
           duration_days: v.duration_days,
           claim_days: v.claim_days,
+          renewable: Boolean(v.renewable && v.duration_days && v.expiry_mode !== 'none' && !v.provider_connector_id),
+          direct,
           buyer_fields: fields
             .filter((f) => f.audience === 'buyer')
             .map(({ key, kind, label, required }) => ({ key, kind, label, required })),
@@ -664,34 +950,45 @@ export const premiumService = {
     );
   },
 
+  /**
+   * GET /premium/products/:id/me — ราคาของผู้ซื้อคนนี้ (ตัวแทน = ราคาตัวแทน · ลูกค้า = ราคาปลีก − VIP) + โควตาที่เหลือ
+   *   ใช้แสดงราคาในปุ่มซื้อ (premium-buy.tsx) · ราคาจริงคิดใหม่ในฐานข้อมูลตอนซื้อเสมอ
+   */
+  async myPrices(actor: Actor | null, productId: string) {
+    const a = requireActor(actor);
+    const { data } = await db()
+      .from('product_variants')
+      .select('id')
+      .eq('product_id', productId)
+      .not('form_template_id', 'is', null);
+    return Promise.all(
+      ((data ?? []) as { id: string }[]).map(async ({ id }) => {
+        const [price, quota] = await Promise.all([
+          db().rpc('premium_price_for', { p_user: a.userId, p_variant: id }),
+          db().rpc('premium_quota_left', { p_user: a.userId, p_variant: id }),
+        ]);
+        const p = ((unwrap(price) ?? []) as { unit_price: number; tier: string; vip_percent: number }[])[0];
+        const unit = Number(p?.unit_price ?? 0);
+        return {
+          variant_id: id,
+          tier: (p?.tier ?? 'retail') as 'retail' | 'reseller',
+          unit_price_satang: unit,
+          vip_percent: Number(p?.vip_percent ?? 0),
+          // ราคาต่อชิ้นหลังส่วนลด VIP
+          final_unit_satang: unit - Math.floor((unit * Number(p?.vip_percent ?? 0)) / 100),
+          quota_left: quota.data == null ? null : Number(quota.data),
+        };
+      }),
+    );
+  },
+
   /** POST /premium/buy — ซื้อทันที (ทุกขั้นในฐานข้อมูล buy_now ธุรกรรมเดียว) */
   async buy(actor: Actor | null, input: unknown, ip: string) {
     const a = requireActor(actor);
     const limit = await rateLimit('checkout', a.userId ?? ip);
     if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
     const data = buyNowInput.parse(input);
-    const v = await variantById(data.variant_id);
-    if (!v.form_template_id) throw errors.unprocessable('not_instant', 'แพ็กเกจนี้ไม่ได้ขายแบบซื้อทันที');
-    const fields = await templateFields(v.form_template_id);
-
-    // ช่องที่ลูกค้าต้องกรอกก่อนซื้อ
-    const buyer = fields.filter((f) => f.audience === 'buyer');
-    const inputs: { key: string; label: string; value: string }[] = [];
-    for (const f of buyer) {
-      const value = (data.inputs[f.key] ?? '').trim();
-      if (f.required && !value) throw errors.unprocessable('input_required', `กรุณากรอก${f.label}`);
-      if (value && f.kind === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
-        throw errors.unprocessable('input_invalid', `${f.label} ไม่ถูกต้อง`);
-      if (value) inputs.push({ key: f.key, label: f.label, value });
-    }
-    // สำเนากฎ + รูปแบบแสดงผล ณ ตอนซื้อ → ร้านแก้ภายหลังไม่กระทบออเดอร์นี้
-    const rules = await rulesFor(v.rule_set_ids);
-    const snapshot = {
-      rules: rules.map(({ id, title, body, phase, version }) => ({ id, title, body, phase, version })),
-      display: fields
-        .filter((f) => f.audience === 'stock' && f.deliver)
-        .map(({ key, kind, label }) => ({ key, kind, label, secret: isSecretKind(kind) })),
-    };
+    const { inputs, snapshot } = await prepareBuy(data);
 
     const { data: res, error } = await db().rpc('buy_now', {
       p_user: a.userId,
@@ -702,44 +999,105 @@ export const premiumService = {
       p_buyer_inputs: inputs.length ? inputs : null,
       p_snapshot: snapshot,
     });
-    let result = res as { order_id: string; existing: boolean } | null;
-    if (error) {
-      const msg = error.message ?? '';
-      if (msg.startsWith('out_of_stock')) {
-        const left = Number(msg.split(':')[1] ?? 0) || 0;
-        throw new AppError(
-          409,
-          'out_of_stock',
-          left ? `เหลือพร้อมขาย ${left} ที่ กรุณาปรับจำนวนแล้วกดซื้ออีกครั้ง` : 'สินค้าหมดแล้ว',
-          { available: left },
-        );
-      }
-      // คำขอซ้ำพร้อมกันด้วย key เดิมชนกันที่ unique → คืนออเดอร์ที่สำเร็จแล้ว
-      if ((error as { code?: string }).code === '23505' || msg.includes('orders_user_id_idempotency_key')) {
-        const { data: o } = await db()
-          .from('orders')
-          .select('id')
-          .eq('user_id', a.userId)
-          .eq('idempotency_key', data.idempotency_key)
-          .maybeSingle();
-        if (o) result = { order_id: (o as { id: string }).id, existing: true };
-      }
-      if (!result) unwrap({ data: null, error });
-    }
-    const order = unwrap(
-      await db().from('orders').select('id, order_no, status, amount_satang, user_id').eq('id', result!.order_id).maybeSingle(),
-      'คำสั่งซื้อ',
-    ) as { id: string; order_no: string; status: string; amount_satang: number; user_id: string };
-    if (order.user_id !== a.userId) throw errors.notFound('คำสั่งซื้อ');
-    if (!result!.existing) {
+    const result = await placedOrRetry(a.userId!, data.idempotency_key, res, error);
+    const order = await ownOrder(a.userId!, result.order_id);
+    if (!result.existing) {
       logger.info('premium.bought', { user: a.userId, order: order.id, variant: data.variant_id, qty: data.quantity });
-      // อีเมล/แจ้งเตือน: อยู่ในคิว outbox แล้ว (ใส่ในธุรกรรมซื้อ) → ส่งทันทีถ้าทำได้ ไม่ได้ก็ให้ cron ลองใหม่
+      // อีเมล/แจ้งเตือน/ขอสิทธิ์จากผู้ให้บริการ: อยู่ในคิว outbox แล้ว (ใส่ในธุรกรรมซื้อ) → ทำทันทีถ้าทำได้ ไม่ได้ก็ให้ cron ลองใหม่
       // ล้มเหลวไม่กระทบเงิน/สต๊อก ลูกค้ายังรับสินค้าผ่านเว็บได้ (premium.outbox.ts)
-      await runOutbox({ ref: order.id, limit: 1 }).catch((err) =>
-        logger.warn('premium.notify_deferred', { order: order.id, err: String(err) }),
-      );
+      await runOrderJobs(order.id);
     }
-    return { order_id: order.id, order_no: order.order_no, status: order.status, amount_satang: order.amount_satang, existing: result!.existing };
+    return { order_id: order.id, order_no: order.order_no, status: order.status, amount_satang: order.amount_satang, existing: result.existing };
+  },
+
+  /**
+   * POST /premium/buy-direct — จ่ายตรง QR พร้อมเพย์ / บัตร (Omise) ไม่ใช้ยอดเงิน
+   *   DB premium_place_direct สร้างออเดอร์รอจ่าย (ไม่จอง ไม่ตัดสต๊อก) → สร้างชาร์จ Omise
+   *   เงินเข้า (webhook omise → mark_order_paid) = ตัดสต๊อกตอนนั้น · ของไม่พอ = "จ่ายแล้วแต่ของไม่พอ" ในงานค้าง
+   */
+  async buyDirect(actor: Actor | null, input: unknown, ip: string) {
+    const a = requireActor(actor);
+    const limit = await rateLimit('checkout', a.userId ?? ip);
+    if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
+    const data = directBuyInput.parse(input);
+    const direct = await directMethods();
+    if (!direct[data.method]) throw errors.unprocessable('payment_method_invalid', 'ช่องทางนี้ยังไม่เปิดให้ใช้');
+    if (data.method === 'card' && !data.card_token) throw errors.unprocessable('card_token', 'กรุณากรอกข้อมูลบัตร');
+    const { inputs, snapshot } = await prepareBuy(data);
+
+    const { data: res, error } = await db().rpc('premium_place_direct', {
+      p_user: a.userId,
+      p_email: a.email ?? '',
+      p_variant: data.variant_id,
+      p_quantity: data.quantity,
+      p_idempotency_key: data.idempotency_key,
+      p_method: data.method,
+      p_buyer_inputs: inputs.length ? inputs : null,
+      p_snapshot: snapshot,
+    });
+    const result = await placedOrRetry(a.userId!, data.idempotency_key, res, error);
+    const order = await ownOrder(a.userId!, result.order_id);
+    if (order.status !== 'pending') return { order_id: order.id, order_no: order.order_no, status: order.status, next: { type: 'paid' as const } };
+
+    // กดซ้ำ (key เดิม) = ใช้ชาร์จเดิม
+    const { data: pays } = await db()
+      .from('payments')
+      .select('id, status, qr_url, authorize_uri, expires_at')
+      .eq('order_id', order.id)
+      .eq('status', 'pending');
+    const existing = ((pays ?? []) as { qr_url: string | null; authorize_uri: string | null; expires_at: string | null }[])[0];
+    if (existing?.qr_url)
+      return { order_id: order.id, order_no: order.order_no, status: order.status, next: { type: 'qr' as const, qr_url: existing.qr_url, expires_at: existing.expires_at } };
+    if (existing?.authorize_uri)
+      return { order_id: order.id, order_no: order.order_no, status: order.status, next: { type: 'redirect' as const, url: existing.authorize_uri } };
+
+    // Omise กำหนดยอดขั้นต่ำ 20 บาท → ยกเลิกออเดอร์รอจ่ายนี้แล้วแจ้งให้ใช้ยอดเงินแทน
+    if (order.amount_satang < 2000) {
+      await db().rpc('release_order_stock', { p_order: order.id, p_status: 'cancelled' });
+      throw errors.unprocessable('amount_too_low', 'ยอดต่ำกว่า 20 บาท จ่ายตรงไม่ได้ กรุณาซื้อด้วยยอดเงิน');
+    }
+    try {
+      const next = await startDirectCharge(order, data.method, data.card_token);
+      logger.info('premium.direct_started', { user: a.userId, order: order.id, method: data.method });
+      return { order_id: order.id, order_no: order.order_no, status: next.type === 'paid' ? 'paid' : order.status, next };
+    } catch (err) {
+      // สร้างชาร์จไม่สำเร็จ = ยกเลิกออเดอร์รอจ่าย (ไม่มีเงินเข้า ไม่มีสต๊อกถูกจอง)
+      await db().rpc('release_order_stock', { p_order: order.id, p_status: 'failed' });
+      logger.warn('premium.direct_failed', { order: order.id, err: err instanceof Error ? err.message : String(err) });
+      throw errors.unprocessable('payment_failed', 'เริ่มการชำระเงินไม่สำเร็จ กรุณาลองใหม่');
+    }
+  },
+
+  /**
+   * POST /premium/units/:id/renew — ต่ออายุจอเดิมด้วยยอดเงิน (DB premium_renew_unit ธุรกรรมเดียว)
+   *   ต่อได้เมื่อชุด (บัญชี) ยังใช้ได้ถึงวันใหม่ ไม่งั้นตอบ renew_set_ends → หน้าเว็บเสนอ "ซื้อซ้ำ"
+   */
+  async renew(actor: Actor | null, unitId: string, input: unknown, ip: string) {
+    const a = requireActor(actor);
+    const limit = await rateLimit('checkout', a.userId ?? ip);
+    if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
+    const data = renewInput.parse(input);
+    if (!UUID.test(unitId)) throw errors.notFound('รายการ');
+    const { data: res, error } = await db().rpc('premium_renew_unit', {
+      p_user: a.userId,
+      p_email: a.email ?? '',
+      p_unit: unitId,
+      p_idempotency_key: data.idempotency_key,
+    });
+    const result = await placedOrRetry(a.userId!, data.idempotency_key, res, error);
+    const order = await ownOrder(a.userId!, result.order_id);
+    if (!result.existing) {
+      logger.info('premium.renewed', { user: a.userId, order: order.id, unit: unitId });
+      await runOrderJobs(order.id);
+    }
+    const { data: u } = await db().from('inventory').select('account_expires_at').eq('id', unitId).maybeSingle();
+    return {
+      order_id: order.id,
+      order_no: order.order_no,
+      amount_satang: order.amount_satang,
+      existing: result.existing,
+      account_expires_at: (u as { account_expires_at: string | null } | null)?.account_expires_at ?? null,
+    };
   },
 
   // ===================================================================
@@ -884,6 +1242,53 @@ export const premiumService = {
   },
 
   /**
+   * POST /admin/premium/items/:id/fulfil — ส่งรายการที่จ่ายแล้วแต่รอของ/รอผู้ให้บริการ "ตอนนี้"
+   *   paid_no_stock = หยิบจากสต๊อก (DB premium_fulfil_waiting) · provider_pending = ขอสิทธิ์จากผู้ให้บริการใหม่
+   */
+  async fulfilItem(actor: Actor | null, itemId: string) {
+    const a = requirePermission(actor, 'orders.manage');
+    if (!UUID.test(itemId)) throw errors.notFound('รายการ');
+    const it = unwrap(
+      await db().from('order_items').select('id, delivery_note, delivered_at').eq('id', itemId).maybeSingle(),
+      'รายการ',
+    ) as { delivery_note: string | null; delivered_at: string | null };
+    if (it.delivered_at) return { delivered: true };
+    if (it.delivery_note === 'provider_pending') {
+      await db()
+        .from('outbox')
+        .update({ status: 'pending', attempts: 0, next_at: new Date().toISOString(), last_error: null })
+        .eq('kind', 'provider_allocate')
+        .eq('ref_id', itemId)
+        .neq('status', 'processing');
+      await runOutbox({ ref: itemId, limit: 1 }).catch(() => undefined);
+    } else if (it.delivery_note === 'paid_no_stock') {
+      await fulfilWaiting(null, itemId);
+    } else throw errors.conflict('not_waiting', 'รายการนี้ไม่ได้รอส่ง');
+    const after = unwrap(await db().from('order_items').select('delivered_at').eq('id', itemId).maybeSingle()) as {
+      delivered_at: string | null;
+    };
+    logger.info('premium.item_fulfil', { actor: a.userId, item: itemId, delivered: Boolean(after.delivered_at) });
+    if (!after.delivered_at)
+      throw errors.conflict(
+        it.delivery_note === 'paid_no_stock' ? 'no_stock' : 'provider_failed',
+        it.delivery_note === 'paid_no_stock' ? 'ของยังไม่พอ กรุณาเติมสต๊อกก่อน' : 'ผู้ให้บริการยังออกสิทธิ์ไม่สำเร็จ ดูข้อความผิดพลาดที่งานค้าง',
+      );
+    return { delivered: true };
+  },
+
+  /** POST /admin/premium/items/:id/refund — คืนเงินเป็นยอดเงินให้รายการที่ส่งไม่ได้ (DB premium_refund_item) */
+  async refundItem(actor: Actor | null, itemId: string, input: unknown) {
+    const a = requirePermission(actor, 'orders.manage');
+    const data = itemRefundInput.parse(input);
+    if (!UUID.test(itemId)) throw errors.notFound('รายการ');
+    const amount = unwrap(
+      await db().rpc('premium_refund_item', { p_actor: a.userId, p_item: itemId, p_note: data.note ?? null }),
+    ) as number;
+    logger.info('premium.item_refunded', { actor: a.userId, item: itemId, amount });
+    return { refunded_satang: Number(amount) };
+  },
+
+  /**
    * GET /admin/premium/worklist — หน้ารวมงานค้าง 4 หมวด (คำนวณสดทุกครั้ง จัดการเสร็จแล้วหายเอง)
    *   problems = ส่งแจ้งเตือนไม่สำเร็จ / ลองใหม่อยู่ · claims = เคลมรอตรวจ + จอเดิมรอตรวจ
    *   low_stock = จอว่าง ≤ เกณฑ์ · expiring = ชุดหมดอายุใน 7 วัน
@@ -895,7 +1300,7 @@ export const premiumService = {
     const [outbox, claims, review, variants, overview, sets] = await Promise.all([
       db()
         .from('outbox')
-        .select('id, ref_id, status, attempts, last_error, next_at, created_at')
+        .select('id, kind, ref_id, status, attempts, last_error, next_at, created_at')
         .or('status.eq.failed,and(status.eq.pending,attempts.gte.1)')
         .order('created_at')
         .limit(100),
@@ -932,20 +1337,32 @@ export const premiumService = {
       ((overview.data ?? []) as { variant_id: string; available: number | null }[]).map((r) => [r.variant_id, Number(r.available ?? 0)]),
     );
 
-    const obRows = (unwrap(outbox) ?? []) as { id: number; ref_id: string; status: string; attempts: number; last_error: string | null; next_at: string; created_at: string }[];
-    const orderNo = new Map<string, string>();
+    const obRows = (unwrap(outbox) ?? []) as { id: number; kind: string; ref_id: string; status: string; attempts: number; last_error: string | null; next_at: string; created_at: string }[];
+    // งานคิวอ้างถึง: ออเดอร์ (order_paid) · รายการ (provider_allocate) · จอ (unit_expiring) · Telegram (ไม่มีออเดอร์)
+    const orderOf = new Map<string, { id: string; order_no: string }>();
     if (obRows.length) {
-      const { data } = await db().from('orders').select('id, order_no').in('id', [...new Set(obRows.map((o) => o.ref_id))]);
-      for (const o of (data ?? []) as { id: string; order_no: string }[]) orderNo.set(o.id, o.order_no);
+      const refs = [...new Set(obRows.map((o) => o.ref_id))];
+      const [byOrder, byItem, byUnit] = await Promise.all([
+        db().from('orders').select('id, order_no').in('id', refs),
+        db().from('order_items').select('id, order:orders(id, order_no)').in('id', refs),
+        db().from('inventory').select('id, item:order_items!inventory_delivered_item_fk(order:orders(id, order_no))').in('id', refs),
+      ]);
+      for (const o of (byOrder.data ?? []) as { id: string; order_no: string }[]) orderOf.set(o.id, o);
+      for (const i of (byItem.data ?? []) as unknown as { id: string; order: { id: string; order_no: string } | null }[])
+        if (i.order) orderOf.set(i.id, i.order);
+      for (const u of (byUnit.data ?? []) as unknown as { id: string; item: { order: { id: string; order_no: string } | null } | null }[])
+        if (u.item?.order) orderOf.set(u.id, u.item.order);
     }
+    const waiting = await waitingItems();
     const { data: pend } = await db().from('premium_claims').select('unit_id').eq('status', 'pending');
     const pendingIds = new Set(((pend ?? []) as { unit_id: string }[]).map((p) => p.unit_id));
 
     return {
       problems: obRows.map((o) => ({
         id: String(o.id),
-        order_id: o.ref_id,
-        order_no: orderNo.get(o.ref_id) ?? '',
+        kind: o.kind,
+        order_id: orderOf.get(o.ref_id)?.id ?? null,
+        order_no: orderOf.get(o.ref_id)?.order_no ?? '',
         status: o.status,
         attempts: o.attempts,
         // ข้อความผิดพลาดจากผู้ส่งอีเมล (ไม่มีค่าความลับ) ตัดให้สั้น
@@ -954,6 +1371,8 @@ export const premiumService = {
         created_at: o.created_at,
       })),
       claims,
+      // ระยะ 3: จ่ายแล้วแต่ยังส่งไม่ได้ (ของไม่พอหลังเงินเข้า / รอผู้ให้บริการ) → ส่งตอนนี้ หรือคืนเป็นยอดเงิน
+      waiting,
       // จอเดิมที่เปลี่ยนให้ลูกค้าแล้ว รอแอดมินตรวจว่าจะขายต่อหรือยกเลิก (ใช้ "อัปเดตหลายรายการ")
       review_units: ((unwrap(review) ?? []) as { id: string; slot: number | null; set_id: string; variant_id: string; delivered_at: string | null }[])
         .filter((u) => !pendingIds.has(u.id))
@@ -1002,11 +1421,14 @@ export const premiumService = {
     const items = unwrap(
       await db()
         .from('order_items')
-        .select('id, quantity, unit_price_satang, snapshot, buyer_inputs, delivered_at')
+        .select('id, quantity, unit_price_satang, snapshot, buyer_inputs, delivered_at, delivery_note, variant_id, renews_unit_id')
         .eq('order_id', orderId)
         .not('snapshot', 'is', null),
     ) as {
       id: string;
+      variant_id: string;
+      delivery_note: string | null;
+      renews_unit_id: string | null;
       quantity: number;
       unit_price_satang: number;
       delivered_at: string | null;
@@ -1015,11 +1437,15 @@ export const premiumService = {
         product_name: string;
         variant_name: string;
         claim_days: number | null;
+        renew_until?: string;
+        renew_slot?: number | null;
         rules: { title: string; body: string; phase: string; version: number }[];
         display: { key: string; kind: string; label: string; secret: boolean }[];
       };
     }[];
     const delivered = ['delivered', 'processing', 'paid'].includes(order.status);
+    // ระยะ 3: ต่ออายุ/ซื้อซ้ำ (เฉพาะเจ้าของ) → ข้อมูลแพ็กเกจ + ราคาของผู้ซื้อคนนี้
+    const renewCtx = isOwner ? await renewContext(a.userId!, [...new Set(items.map((i) => i.variant_id))]) : new Map();
     return {
       order_id: order.id,
       order_no: order.order_no,
@@ -1030,7 +1456,7 @@ export const premiumService = {
           const { data: units } = delivered
             ? await db()
                 .from('inventory')
-                .select('id, slot, status, secret_ciphertext, account_expires_at')
+                .select('id, slot, status, secret_ciphertext, account_expires_at, set_id')
                 .eq('delivered_order_item_id', it.id)
                 .in('status', ['delivered', 'review'])
                 .order('slot', { ascending: true })
@@ -1059,8 +1485,22 @@ export const premiumService = {
           const replacedOld = new Set(claims.filter((c) => c.status === 'replaced').map((c) => c.unit_id));
           const replacements = new Set(claims.map((c) => c.replacement_unit_id).filter(Boolean));
           const secretKeys = new Set(it.snapshot.display.filter((d) => d.secret).map((d) => d.key));
+          const rc = renewCtx.get(it.variant_id);
+          const setRows = units?.length
+            ? ((await db()
+                .from('stock_sets')
+                .select('id, status, expires_at')
+                .in('id', [...new Set((units as { set_id: string | null }[]).map((u) => u.set_id).filter(Boolean))])).data ?? [])
+            : [];
+          const setOf = new Map((setRows as { id: string; status: string; expires_at: string | null }[]).map((x) => [x.id, x]));
           return {
             order_item_id: it.id,
+            // รอส่ง: paid_no_stock (จ่ายตรงแล้วของไม่พอ) · provider_pending (รอผู้ให้บริการ) · refunded (คืนเงินแล้ว)
+            waiting: it.delivered_at ? null : (it.delivery_note as 'paid_no_stock' | 'provider_pending' | 'refunded' | null),
+            // รายการต่ออายุ: จอไหน ถึงวันไหน (ข้อมูลรับสินค้าอยู่ที่ออเดอร์เดิม)
+            renewal: it.renews_unit_id ? { slot: it.snapshot.renew_slot ?? null, until: it.snapshot.renew_until ?? null } : null,
+            // ซื้อซ้ำ → หน้าสินค้า (สินค้ายังเปิดขาย)
+            buy_again_href: rc?.slug ? `/products/${rc.slug}` : null,
             product_name: it.snapshot.product_name,
             variant_name: it.snapshot.variant_name,
             quantity: it.quantity,
@@ -1088,7 +1528,7 @@ export const premiumService = {
             ),
             // หน่วยที่ใช้งานได้ก่อน · หน่วยที่แจ้งเคลมแล้ว (review) ไว้ท้าย ไม่แสดงค่าเดิม
             units: (
-              (units ?? []) as { id: string; slot: number | null; status: string; secret_ciphertext: string; account_expires_at: string | null }[]
+              (units ?? []) as { id: string; slot: number | null; status: string; secret_ciphertext: string; account_expires_at: string | null; set_id: string | null }[]
             )
               .filter((u) => !replacedOld.has(u.id))
               .sort((x, y) => Number(x.status === 'review') - Number(y.status === 'review'))
@@ -1105,6 +1545,7 @@ export const premiumService = {
                   // ชิ้นที่ทีมงานส่งแทนชิ้นที่แจ้งเคลม
                   replacement: replacements.has(u.id),
                   account_expires_at: u.account_expires_at,
+                  renew: review ? null : renewOption(rc, u, u.set_id ? setOf.get(u.set_id) : undefined),
                   fields: p.fields.map((f) => ({
                     key: f.key ?? '',
                     kind: f.kind ?? 'text',

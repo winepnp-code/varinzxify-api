@@ -152,6 +152,8 @@ export interface StoreSettings {
     window_minutes: number;
     email_domains: string;
   } & Record<string, boolean | number | string>;
+  /** แอปพรีเมียม: จ่ายตรง QR/บัตร (แถวเก่าอาจยังไม่มี) → modules/premium */
+  premium?: { direct_promptpay: boolean; direct_card: boolean };
 }
 
 /** ค่าที่ไม่เปิดเผยหน้าร้าน (แก้ได้เฉพาะหลังบ้าน) */
@@ -178,6 +180,25 @@ export interface PrivateSettings {
     enabled: boolean;
     markup_percent: number;
     review_after_minutes: number;
+  };
+  /** แอปพรีเมียม: แจ้งหมดอายุ + รายงานทางอีเมล → modules/premium/premium.ops.ts */
+  premium_ops: {
+    remind_days: number;
+    remind_email: boolean;
+    report_enabled: boolean;
+    report_emails: string;
+    report_frequency: 'daily' | 'weekly';
+  };
+  /** แจ้งร้านผ่าน Telegram (token ใน env) → shared/notify/telegram.ts */
+  telegram: {
+    enabled: boolean;
+    chat_id: string;
+    on_order_paid: boolean;
+    on_low_stock: boolean;
+    on_claim: boolean;
+    on_delivery_failed: boolean;
+    on_paid_no_stock: boolean;
+    on_report: boolean;
   };
 }
 

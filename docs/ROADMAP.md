@@ -31,7 +31,8 @@
 | ใบกำกับภาษีจากการเติมเงิน | ✅ ระยะที่ 1 | invoices | `/tax/...` — ดูหัวข้อ 2 |
 | เอฟเฟกต์เทศกาล (หิมะ ซากุระ ฯลฯ) + ตัวโหลด/ปุ่ม | 🟡 | settings (`effects`, `ui`) | ยังไม่มีเอฟเฟกต์จิ้มจอ/ลายเส้นลอย — ดูหัวข้อ 3 |
 | เลขาส่วนตัว | ✅ | secretary | `/admin/secretary` |
-| แจ้งเตือนในเว็บ / อีเมล | 🟡 | notifications, shared/mail | ยังไม่มี Telegram — ดูหัวข้อ 5 |
+| แจ้งเตือนในเว็บ / อีเมล | 🟡 | notifications, shared/mail, shared/notify | Telegram ใช้ได้แล้วกับแอปพรีเมียม (`shared/notify/telegram.ts`, คิว outbox) — ระบบอื่นยังไม่ส่ง ดูหัวข้อ 5 |
+| แอปพรีเมียม (สต๊อกรายจอ) | ✅ ระยะ 1–3 | premium | `/premium/...` — ดู `src/modules/premium/README.md` |
 
 ---
 
@@ -236,11 +237,12 @@
 
 ---
 
-## 5. แจ้งเตือน Telegram ⬜
-- ตั้งค่าในหลังบ้าน (key ใหม่ `telegram`, **private**): `{ enabled, chat_id, events: { tax_request, topup, order_paid, low_stock, claim } }`
+## 5. แจ้งเตือน Telegram ✅ (ทำพร้อมแอปพรีเมียมระยะ 3)
+- ตั้งค่าในหลังบ้าน (key `telegram`, **private**): `{ enabled, chat_id, on_order_paid, on_low_stock, on_claim, on_delivery_failed, on_paid_no_stock, on_report }`
 - **Bot token เก็บใน env `TELEGRAM_BOT_TOKEN` ฝั่ง API เท่านั้น** ห้ามส่งไปหน้าเว็บ/ฐานข้อมูลที่หน้าร้านอ่านได้
-- ส่งแบบเบื้องหลัง: `src/shared/notify/telegram.ts` + งาน `jobs.notify_telegram` (คิวในตาราง `notification_outbox`: id, channel, payload, status, attempts, next_at)
+- ส่งแบบเบื้องหลัง: `src/shared/notify/telegram.ts` + คิวตาราง `outbox` เดิม (kind `telegram`, ข้อความอยู่ใน `payload`) · ฐานข้อมูลใส่คิวผ่าน `queue_telegram()` · งาน `outbox` (ทุก 1 นาที, `premium/premium.outbox.ts`) ส่งออก
 - API: `GET/PUT /admin/settings/telegram` · `POST /admin/telegram/test` (ส่งข้อความทดสอบ)
+- ยังไม่ทำ ⬜: แจ้งคำขอใบกำกับภาษี (`tax_request`) และการเติมเงิน (`topup`)
 
 ---
 

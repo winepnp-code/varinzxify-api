@@ -104,6 +104,14 @@ const DB_ERRORS: Record<string, [number, string]> = {
   claim_not_pending: [409, 'เคลมนี้ตรวจไปแล้ว'],
   no_replacement: [409, 'ไม่มีจอว่างสำหรับเปลี่ยน กรุณาเติมสต๊อกหรือเลือกจอเอง'],
   premium_buy_now_only: [422, 'แพ็กเกจนี้ซื้อได้ด้วยปุ่ม "ซื้อทันที" ที่หน้าสินค้าเท่านั้น'],
+  // แอปพรีเมียม ระยะ 3 (migrations/20261223000100_premium_phase3.sql)
+  renew_unavailable: [422, 'รายการนี้ต่ออายุไม่ได้ กดซื้อซ้ำแทนได้'],
+  renew_set_ends: [422, 'บัญชีของจอนี้ใช้ได้ไม่ถึงวันใหม่ กรุณากดซื้อซ้ำแทน'],
+  payment_method_invalid: [422, 'ช่องทางชำระเงินไม่รองรับ'],
+  item_not_found: [404, 'ไม่พบรายการ'],
+  refund_not_allowed: [409, 'คืนเงินได้เฉพาะรายการที่ยังไม่ได้ส่งของ'],
+  refund_needs_account: [422, 'คำสั่งซื้อนี้ไม่มีบัญชีสมาชิก คืนเป็นยอดเงินไม่ได้'],
+  provider_incomplete: [502, 'ผู้ให้บริการส่งข้อมูลมาไม่ครบ'],
 };
 
 export function fromDbError(

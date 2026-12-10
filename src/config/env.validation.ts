@@ -25,6 +25,8 @@ const schema = z.object({
   SLIPOK_API_KEY: z.string().optional(),
   RDCW_CLIENT_ID: z.string().optional(),
   RDCW_CLIENT_SECRET: z.string().optional(),
+  // แจ้งร้านผ่าน Telegram (ฝั่ง API เท่านั้น ห้ามส่งไปหน้าเว็บ) → shared/notify/telegram.ts
+  TELEGRAM_BOT_TOKEN: z.string().regex(/^\d+:[\w-]{20,}$/).optional(),
 });
 
 function read() {
@@ -46,6 +48,7 @@ function read() {
     SLIPOK_API_KEY: e.SLIPOK_API_KEY || undefined,
     RDCW_CLIENT_ID: e.RDCW_CLIENT_ID || undefined,
     RDCW_CLIENT_SECRET: e.RDCW_CLIENT_SECRET || undefined,
+    TELEGRAM_BOT_TOKEN: e.TELEGRAM_BOT_TOKEN || undefined,
   });
 }
 

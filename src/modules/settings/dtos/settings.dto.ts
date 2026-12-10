@@ -375,6 +375,31 @@ export const settingSchemas = {
     hbo_max: z.boolean().default(true),
     prime_video: z.boolean().default(true),
   }),
+  // แอปพรีเมียม: จ่ายตรงรายออเดอร์ (สาธารณะ: หน้าสินค้าต้องรู้ว่าเปิดช่องไหน) → modules/premium/README.md
+  // ต้องตั้ง OMISE_SECRET_KEY (+ NEXT_PUBLIC_OMISE_PUBLIC_KEY สำหรับบัตร) ก่อนเปิด
+  premium: z.object({
+    direct_promptpay: z.boolean().default(false),
+    direct_card: z.boolean().default(false),
+  }),
+  // แอปพรีเมียม: แจ้งหมดอายุ + รายงานทางอีเมล (ไม่เปิดเผยหน้าร้าน)
+  premium_ops: z.object({
+    remind_days: z.number().int().min(1).max(30).default(3), // แจ้งลูกค้าก่อนสิทธิ์หมดกี่วัน
+    remind_email: z.boolean().default(true), // ส่งอีเมลด้วย (ปิด = แจ้งในเว็บอย่างเดียว)
+    report_enabled: z.boolean().default(false),
+    report_emails: z.string().trim().max(500).default(''), // คั่นด้วย ,
+    report_frequency: z.enum(['daily', 'weekly']).default('daily'),
+  }),
+  // แจ้งร้านผ่าน Telegram (ไม่เปิดเผยหน้าร้าน) · Bot token อยู่ใน env TELEGRAM_BOT_TOKEN ฝั่ง API เท่านั้น
+  telegram: z.object({
+    enabled: z.boolean().default(false),
+    chat_id: z.string().trim().max(40).regex(/^(-?\d{1,20}|@[A-Za-z0-9_]{4,32})?$/, 'chat id เป็นตัวเลข หรือ @ชื่อช่อง').default(''),
+    on_order_paid: z.boolean().default(true),
+    on_low_stock: z.boolean().default(true),
+    on_claim: z.boolean().default(true),
+    on_delivery_failed: z.boolean().default(true),
+    on_paid_no_stock: z.boolean().default(true),
+    on_report: z.boolean().default(true),
+  }),
 } as const;
 
 export const sectionsUpdate = z

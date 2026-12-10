@@ -18,6 +18,18 @@
       "schedule": "*/15 * * * *"
     },
     {
+      "path": "/api/cron/premium-reminders",
+      "schedule": "20 * * * *"
+    },
+    {
+      "path": "/api/cron/premium-report",
+      "schedule": "0 1 * * *"
+    },
+    {
+      "path": "/api/cron/premium-fulfil",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/outbox",
       "schedule": "* * * * *"
     },

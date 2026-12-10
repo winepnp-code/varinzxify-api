@@ -147,6 +147,26 @@ export function createOmiseClient({
       return { charge, authorizeUri: charge.authorize_uri };
     },
 
+    /**
+     * บัตรเครดิต/เดบิต: card token จาก Omise.js หน้าเว็บ (เลขบัตรไม่ผ่านเซิร์ฟเวอร์เรา)
+     * บัตรที่ต้องยืนยัน 3-D Secure → มี authorize_uri ให้พาลูกค้าไป · ไม่ต้องยืนยัน = สำเร็จ/ล้มเหลวทันที
+     * ใช้โดย: แอปพรีเมียมจ่ายตรง (modules/premium/premium.service.ts buyDirect)
+     */
+    async createCardCharge(
+      input: ChargeTarget & {
+        amountSatang: number;
+        cardToken: string;
+        returnUri: string;
+      },
+    ) {
+      if (!/^tokn_[\w]+$/.test(input.cardToken))
+        throw new OmiseError('card token ไม่ถูกต้อง', 400, 'invalid_card');
+      const form = baseForm(input.amountSatang, input);
+      form.set('card', input.cardToken);
+      form.set('return_uri', input.returnUri);
+      return request<OmiseCharge>('POST', '/charges', form);
+    },
+
     /** คืนเงิน (ทั้งหมดหรือบางส่วน) — PromptPay บางกรณีต้องคืนนอกระบบ ให้ตรวจเงื่อนไข Omise ก่อนเปิดใช้ */
     async refund(chargeId: string, amountSatang: number) {
       if (!/^chrg_[\w]+$/.test(chargeId))

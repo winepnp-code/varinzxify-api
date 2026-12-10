@@ -1,4 +1,4 @@
-# ระบบขายและส่งแอปพรีเมียมอัตโนมัติ (premium) — ระยะ 1 + 2 (ตามแผนเจ้าของ)
+# ระบบขายและส่งแอปพรีเมียมอัตโนมัติ (premium) — ระยะ 1 + 2 + 3 (ตามแผนเจ้าของ)
 
 ขายบัญชีแอปพรีเมียมแบบ "จอหาร/รายที่" ที่ลูกค้าซื้อแล้วได้ข้อมูลทันที
 
@@ -131,6 +131,55 @@
   - «คัดลอกช่องนี้» · «คัดลอกรายการนี้» · «คัดลอกที่เลือก» · «คัดลอกทั้งรอบซื้อ»
   - มีแบบย่อและแบบเต็ม เวลาเป็นเวลาไทย
 - ชนิดช่องฝั่งหน้าเว็บ `lib/premium.ts` ต้องตรงกับ `dtos/premium.dto.ts`
+
+
+## ระยะ 3 — ขยายระบบ (migration `20261223000000_premium_phase3_enum.sql` + `20261223000100_premium_phase3.sql`)
+เจ้าของเลือกไว้: โควตาตัวแทน = จำกัดจำนวนที่ซื้อ · ต่ออายุ = จอเดิมถ้าบัญชียังใช้ได้ถึงวันใหม่ · ผู้ให้บริการ = ตัวเชื่อม HTTP ทั่วไป
+
+**1) ซื้อซ้ำ / ต่ออายุ** — `POST /premium/units/:id/renew { idempotency_key }` → DB `premium_renew_unit`
+- ต่อได้เมื่อ: เป็นเจ้าของ · แพ็กเกจ `renewable` + มี `duration_days` + `expiry_mode` ไม่ใช่ none · ชุดยังเปิดและ `expires_at` ≥ วันใหม่
+- วันใหม่ = max(วันหมดเดิม, ตอนนี้) + duration_days · ตัดยอดเงินในธุรกรรมเดียว (ราคาตัวแทน/VIP เหมือนซื้อ)
+- ไม่ได้ = `renew_set_ends` → การ์ดรับสินค้าแสดงปุ่ม «ซื้อซ้ำ» (ไปหน้าสินค้า) แทน
+- ข้อมูลรับสินค้า (`delivery`) มี `units[].renew { status: ok|set_ends, until, price_satang }` · `items[].renewal` · `buy_again_href`
+
+**2) แจ้งหมดอายุ** — cron `premium-reminders` ทุกชั่วโมง → DB `premium_expiry_reminders(remind_days, remind_email)`
+- แจ้งในเว็บ + คิวอีเมล `unit_expiring` ครั้งเดียวต่อรอบ (`inventory.expiry_reminded_at`) · ต่ออายุแล้วล้างค่า → แจ้งรอบใหม่ได้
+- ค่าตั้ง `premium_ops.remind_days` / `remind_email` (/admin/settings/premium_ops)
+
+**3) รายงานต้นทุน/กำไรตามรอบรับเข้า** — `GET /admin/premium/report?from=&to=` (`premium.ops.ts`, แท็บ «รายงาน»)
+- `totals` = ยอดที่จ่ายในช่วง (ขายใหม่ · ต่ออายุ · รายได้หลังส่วนลด · ต้นทุนตาม `unit_cost_satang` · คืนเงิน)
+- `receipts` = รอบที่รับในช่วง: ทุนรอบ vs รายได้จากจอที่ขายจากรอบนั้น + การต่ออายุจอเหล่านั้น (จอที่ส่งแทนเคลมไม่นับรายได้ซ้ำ)
+
+**4) ราคาตัวแทน + โควตาตัวแทน** — บทบาท `reseller` (ตั้งที่หน้าสมาชิก `POST /admin/customers/:id/reseller`)
+- แพ็กเกจ: `reseller_price_satang` (ว่าง = ปลีก) · `reseller_quota` + `reseller_quota_period` (day/month เวลาไทย, ว่าง = ไม่จำกัด)
+- DB `premium_price_for` (ตัวแทน = ราคาตัวแทน ไม่ลด VIP ซ้ำ) · `premium_quota_left` นับออเดอร์จ่ายแล้ว + รอจ่ายที่ยังไม่หมดเวลา ไม่นับต่ออายุ
+- เกินโควตา = `409 reseller_quota` + `details.quota_left` · หน้าเว็บดูราคา/โควตาของตัวเองที่ `GET /premium/products/:id/me`
+- ตัวแทนไม่ใช่พนักงาน: ไม่มีสิทธิ์หลังบ้าน ไม่ขึ้นในรายชื่อพนักงาน
+
+**5) Telegram** — `shared/notify/telegram.ts` · token `TELEGRAM_BOT_TOKEN` อยู่ฝั่ง API เท่านั้น · chat id + เหตุการณ์ที่ /admin/settings/telegram
+- DB `queue_telegram(event, text)` ใส่คิว outbox `telegram` เมื่อเปิดใช้ + เปิดเหตุการณ์นั้น: `order_paid` · `low_stock` · `claim` · `delivery_failed` (งานคิวล้มเหลวครบ 5 ครั้ง) · `paid_no_stock` · `report`
+- ข้อความไม่มีค่าความลับ และไม่ใส่ข้อความที่ลูกค้าพิมพ์ตอนเคลม · ปุ่มทดสอบ `POST /admin/telegram/test`
+
+**6) รายงานทางอีเมล** — cron `premium-report` 08:00 เวลาไทย · `premium_ops.report_enabled` / `report_emails` / `report_frequency` (daily = เมื่อวาน · weekly = วันจันทร์ สรุป 7 วัน)
+- อีเมล (idempotency key ต่อวัน) + Telegram เหตุการณ์ `report` · ตัวเลขสรุปเท่านั้น
+
+**7) ตัวเชื่อมผู้ให้บริการ (HTTP)** — ตาราง `provider_connectors` · `premium.provider.ts` · แท็บ «ผู้ให้บริการ»
+- ผูกแพ็กเกจ (`provider_connector_id`) ที่หน้าสินค้า → ไม่ใช้สต๊อกร้าน (`available = null`)
+- เงินเข้า → `mark_order_paid` ตั้งรายการ `provider_pending` + คิว `provider_allocate` → `allocateFromProvider`
+  - คำขอ `POST endpoint` JSON `{ request_id, order_no, product, variant, quantity, buyer_inputs[] }` + `X-Varinz-Signature` = hex HMAC-SHA256(body, คีย์ลับ) · `request_id` เดิมทุกครั้งที่ลองใหม่
+  - ตอบ `{ codes: [...] }` หรือ `{ items: [{ fields: [{ label, value, kind? }], expires_at? }] }` → เข้ารหัสเก็บ → DB `premium_provider_deliver` (ทำซ้ำได้)
+  - https เท่านั้น · ไม่ตาม redirect · timeout 15 วินาที · คีย์ลับเข้ารหัส ไม่ส่งกลับหน้าเว็บ
+  - โหมดทดลอง = ไม่เรียกจริง ออกโค้ด `TEST-xxxx`
+
+**8) จ่ายตรง QR/บัตร** — `POST /premium/buy-direct { ...buy, method: promptpay|card, card_token? }` (ค่าตั้ง `premium` + ต้องมี `OMISE_SECRET_KEY`)
+- DB `premium_place_direct` สร้างออเดอร์รอจ่าย 15 นาที **ไม่จอง ไม่ตัดสต๊อก** (ตรวจของ ณ ตอนสร้าง กันจ่ายทั้งที่รู้ว่าหมด)
+- QR = ไปหน้า `/payment?order=` เดิม · บัตร = token จาก Omise.js (เลขบัตรไม่ผ่าน API) → 3DS redirect หรือสำเร็จทันที
+- เงินเข้า (webhook Omise → `mark_order_paid`) = ตัดสต๊อกตอนนั้นตามกติกา buy_now (`premium_allocate`) ไม่ส่งบางส่วน
+- ของไม่พอ = `paid_no_stock` → งานค้าง «จ่ายแล้ว · รอส่ง»: เติมสต๊อกแล้วส่งเอง (`saveStock` + cron `premium-fulfil`) · «ส่งตอนนี้» `POST /admin/premium/items/:id/fulfil` · «คืนเป็นยอดเงิน» `POST /admin/premium/items/:id/refund` (DB `premium_refund_item` กันคืนซ้ำ)
+- ยอดต่ำกว่า 20 บาท = จ่ายตรงไม่ได้ (ขั้นต่ำ Omise)
+
+ทดสอบ: `local-supabase.spec.ts` → "premium phase 3: …" (ต่ออายุ/ซื้อซ้ำ · key ซ้ำไม่หักซ้ำ · ราคา/โควตาตัวแทน · จ่ายตรงรอของ→เติมแล้วส่ง · คืนเงินครั้งเดียว · ผู้ให้บริการทดลอง/จริงพร้อมลายเซ็น · แจ้งหมดอายุครั้งเดียว · คิว Telegram ไม่มีความลับ · ตัวเลขรายงาน)
+ยังไม่ได้ทดสอบกับ Omise / Telegram / ผู้ให้บริการจริง (ไม่มีคีย์ในเครื่อง) — ทดสอบด้วยการเรียกฐานข้อมูลแทน webhook และ fetch จำลอง
 
 ## ทดสอบ
 `local-supabase.spec.ts` → "premium apps: …" ครอบคลุม:

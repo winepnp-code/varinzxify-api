@@ -49,8 +49,9 @@ async function assertCustomerOnly(actor: Actor, id: string) {
     .from('user_roles')
     .select('role_code')
     .eq('user_id', id);
+  // ลูกค้า/ตัวแทน (reseller) ไม่ใช่พนักงาน → แก้จากหน้าสมาชิกได้
   const staff = ((data ?? []) as { role_code: string }[]).some(
-    (r) => r.role_code !== 'customer',
+    (r) => r.role_code !== 'customer' && r.role_code !== 'reseller',
   );
   if (staff && !actor.roles.includes('super_admin'))
     throw new AppError(
@@ -128,5 +129,24 @@ export const memberService = {
         .single(),
       'สมาชิก',
     );
+  },
+
+  /**
+   * ตั้ง/ยกเลิกตัวแทน (role reseller) → ใช้ราคาตัวแทน + โควตาของแอปพรีเมียม (migration 20261223000100_premium_phase3.sql)
+   * เรียกจาก: POST /admin/customers/:id/reseller { reseller } (admin.controller.ts) · หน้าสมาชิกหลังบ้าน
+   */
+  async setReseller(actor: Actor | null, id: string, input: unknown) {
+    const a = requirePermission(actor, 'customers.manage');
+    await assertCustomerOnly(a, id);
+    const { reseller } = z.object({ reseller: z.boolean() }).parse(input);
+    if (reseller)
+      unwrap(
+        await db()
+          .from('user_roles')
+          .upsert({ user_id: id, role_code: 'reseller', granted_by: a.userId })
+          .select('user_id'),
+      );
+    else await db().from('user_roles').delete().eq('user_id', id).eq('role_code', 'reseller');
+    return { reseller };
   },
 };

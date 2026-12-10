@@ -4,7 +4,9 @@ import { db } from '../database/supabase.service';
 import { checkSlip } from '../modules/payments/slip-check';
 import { runWepaySync } from '../modules/game-topup/wepay-sync';
 import { runGameDelivery } from '../modules/orders/game-delivery';
+import { runExpiryReminders, runPremiumReport } from '../modules/premium/premium.ops';
 import { runOutbox } from '../modules/premium/premium.outbox';
+import { fulfilWaiting } from '../modules/premium/premium.service';
 
 /**
  * Background jobs — เรียกผ่าน Vercel Cron (varinzxify-api/vercel.json) ที่ /api/cron/<job>
@@ -29,6 +31,15 @@ export const jobs = {
     const { data, error } = await db().rpc('expire_stock_units');
     if (error) throw error;
     return { expired: data as number };
+  },
+
+  /** แอปพรีเมียม: แจ้งลูกค้าก่อนสิทธิ์หมด (ในเว็บ + คิวอีเมล) — ทุกชั่วโมง (premium/premium.ops.ts) */
+  'premium-reminders': () => runExpiryReminders(),
+  /** แอปพรีเมียม: รายงานทางอีเมล/Telegram (ค่าตั้ง premium_ops) — วันละครั้ง 08:00 เวลาไทย */
+  'premium-report': () => runPremiumReport(),
+  /** แอปพรีเมียม: ส่งรายการที่จ่ายแล้วแต่รอของ เมื่อมีของ — ทุก 5 นาที (กันพลาดกรณีเติมของทางอื่น) */
+  async 'premium-fulfil'() {
+    return { delivered: await fulfilWaiting() };
   },
 
   /** ตัดดาวหมดอายุ — วันละครั้ง */

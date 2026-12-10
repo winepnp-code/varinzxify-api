@@ -696,7 +696,8 @@ export const opsService = {
         .select(
           'user_id, role_code, granted_at, profile:profiles!user_roles_user_id_fkey(customer_code, display_name)',
         )
-        .neq('role_code', 'customer')
+        // ลูกค้าและตัวแทน (reseller) ไม่ใช่พนักงาน
+        .not('role_code', 'in', '(customer,reseller)')
         .order('granted_at'),
     ) as unknown as {
       user_id: string;

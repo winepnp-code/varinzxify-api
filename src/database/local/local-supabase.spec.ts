@@ -3423,6 +3423,289 @@ describe('local supabase', () => {
     await database.exec("update public.products set status = 'archived' where slug = 'yt-family'");
   });
 
+  it('premium phase 3: renew same screen, reseller price + quota, direct pay waits for stock, provider connector, reminders, telegram queue, report', async () => {
+    const database = await localDb();
+    const { jobs } = await import('../../jobs');
+    const { allocateFromProvider, signBody } = await import('../../modules/premium/premium.provider');
+    const { rows: cat } = await database.query<{ id: string }>(
+      "insert into public.categories (slug, name) values ('premium-p3', 'พรีเมียม 3') returning id",
+    );
+    const { rows: prod } = await database.query<{ id: string }>(
+      "insert into public.products (category_id, slug, name, status) values ($1, 'disney-share', 'Disney+ จอหาร', 'active') returning id",
+      [cat[0]!.id],
+    );
+    const productId = prod[0]!.id;
+    const { rows: vr } = await database.query<{ id: string }>(
+      `insert into public.product_variants (product_id, code, name, sale_price_satang, cost_price_satang, duration_days, renewable)
+       values ($1, 'dp30', 'จอหาร 30 วัน', 5000, 1000, 30, true) returning id`,
+      [productId],
+    );
+    const variantId = vr[0]!.id;
+    const tpl = await call('POST', '/admin/premium/templates', adminToken, {
+      name: 'Disney+',
+      fields: [
+        { key: 'email', kind: 'email', label: 'อีเมล', required: true },
+        { key: 'password', kind: 'password', label: 'รหัสผ่าน', required: true },
+        { key: 'screen', kind: 'slot', label: 'จอ' },
+        { key: 'expires', kind: 'expires_at', label: 'หมดอายุ' },
+      ],
+    });
+    const templateId = (tpl.body!.data as { id: string }).id;
+    const setup = (body: Record<string, unknown>) =>
+      call('PUT', `/admin/premium/variants/${variantId}/setup`, adminToken, {
+        form_template_id: templateId,
+        rule_set_ids: [],
+        expiry_mode: 'from_paid',
+        claim_days: 3,
+        ...body,
+      });
+    expect((await setup({})).status).toBe(200);
+
+    // Telegram เปิดไว้ (ยังไม่ตั้ง token → งานคิวลองใหม่ ไม่กระทบการขาย)
+    await database.query(
+      `update public.store_settings set value = value || '{"enabled": true, "chat_id": "-100123"}'::jsonb where key = 'telegram'`,
+    );
+
+    // สต๊อก: ชุด A (บัญชีใช้ได้ 90 วัน) จอ 1–3 · ชุด B (ใช้ได้ 40 วัน) จอ 4
+    const days = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 16);
+    const addStock = (forms: { slots: number[]; expires: string; email: string }[], cost = 20000) =>
+      call('POST', '/admin/premium/stock', adminToken, {
+        variant_id: variantId,
+        receipt: { client_key: crypto.randomUUID(), source: 'ร้านส่ง P3', cost_satang: cost },
+        forms: forms.map((f) => ({
+          client_key: crypto.randomUUID(),
+          values: { email: f.email, password: 'Disn3y-pw', expires: f.expires },
+          slots: f.slots,
+        })),
+      });
+    const stock1 = await addStock([
+      { slots: [1, 2, 3], expires: days(90), email: 'acc-a@mail.test' },
+      { slots: [4], expires: days(40), email: 'acc-b@mail.test' },
+    ]);
+    expect(stock1.status, JSON.stringify(stock1.body)).toBe(200);
+
+    const member = async (email: string, balance: number) => {
+      const { data } = await browser().auth.signUp({ email, password: 'premium-pass-123' });
+      await database.query('update public.profiles set balance_satang = $2 where id = $1', [data.user!.id, balance]);
+      return { token: data.session!.access_token, id: data.user!.id };
+    };
+    const balanceOf = async (id: string) =>
+      Number((await database.query<{ b: string }>('select balance_satang as b from public.profiles where id = $1', [id])).rows[0]!.b);
+    const buy = (token: string, quantity: number, variant = variantId, key = crypto.randomUUID()) =>
+      call('POST', '/premium/buy', token, { variant_id: variant, quantity, inputs: {}, idempotency_key: key });
+    type Unit = { unit_id: string; slot: number | null; account_expires_at: string | null; renew: { status: string; until: string; price_satang: number } | null; fields: { value: string; secret: boolean; kind: string }[] };
+    type Delivery = { items: { waiting: string | null; buy_again_href: string | null; renewal: { slot: number } | null; units: Unit[] }[] };
+    const delivery = async (token: string, orderId: string) =>
+      (await call('GET', `/premium/orders/${orderId}/delivery`, token)).body!.data as Delivery;
+
+    // ---- 1) ต่ออายุจอเดิม ----
+    const a = await member('p3-a@test.local', 30000);
+    const first = (await buy(a.token, 1)).body!.data as { order_id: string };
+    const d1 = await delivery(a.token, first.order_id);
+    // หมดอายุใกล้สุดก่อน → ได้จอ 4 (ชุด B 40 วัน) → ต่ออีก 30 วันเกินอายุบัญชี = เสนอซื้อซ้ำ
+    expect(d1.items[0]!.units[0]).toMatchObject({ slot: 4, renew: { status: 'set_ends', price_satang: 5000 } });
+    expect(d1.items[0]!.buy_again_href).toBe('/products/disney-share');
+    const unitB = d1.items[0]!.units[0]!.unit_id;
+    const renewB = await call('POST', `/premium/units/${unitB}/renew`, a.token, { idempotency_key: crypto.randomUUID() });
+    expect(renewB.body?.error?.code).toBe('renew_set_ends');
+    expect(await balanceOf(a.id)).toBe(25000);
+
+    const second = (await buy(a.token, 1)).body!.data as { order_id: string };
+    const unitA = (await delivery(a.token, second.order_id)).items[0]!.units[0]!;
+    expect(unitA).toMatchObject({ slot: 1, renew: { status: 'ok' } });
+    const renewKey = crypto.randomUUID();
+    const renewed = await call('POST', `/premium/units/${unitA.unit_id}/renew`, a.token, { idempotency_key: renewKey });
+    expect(renewed.status, JSON.stringify(renewed.body)).toBe(201);
+    const r1 = renewed.body!.data as { order_id: string; account_expires_at: string; existing: boolean };
+    expect(r1.existing).toBe(false);
+    expect(Date.parse(r1.account_expires_at) - Date.parse(unitA.account_expires_at!)).toBeGreaterThan(29 * 86_400_000);
+    expect(await balanceOf(a.id)).toBe(15000);
+    // ส่งซ้ำด้วย key เดิม = ออเดอร์เดิม ไม่หักซ้ำ ไม่ต่อซ้ำ
+    const again = await call('POST', `/premium/units/${unitA.unit_id}/renew`, a.token, { idempotency_key: renewKey });
+    expect(again.body!.data).toMatchObject({ order_id: r1.order_id, existing: true, account_expires_at: r1.account_expires_at });
+    expect(await balanceOf(a.id)).toBe(15000);
+    expect((await delivery(a.token, r1.order_id)).items[0]!.renewal).toMatchObject({ slot: 1 });
+    // คนอื่นต่ออายุจอนี้ไม่ได้
+    const stranger = await member('p3-x@test.local', 10000);
+    expect((await call('POST', `/premium/units/${unitA.unit_id}/renew`, stranger.token, { idempotency_key: crypto.randomUUID() })).status).toBe(404);
+    expect(await balanceOf(stranger.id)).toBe(10000);
+
+    // ---- 2) ราคาตัวแทน + โควตาต่อวัน ----
+    expect((await setup({ reseller_price_satang: 3000, reseller_quota: 2, reseller_quota_period: 'day' })).status).toBe(200);
+    const rs = await member('p3-reseller@test.local', 20000);
+    expect((await call('POST', `/admin/customers/${rs.id}/reseller`, adminToken, { reseller: true })).status).toBe(200);
+    const prices = (await call('GET', `/premium/products/${productId}/me`, rs.token)).body!.data as { tier: string; final_unit_satang: number; quota_left: number | null }[];
+    expect(prices[0]).toMatchObject({ tier: 'reseller', final_unit_satang: 3000, quota_left: 2 });
+    // ลูกค้าทั่วไปยังเห็นราคาปลีก ไม่มีโควตา
+    expect(((await call('GET', `/premium/products/${productId}/me`, a.token)).body!.data as unknown[])[0]).toMatchObject({ tier: 'retail', final_unit_satang: 5000, quota_left: null });
+    const rsBuy = await buy(rs.token, 2);
+    expect(rsBuy.body!.data).toMatchObject({ amount_satang: 6000 });
+    const overQuota = await buy(rs.token, 1);
+    expect(overQuota.status).toBe(409);
+    expect(overQuota.body?.error).toMatchObject({ code: 'reseller_quota', details: { quota_left: 0 } });
+    expect(await balanceOf(rs.id)).toBe(14000);
+    // ตัวแทนไม่ใช่พนักงาน: ไม่เข้าหลังบ้าน
+    expect((await call('GET', `/admin/premium/units?variant=${variantId}`, rs.token)).status).toBe(403);
+
+    // ---- 3) จ่ายตรง QR/บัตร: ไม่ตั้ง Omise = ปิด · ทาง DB: ไม่จองตอนสร้าง ตัดสต๊อกตอนเงินเข้า ของไม่พอ = รอเติม/คืนเงิน ----
+    await database.query(`update public.store_settings set value = '{"direct_promptpay": true, "direct_card": true}'::jsonb where key = 'premium'`);
+    const info = (await call('GET', `/premium/products/${productId}`)).body!.data as { available: number | null; direct: { promptpay: boolean }; renewable: boolean }[];
+    expect(info[0]).toMatchObject({ available: 0, renewable: true, direct: { promptpay: false } });
+    expect((await call('POST', '/premium/buy-direct', a.token, { variant_id: variantId, quantity: 1, inputs: {}, idempotency_key: crypto.randomUUID(), method: 'promptpay' })).body?.error?.code).toBe('payment_method_invalid');
+    expect((await addStock([{ slots: [5], expires: days(90), email: 'acc-c@mail.test' }], 4000)).status).toBe(200);
+    const b = await member('p3-b@test.local', 0);
+    const placeDirect = async () =>
+      (
+        await database.query<{ r: { order_id: string } }>(
+          `select public.premium_place_direct($1, 'p3-b@test.local', $2, 1, $3, 'promptpay', null, '{"rules": [], "display": []}'::jsonb) as r`,
+          [b.id, variantId, crypto.randomUUID()],
+        )
+      ).rows[0]!.r.order_id;
+    const payDirect = async (orderId: string) => {
+      const { rows: pay } = await database.query<{ id: string }>(
+        `insert into public.payments (order_id, method, provider, status, amount_satang) values ($1, 'promptpay', 'omise', 'pending', 5000) returning id`,
+        [orderId],
+      );
+      await database.query('select public.mark_order_paid($1, $2, 5000)', [orderId, pay[0]!.id]);
+    };
+    const direct1 = await placeDirect();
+    // สร้างออเดอร์รอจ่ายไม่จองจอ → อีกคนซื้อจอสุดท้ายไปก่อนได้
+    const { rows: reserved } = await database.query<{ n: string }>("select count(*) as n from public.inventory where reserved_order_id = $1", [direct1]);
+    expect(Number(reserved[0]!.n)).toBe(0);
+    expect((await buy(a.token, 1)).status).toBe(201);
+    await payDirect(direct1); // webhook: เงินเข้าแล้วแต่ของหมด
+    const st = async (id: string) =>
+      (await database.query<{ status: string }>('select status from public.orders where id = $1', [id])).rows[0]!.status;
+    expect(await st(direct1)).toBe('processing');
+    expect((await delivery(b.token, direct1)).items[0]!.waiting).toBe('paid_no_stock');
+    type Work = { waiting: { item_id: string; order_id: string; reason: string }[]; problems: { kind: string }[] };
+    let work = (await call('GET', '/admin/premium/worklist', adminToken)).body!.data as Work;
+    expect(work.waiting).toEqual([expect.objectContaining({ order_id: direct1, reason: 'paid_no_stock' })]);
+    expect((await call('POST', `/admin/premium/items/${work.waiting[0]!.item_id}/fulfil`, adminToken)).body?.error?.code).toBe('no_stock');
+    // เติมของ → ส่งให้รายการที่รออยู่ทันที
+    const refill = await addStock([{ slots: [6], expires: days(90), email: 'acc-d@mail.test' }], 4000);
+    expect((refill.body!.data as { fulfilled: number }).fulfilled).toBe(1);
+    expect(await st(direct1)).toBe('delivered');
+    const dd = await delivery(b.token, direct1);
+    expect(dd.items[0]!.waiting).toBeNull();
+    expect(dd.items[0]!.units[0]!.slot).toBe(6);
+    // อีกออเดอร์ของไม่พอ → แอดมินคืนเป็นยอดเงิน
+    const direct2 = await placeDirect().catch((e: Error) => e.message);
+    expect(String(direct2)).toContain('out_of_stock'); // ตอนสร้างเห็นว่าหมด = ไม่ให้จ่าย
+    await addStock([{ slots: [7], expires: days(90), email: 'acc-e@mail.test' }], 0);
+    const direct3 = await placeDirect();
+    expect((await buy(a.token, 1)).status).toBe(201);
+    await payDirect(direct3);
+    work = (await call('GET', '/admin/premium/worklist', adminToken)).body!.data as Work;
+    const w3 = work.waiting.find((w) => w.order_id === direct3)!;
+    const refund = await call('POST', `/admin/premium/items/${w3.item_id}/refund`, adminToken, { note: 'ของหมด' });
+    expect(refund.body!.data).toMatchObject({ refunded_satang: 5000 });
+    expect(await balanceOf(b.id)).toBe(5000);
+    expect(await st(direct3)).toBe('refunded');
+    expect((await call('POST', `/admin/premium/items/${w3.item_id}/refund`, adminToken, {})).status).toBe(409); // คืนซ้ำไม่ได้
+
+    // ---- 4) ผู้ให้บริการ (HTTP): ทดลอง = โค้ดตัวอย่าง · จริง = เซ็นคำขอ + เก็บแบบเข้ารหัส ----
+    const conn = await call('POST', '/admin/premium/providers', adminToken, {
+      name: 'ผู้ให้บริการทดสอบ',
+      endpoint_url: 'https://provider.test/allocate',
+      secret: 'prov-secret-1',
+      test_mode: true,
+    });
+    expect(conn.status, JSON.stringify(conn.body)).toBe(201);
+    const connId = (conn.body!.data as { id: string; has_secret: boolean }).id;
+    expect(JSON.stringify(conn.body)).not.toContain('prov-secret-1');
+    expect((await call('POST', '/admin/premium/providers', adminToken, { name: 'x', endpoint_url: 'http://plain.test' })).status).toBe(400);
+    const { rows: pv } = await database.query<{ id: string }>(
+      `insert into public.product_variants (product_id, code, name, sale_price_satang, duration_days) values ($1, 'dpcode', 'โค้ด 30 วัน', 4000, 30) returning id`,
+      [productId],
+    );
+    const codeVariant = pv[0]!.id;
+    expect(
+      (await call('PUT', `/admin/premium/variants/${codeVariant}/setup`, adminToken, {
+        form_template_id: templateId, rule_set_ids: [], expiry_mode: 'from_paid', claim_days: null, provider_connector_id: connId,
+      })).status,
+    ).toBe(200);
+    const pInfo = ((await call('GET', `/premium/products/${productId}`)).body!.data as { variant_id: string; available: number | null }[]).find((v) => v.variant_id === codeVariant)!;
+    expect(pInfo.available).toBeNull(); // ไม่ใช้สต๊อกร้าน
+    const c = await member('p3-c@test.local', 20000);
+    const pBuy = await buy(c.token, 2, codeVariant);
+    expect(pBuy.status, JSON.stringify(pBuy.body)).toBe(201);
+    const pOrder = (pBuy.body!.data as { order_id: string }).order_id;
+    expect(await st(pOrder)).toBe('delivered');
+    const pd = await delivery(c.token, pOrder);
+    expect(pd.items[0]!.units).toHaveLength(2);
+    expect(pd.items[0]!.units[0]!.fields[0]).toMatchObject({ kind: 'code', secret: true, value: expect.stringMatching(/^TEST-/) });
+
+    // โหมดจริง: ปิดตัวเชื่อมไว้ก่อน → ซื้อได้ รอส่ง (ไม่หักเงินซ้ำ) → เปิดแล้วผู้ให้บริการตอบ
+    await call('PUT', `/admin/premium/providers/${connId}`, adminToken, {
+      name: 'ผู้ให้บริการทดสอบ', endpoint_url: 'https://provider.test/allocate', test_mode: false, active: false,
+    });
+    const pBuy2 = await buy(c.token, 1, codeVariant);
+    const pOrder2 = (pBuy2.body!.data as { order_id: string }).order_id;
+    expect(await st(pOrder2)).toBe('processing');
+    expect((await delivery(c.token, pOrder2)).items[0]!.waiting).toBe('provider_pending');
+    expect(await balanceOf(c.id)).toBe(8000);
+    await database.query('update public.provider_connectors set active = true where id = $1', [connId]);
+    const { rows: pit } = await database.query<{ id: string }>('select id from public.order_items where order_id = $1', [pOrder2]);
+    let seen: { body: string; sig: string | null } | null = null;
+    await allocateFromProvider(pit[0]!.id, {
+      fetch: (async (_url: string, init: RequestInit) => {
+        seen = { body: String(init.body), sig: new Headers(init.headers).get('X-Varinz-Signature') };
+        return new Response(JSON.stringify({ items: [{ fields: [{ label: 'ลิงก์เชิญ', value: 'https://invite.test/abc', kind: 'invite_link' }] }] }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    expect(seen!.sig).toBe(signBody(seen!.body, 'prov-secret-1'));
+    expect(JSON.parse(seen!.body)).toMatchObject({ request_id: pit[0]!.id, quantity: 1 });
+    expect(await st(pOrder2)).toBe('delivered');
+    expect((await delivery(c.token, pOrder2)).items[0]!.units[0]!.fields[0]).toMatchObject({ value: 'https://invite.test/abc', secret: true });
+    const { rows: plain } = await database.query<{ n: string }>(
+      "select count(*) as n from public.inventory where secret_ciphertext like '%invite.test%'",
+    );
+    expect(Number(plain[0]!.n)).toBe(0); // เก็บแบบเข้ารหัส
+    expect((await call('DELETE', `/admin/premium/providers/${connId}`, adminToken)).status).toBe(409); // ผูกแพ็กเกจอยู่
+
+    // ---- 5) แจ้งหมดอายุ: ครั้งเดียว · ต่ออายุแล้วแจ้งรอบใหม่ได้ ----
+    await database.query(`update public.inventory set account_expires_at = now() + interval '2 days' where id = $1`, [unitB]);
+    const rem1 = (await jobs['premium-reminders']()) as { reminded: number };
+    expect(rem1.reminded).toBeGreaterThanOrEqual(1);
+    expect(((await jobs['premium-reminders']()) as { reminded: number }).reminded).toBe(0);
+    const { rows: note } = await database.query<{ n: string }>(
+      "select count(*) as n from public.notifications where user_id = $1 and type = 'renewal'",
+      [a.id],
+    );
+    expect(Number(note[0]!.n)).toBe(1);
+    const { rows: ob } = await database.query<{ n: string }>("select count(*) as n from public.outbox where kind = 'unit_expiring' and ref_id = $1", [unitB]);
+    expect(Number(ob[0]!.n)).toBe(1);
+
+    // ---- 6) Telegram ผ่านคิว: ขายแล้ว / ของเหลือน้อย / เงินเข้าแต่ของไม่พอ · ไม่มีค่าความลับในข้อความ ----
+    const { rows: tg } = await database.query<{ event: string; text: string }>(
+      "select payload ->> 'event' as event, payload ->> 'text' as text from public.outbox where kind = 'telegram'",
+    );
+    expect(tg.map((t) => t.event)).toEqual(expect.arrayContaining(['order_paid', 'low_stock', 'paid_no_stock']));
+    expect(JSON.stringify(tg)).not.toContain('Disn3y-pw');
+    expect(JSON.stringify(tg)).not.toContain('invite.test');
+
+    // ---- 7) รายงานต้นทุน/กำไรตามรอบรับเข้า ----
+    const report = (await call('GET', '/admin/premium/report', adminToken)).body!.data as {
+      totals: { units: number; renewals: number; revenue_satang: number; refunded_satang: number };
+      receipts: { name: string; cost_satang: number; sold: number; revenue_satang: number; renew_revenue_satang: number; profit_satang: number; units: number }[];
+    };
+    // รอบแรก: ทุน 200 บาท · ขาย 4 จอ (50 + 50 + 30 + 30) · ต่ออายุ 50 → กำไร 10 บาท
+    const firstReceipt = report.receipts.find((r) => r.name.startsWith('Disney+') && r.cost_satang === 20000)!;
+    expect(firstReceipt).toMatchObject({ units: 4, sold: 4, revenue_satang: 16000, renew_revenue_satang: 5000, profit_satang: 1000 });
+    expect(report.totals).toMatchObject({ renewals: 1, refunded_satang: 5000 });
+    expect((await call('GET', '/admin/premium/report', rs.token)).status).toBe(403);
+    // ส่งรายงาน: ปิดอยู่ = ข้าม · เปิดแล้ว = ใส่คิว Telegram
+    expect(await jobs['premium-report']()).toMatchObject({ skipped: 'disabled' });
+    await database.query(`update public.store_settings set value = value || '{"report_enabled": true, "report_emails": "owner@shop.test"}'::jsonb where key = 'premium_ops'`);
+    expect(await jobs['premium-report']()).toMatchObject({ emailed: false });
+    const { rows: rep } = await database.query<{ n: string }>("select count(*) as n from public.outbox where kind = 'telegram' and payload ->> 'event' = 'report'");
+    expect(Number(rep[0]!.n)).toBe(1);
+
+    await database.exec("update public.products set status = 'archived' where slug = 'disney-share'");
+    await database.query(`update public.store_settings set value = value || '{"enabled": false}'::jsonb where key = 'telegram'`);
+  });
+
   it('wePAY connection set in back office: encrypted, locked on save, unlock needs owner + phrase', async () => {
     const { clearWepayCredentialsCache } =
       await import('../../modules/game-topup/wepay.credentials');

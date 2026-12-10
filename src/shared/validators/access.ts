@@ -24,7 +24,7 @@ export type Permission =
   | 'audit.read'
   | 'settings.manage';
 
-export type RoleCode = 'super_admin' | 'admin' | 'staff' | 'customer';
+export type RoleCode = 'super_admin' | 'admin' | 'staff' | 'customer' | 'reseller';
 
 /** The signed-in user as the API reports it at GET /api/v1/me */
 export interface MeView {
@@ -56,6 +56,9 @@ export const SETTING_KEYS = [
   'tax',
   'game_topup',
   'mail_codes',
+  'premium',
+  'premium_ops',
+  'telegram',
 ] as const;
 export type SettingKey = (typeof SETTING_KEYS)[number];
 

@@ -127,3 +127,80 @@ export async function sendTaxInvoiceEmail(inv: {
   if (error) throw new Error(`ส่งใบกำกับภาษีไม่สำเร็จ: ${error.message}`);
   return true;
 }
+
+/**
+ * แจ้งลูกค้าว่าสิทธิ์แอปพรีเมียมใกล้หมด (คิว outbox 'unit_expiring' → premium/premium.outbox.ts)
+ * ไม่มีค่าความลับ: บอกแค่ชื่อสินค้า จอ และวันหมดอายุ แล้วลิงก์ไปหน้าสินค้าของฉันเพื่อต่ออายุ/ซื้อซ้ำ
+ */
+export async function sendExpiryReminder(input: {
+  to: string;
+  unitId: string;
+  product: string;
+  variant: string;
+  slot: number | null;
+  expiresAt: string;
+}) {
+  const resend = client();
+  if (!resend) {
+    console.info('[email] RESEND_API_KEY ไม่ได้ตั้งค่า ข้ามอีเมลแจ้งหมดอายุ');
+    return false;
+  }
+  const when = new Date(input.expiresAt).toLocaleString('th-TH', {
+    dateStyle: 'long',
+    timeStyle: 'short',
+    timeZone: 'Asia/Bangkok',
+  });
+  const link = `${env().SITE_URL}/account/packages`;
+  const { error } = await resend.emails.send(
+    {
+      from: env().EMAIL_FROM,
+      to: input.to,
+      subject: `${input.product} ใกล้หมดอายุ`,
+      html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:480px;margin:auto">
+      <h2 style="font-weight:500">สิทธิ์ใกล้หมดอายุแล้วค่ะ</h2>
+      <p><b>${escapeHtml(input.product)}</b> · ${escapeHtml(input.variant)}${input.slot ? ` · จอ ${input.slot}` : ''}</p>
+      <p>หมดอายุ <b>${when} น.</b></p>
+      <p><a href="${link}" style="color:#b83e78">ต่ออายุหรือซื้อซ้ำ</a></p>
+    </div>`,
+    },
+    // ต่ออายุแล้วหมดอีกรอบ = วันใหม่ → key ใหม่
+    { idempotencyKey: `expiring/${input.unitId}/${input.expiresAt.slice(0, 16)}` },
+  );
+  if (error) throw new Error(`ส่งอีเมลแจ้งหมดอายุไม่สำเร็จ: ${error.message}`);
+  return true;
+}
+
+/** รายงานแอปพรีเมียมทางอีเมล (premium/premium.ops.ts) — ตัวเลขสรุป ไม่มีข้อมูลลูกค้าหรือค่าความลับ */
+export async function sendPremiumReport(input: {
+  to: string[];
+  title: string;
+  lines: [string, string][];
+  key: string;
+}) {
+  const resend = client();
+  if (!resend) {
+    console.info('[email] RESEND_API_KEY ไม่ได้ตั้งค่า ข้ามรายงานทางอีเมล');
+    return false;
+  }
+  const rows = input.lines
+    .map(
+      ([k, v]) =>
+        `<tr><td style="padding:6px 0">${escapeHtml(k)}</td><td style="text-align:right"><b>${escapeHtml(v)}</b></td></tr>`,
+    )
+    .join('');
+  const { error } = await resend.emails.send(
+    {
+      from: env().EMAIL_FROM,
+      to: input.to,
+      subject: input.title,
+      html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:520px;margin:auto">
+      <h2 style="font-weight:500">${escapeHtml(input.title)}</h2>
+      <table style="width:100%;border-collapse:collapse;font-size:14px">${rows}</table>
+      <p><a href="${env().SITE_URL}/admin/premium?tab=report" style="color:#b83e78">ดูรายงานเต็มในหลังบ้าน</a></p>
+    </div>`,
+    },
+    { idempotencyKey: `premium-report/${input.key}` },
+  );
+  if (error) throw new Error(`ส่งรายงานไม่สำเร็จ: ${error.message}`);
+  return true;
+}
