@@ -32,6 +32,7 @@
 | GET | `/admin/tax/requests?status=` | `payments.manage` | `{ items, item_names }` |
 | POST | `/admin/tax/requests/:id/review` | `payments.manage` | `{ decision: 'approve'\|'changes'\|'reject', item?, note? }` (ขอแก้/ปฏิเสธต้องมี note) |
 | POST | `/admin/tax/requests/:id/resend` | `payments.manage` | ส่งอีเมลซ้ำ |
+| POST | `/admin/tax/requests/:id/void` | `payments.manage` | `{ reason }` ยกเลิกใบที่ออกแล้ว (ใบเดิมเก็บไว้ + `voided_at`/`voided_by`/`void_reason`) → คำขอ `voided` · ลูกค้าขอใหม่จากรายการเติมเงินเดิมได้ (เลขที่ใหม่) |
 
 ตัวอย่าง:
 ```bash

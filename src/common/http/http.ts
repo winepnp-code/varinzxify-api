@@ -84,6 +84,9 @@ const DB_ERRORS: Record<string, [number, string]> = {
   tax_request_not_pending: [409, 'คำขอนี้ถูกตรวจไปแล้ว'],
   tax_topup_invalid: [422, 'รายการเติมเงินนี้ยังไม่ผ่านการอนุมัติ'],
   tax_amount_too_low: [422, 'ยอดเติมเงินต่ำกว่าขั้นต่ำที่ขอใบกำกับภาษีได้'],
+  // ยกเลิกใบกำกับที่ออกแล้ว (migrations/20261224000100_tax_invoice_void.sql → void_tax_invoice)
+  tax_request_not_voidable: [409, 'คำขอนี้ไม่มีใบกำกับที่ยกเลิกได้ (ยังไม่อนุมัติ หรือยกเลิกไปแล้ว)'],
+  tax_void_reason_required: [422, 'กรุณาระบุเหตุผลการยกเลิก (อย่างน้อย 3 ตัวอักษร)'],
   // ล็อกการเชื่อมต่อผู้ให้บริการ (migrations/20261217000000_provider_credentials.sql → provider_credentials_guard)
   provider_locked: [409, 'การเชื่อมต่อถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข'],
   // กล่องอีเมลรับรหัส (migrations/20261218000000_mail_codes.sql → mail_inbox_guard)

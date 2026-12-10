@@ -56,7 +56,8 @@ export type TaxRequestStatus =
   | 'generating'
   | 'emailed'
   | 'rejected'
-  | 'cancelled';
+  | 'cancelled'
+  | 'voided';
 
 export interface TaxRequestRow {
   id: string;
@@ -96,6 +97,11 @@ export const taxReview = z
     path: ['note'],
     message: 'กรุณาระบุเหตุผลให้ลูกค้า',
   });
+
+/** ยกเลิกใบกำกับที่ออกแล้ว: ต้องมีเหตุผล (เก็บในใบ + ลูกค้าเห็นในหน้าคำขอ) */
+export const taxVoid = z.object({
+  reason: z.string().trim().min(3, 'กรุณาระบุเหตุผลการยกเลิก').max(500),
+});
 
 /** ค่าตั้งภาษี (คีย์ลับ อ่านตรงจากตาราง ไม่ผ่าน cache หน้าร้าน) */
 async function taxSettings() {
@@ -492,7 +498,7 @@ export const taxService = {
   /** คิวคำขอตามสถานะ + ชื่อรายการทั้ง 6 แบบให้เลือกตอนอนุมัติ */
   async queue(actor: Actor | null, status: string) {
     requirePermission(actor, 'payments.manage');
-    const st = ACTIVE.concat(['rejected', 'cancelled']).includes(status)
+    const st = ACTIVE.concat(['rejected', 'cancelled', 'voided']).includes(status)
       ? status
       : 'pending';
     const rows = unwrap(
@@ -559,6 +565,24 @@ export const taxService = {
     if (!changed?.length)
       throw errors.conflict('tax_request_not_pending', 'คำขอนี้ถูกตรวจไปแล้ว');
     return { status: next, invoice_id: null };
+  },
+
+  /**
+   * ยกเลิกใบกำกับที่ออกแล้ว (ปุ่ม "ยกเลิกใบกำกับ" ที่ /admin/tax-requests)
+   *   ใบเดิมไม่ลบ: เก็บเลขที่ + ผู้ยกเลิก + เหตุผล (DB void_tax_invoice) · ลูกค้าดูใบเดิมไม่ได้แล้ว
+   *   คำขอ → voided · ลูกค้าขอใบใหม่จากรายการเติมเงินเดิมได้ (ได้เลขที่ใหม่)
+   */
+  async void(actor: Actor | null, id: string, input: unknown) {
+    const a = requirePermission(actor, 'payments.manage');
+    const { reason } = taxVoid.parse(input);
+    const invoiceNo = unwrap(
+      await db().rpc('void_tax_invoice', {
+        p_request: id,
+        p_actor: a.userId,
+        p_reason: reason,
+      }),
+    ) as string;
+    return { status: 'voided' as const, invoice_no: invoiceNo };
   },
 
   /** ส่งอีเมลใบกำกับซ้ำ (เช่น ตอนอนุมัติยังไม่ได้ตั้งค่าอีเมล) */

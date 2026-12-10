@@ -2173,6 +2173,37 @@ describe('local supabase', () => {
     ).toBe(409);
     // คนทั่วไปเข้าคิวหลังบ้านไม่ได้
     expect((await call('GET', '/admin/tax/requests', token)).status).toBe(403);
+
+    // ยกเลิกใบกำกับที่ออกแล้ว (migration 20261224000100_tax_invoice_void.sql)
+    const voidUrl = `/admin/tax/requests/${req.id}/void`;
+    expect((await call('POST', voidUrl, token, { reason: 'ลูกค้าลองเอง' })).status).toBe(403);
+    expect((await call('POST', voidUrl, adminToken, { reason: '' })).status).toBe(400);
+    const voided = await call('POST', voidUrl, adminToken, { reason: 'ชื่อบริษัทผิด ลูกค้าขอแก้' });
+    expect(voided.status, JSON.stringify(voided.body)).toBe(200);
+    expect(voided.body!.data).toMatchObject({ status: 'voided', invoice_no: mine[0]!.invoice_no });
+    // ยกเลิกซ้ำไม่ได้ · ลูกค้าเปิดใบเดิมไม่ได้แล้ว · ใบเดิมยังอยู่ในฐานข้อมูลพร้อมเหตุผล
+    expect((await call('POST', voidUrl, adminToken, { reason: 'ซ้ำ' })).status).toBe(409);
+    expect((await call('GET', `/tax/invoices/${invoice_id}`, token)).status).toBe(404);
+    const { rows: kept } = await (await localDb()).query<{ invoice_no: string; void_reason: string; voided_at: string | null }>(
+      'select invoice_no, void_reason, voided_at from public.tax_invoices where id = $1',
+      [invoice_id],
+    );
+    expect(kept[0]).toMatchObject({ invoice_no: mine[0]!.invoice_no, void_reason: 'ชื่อบริษัทผิด ลูกค้าขอแก้' });
+    expect(kept[0]!.voided_at).not.toBeNull();
+    const afterVoid = (await call('GET', '/tax/requests', token)).body!.data as { id: string; status: string; admin_note: string | null }[];
+    expect(afterVoid.find((r) => r.id === req.id)).toMatchObject({ status: 'voided', admin_note: 'ชื่อบริษัทผิด ลูกค้าขอแก้' });
+    expect((await call('GET', '/admin/tax/requests?status=voided', adminToken)).status).toBe(200);
+
+    // ขอใหม่จากรายการเติมเงินเดิมได้ → อนุมัติได้เลขที่ใหม่
+    const again = await call('POST', '/tax/requests', token, { ...form, buyer_name: 'บริษัท ลูกค้าใหม่ จำกัด', topup_id: big });
+    expect(again.status, JSON.stringify(again.body)).toBe(201);
+    const reId = (again.body!.data as { id: string }).id;
+    const reApproved = await call('POST', `/admin/tax/requests/${reId}/review`, adminToken, { decision: 'approve' });
+    expect(reApproved.status, JSON.stringify(reApproved.body)).toBe(200);
+    const latest = (await call('GET', '/tax/requests', token)).body!.data as { id: string; invoice_no: string | null }[];
+    const newNo = latest.find((r) => r.id === reId)!.invoice_no;
+    expect(newNo).toMatch(/^[A-Z]+\d{4}-\d{6}$/);
+    expect(newNo).not.toBe(mine[0]!.invoice_no);
   });
 
   it('game top-up via wePAY: import, wallet order, confirmed callback, auto refund on failure', async () => {

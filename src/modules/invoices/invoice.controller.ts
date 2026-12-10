@@ -46,6 +46,12 @@ r.get('/admin/tax/requests', async (c) =>
 r.post('/admin/tax/requests/:id/review', async (c) =>
   taxService.review(await c.actor(), c.param('id'), await c.body()),
 );
+r.post(
+  '/admin/tax/requests/:id/void',
+  async (c) =>
+    taxService.void(await c.actor(), c.param('id'), await c.body()),
+  { rate: 'write' },
+);
 r.post('/admin/tax/requests/:id/resend', async (c) =>
   taxService.resend(await c.actor(), c.param('id')),
 );
