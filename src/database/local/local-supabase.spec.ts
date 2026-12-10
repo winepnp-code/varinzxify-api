@@ -2180,7 +2180,8 @@ describe('local supabase', () => {
     expect((await call('POST', voidUrl, adminToken, { reason: '' })).status).toBe(400);
     const voided = await call('POST', voidUrl, adminToken, { reason: 'ชื่อบริษัทผิด ลูกค้าขอแก้' });
     expect(voided.status, JSON.stringify(voided.body)).toBe(200);
-    expect(voided.body!.data).toMatchObject({ status: 'voided', invoice_no: mine[0]!.invoice_no });
+    // ยังไม่ตั้ง RESEND_API_KEY ในเทสต์ → ไม่ได้ส่งอีเมล แต่ยกเลิกสำเร็จ
+    expect(voided.body!.data).toMatchObject({ status: 'voided', invoice_no: mine[0]!.invoice_no, emailed: false });
     // ยกเลิกซ้ำไม่ได้ · ลูกค้าเปิดใบเดิมไม่ได้แล้ว · ใบเดิมยังอยู่ในฐานข้อมูลพร้อมเหตุผล
     expect((await call('POST', voidUrl, adminToken, { reason: 'ซ้ำ' })).status).toBe(409);
     expect((await call('GET', `/tax/invoices/${invoice_id}`, token)).status).toBe(404);

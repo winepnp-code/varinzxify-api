@@ -7,7 +7,7 @@ import { rateLimit } from '../../common/guards/rate-limit.guard';
 import { errors, fromDbError, unwrap } from '../../common/http/http';
 import { logger } from '../../common/logger/logger';
 import { db } from '../../database/supabase.service';
-import { sendTaxInvoiceEmail } from '../../shared/mail/email.service';
+import { sendTaxInvoiceEmail, sendTaxInvoiceVoidedEmail } from '../../shared/mail/email.service';
 import {
   taxProfileInput,
   taxRequestInput,
@@ -582,7 +582,28 @@ export const taxService = {
         p_reason: reason,
       }),
     ) as string;
-    return { status: 'voided' as const, invoice_no: invoiceNo };
+    // แจ้งลูกค้าทางอีเมล (ไม่สำเร็จ/ยังไม่ตั้งค่าอีเมล = ไม่กระทบการยกเลิก ลูกค้ายังเห็นในหน้าคำขอ)
+    let emailed = false;
+    try {
+      const { data: req } = await db()
+        .from('tax_requests')
+        .select('email, buyer_name, amount_satang, invoice_id')
+        .eq('id', id)
+        .maybeSingle();
+      const r = req as { email: string; buyer_name: string; amount_satang: number; invoice_id: string } | null;
+      if (r)
+        emailed = await sendTaxInvoiceVoidedEmail({
+          invoiceId: r.invoice_id,
+          invoiceNo,
+          to: r.email,
+          buyerName: r.buyer_name,
+          amountSatang: r.amount_satang,
+          reason,
+        });
+    } catch (err) {
+      logger.error('tax.void_email_failed', { requestId: id, err });
+    }
+    return { status: 'voided' as const, invoice_no: invoiceNo, emailed };
   },
 
   /** ส่งอีเมลใบกำกับซ้ำ (เช่น ตอนอนุมัติยังไม่ได้ตั้งค่าอีเมล) */

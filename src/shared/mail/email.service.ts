@@ -129,6 +129,45 @@ export async function sendTaxInvoiceEmail(inv: {
 }
 
 /**
+ * แจ้งลูกค้าว่าใบกำกับภาษีถูกยกเลิก (เรียกจาก taxService.void → modules/invoices/tax.service.ts)
+ * บอกเลขที่ เหตุผลจากร้าน และลิงก์ไปขอใบใหม่ · ไม่ส่งเลขผู้เสียภาษี/ที่อยู่ซ้ำในอีเมล
+ * คืน false = ยังไม่ตั้งค่าอีเมล (ไม่ได้ส่งจริง)
+ */
+export async function sendTaxInvoiceVoidedEmail(input: {
+  invoiceId: string;
+  invoiceNo: string;
+  to: string;
+  buyerName: string;
+  amountSatang: number;
+  reason: string;
+}) {
+  const resend = client();
+  if (!resend) {
+    console.info('[email] RESEND_API_KEY ไม่ได้ตั้งค่า ข้ามการแจ้งยกเลิกใบกำกับ', input.invoiceNo);
+    return false;
+  }
+  const link = `${env().SITE_URL}/account/tax-invoices`;
+  const { error } = await resend.emails.send(
+    {
+      from: env().EMAIL_FROM,
+      to: input.to,
+      subject: `ยกเลิกใบกำกับภาษี เลขที่ ${input.invoiceNo}`,
+      html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:480px;margin:auto">
+      <h2 style="font-weight:500">ใบกำกับภาษีถูกยกเลิก</h2>
+      <p>ใบกำกับภาษี/ใบเสร็จรับเงิน เลขที่ <b>${escapeHtml(input.invoiceNo)}</b>
+        ในนาม ${escapeHtml(input.buyerName)} ยอด ${formatTHB(input.amountSatang)} ถูกยกเลิกแล้ว และใช้อ้างอิงไม่ได้อีก</p>
+      <p style="background:#fbeee4;padding:10px 12px;border-radius:8px">เหตุผลจากร้าน: ${escapeHtml(input.reason)}</p>
+      <p>ขอใบใหม่จากรายการเติมเงินเดิมได้ที่หน้าใบกำกับภาษีของคุณ (จะได้เลขที่ใหม่)</p>
+      <p><a href="${link}" style="color:#b83e78">ไปที่หน้าใบกำกับภาษี</a></p>
+    </div>`,
+    },
+    { idempotencyKey: `tax-invoice-void/${input.invoiceId}` },
+  );
+  if (error) throw new Error(`แจ้งยกเลิกใบกำกับไม่สำเร็จ: ${error.message}`);
+  return true;
+}
+
+/**
  * แจ้งลูกค้าว่าสิทธิ์แอปพรีเมียมใกล้หมด (คิว outbox 'unit_expiring' → premium/premium.outbox.ts)
  * ไม่มีค่าความลับ: บอกแค่ชื่อสินค้า จอ และวันหมดอายุ แล้วลิงก์ไปหน้าสินค้าของฉันเพื่อต่ออายุ/ซื้อซ้ำ
  */
