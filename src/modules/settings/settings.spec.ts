@@ -168,6 +168,8 @@ describe('settingSchemas.music (กล่องเพลงประจำร้
       floating_notes: true,
       tint: 'theme',
       pages: 'all',
+      melody: 'auto',
+      panel: 'minimal',
       style: 'vinyl',
       autoplay: true,
       cover_path: null,
@@ -218,6 +220,23 @@ describe('settingSchemas.music (กล่องเพลงประจำร้
       { pages: 'cart' },
       { source: 'spotify' },
       { instrument: 'Piano!' },
+    ]) {
+      expect(settingSchemas.music.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it('เมโลดี้ในตัว + แบบแผงเพลง: รับชื่อรูปแบบถูก และปฏิเสธชื่อผิดรูป', () => {
+    const ok = settingSchemas.music.safeParse({
+      source: 'melody',
+      instrument: 'clef',
+      melody: 'waltz',
+      panel: 'polaroid',
+    });
+    expect(ok.success).toBe(true);
+    for (const bad of [
+      { panel: 'Bad!' },
+      { melody: '' },
+      { melody: '<script>' },
     ]) {
       expect(settingSchemas.music.safeParse(bad).success).toBe(false);
     }

@@ -42,17 +42,21 @@ export interface MusicTrack {
 /** กล่องเพลงประจำร้าน (ดู settingSchemas.music) → หน้าเว็บ components/music/ */
 export interface MusicSettings {
   enabled: boolean;
-  /** file = ลิงก์ไฟล์เสียง (ปุ่มเครื่องดนตรี) · youtube = รายการ YouTube */
+  /** file = ลิงก์ไฟล์เสียง · melody = เมโลดี้ในตัว (ทั้งคู่ใช้ปุ่มเครื่องดนตรี) · youtube = รายการ YouTube */
   source: (typeof MUSIC_SOURCES)[number];
   /** ลิงก์ไฟล์เสียง https (MP3/OGG) */
   audio_url: string | null;
   audio_title: string;
-  /** gramophone | record | piano | violin | radio | musicbox (เว็บไม่รู้จัก → gramophone) */
+  /** gramophone | record | piano | violin | radio | musicbox | clef (เว็บไม่รู้จัก → gramophone) */
   instrument: string;
   floating_notes: boolean;
   /** theme หรือ #RRGGBB */
   tint: string;
   pages: (typeof MUSIC_PAGES)[number];
+  /** ทำนองเมโลดี้ในตัว: auto = ตามเครื่องดนตรี (เว็บไม่รู้จัก → auto) */
+  melody: string;
+  /** แบบแผงเพลง: minimal | polaroid | pocket | sleeve | wave (เว็บไม่รู้จัก → minimal) */
+  panel: string;
   /** แบบกล่องเพลง: vinyl | pill | note | card (เว็บไม่รู้จัก → vinyl) */
   style: string;
   autoplay: boolean;

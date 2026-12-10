@@ -138,8 +138,11 @@ export const MENU_MOTIONS = ['slide', 'fold', 'pop', 'stagger'] as const;
 
 /** กล่องเพลงประจำร้าน (setting key "music") → หน้าเว็บ components/music/ (MusicDock) */
 export const MUSIC_POSITIONS = ['bottom-left', 'bottom-right'] as const;
-/** แหล่งเพลง: file = ลิงก์ไฟล์เสียงโดยตรง (MP3/OGG ไม่มีวิดีโอ) · youtube = รายการ YouTube (วิดีโอเด้งตอนเล่น) */
-export const MUSIC_SOURCES = ['file', 'youtube'] as const;
+/**
+ * แหล่งเพลง: file = ลิงก์ไฟล์เสียงโดยตรง (MP3/OGG ไม่มีวิดีโอ) · youtube = รายการ YouTube (วิดีโอเด้งตอนเล่น)
+ * melody = เมโลดี้ในตัว (เว็บสร้างเสียงเองด้วย Web Audio ไม่ต้องมีลิงก์) ← components/music/melodies.ts
+ */
+export const MUSIC_SOURCES = ['file', 'youtube', 'melody'] as const;
 /** หน้าที่แสดงกล่องเพลง: ทุกหน้า / หน้าแรก / หน้าสินค้า+หมวดหมู่ */
 export const MUSIC_PAGES = ['all', 'home', 'shop'] as const;
 const musicTrack = z.object({
@@ -172,7 +175,7 @@ export const settingSchemas = {
   // → หน้าเว็บ (main)/layout.tsx แสดง MusicDock (components/music/) ปุ่มเล็ก + วิดีโอเด้งตอนเล่น
   music: z.object({
     enabled: z.boolean().default(false),
-    // แหล่งเพลง (ค่าเริ่ม youtube = ร้านเดิมไม่เปลี่ยน) · file = เครื่องดนตรี 6 แบบ + แผงเล็ก ลูกค้ากดเล่นเอง
+    // แหล่งเพลง (ค่าเริ่ม youtube = ร้านเดิมไม่เปลี่ยน) · file/melody = ปุ่มเครื่องดนตรี 7 แบบ + แผงเพลง ลูกค้ากดเล่นเอง
     source: z.enum(MUSIC_SOURCES).default('youtube'),
     // ลิงก์ไฟล์เสียงโดยตรง (https เท่านั้น กันเนื้อหาปนบนหน้า https) + ชื่อเพลงที่แสดง
     audio_url: z
@@ -195,6 +198,16 @@ export const settingSchemas = {
       .regex(/^(theme|#[0-9a-fA-F]{6})$/, 'สีปุ่มเพลงไม่ถูกต้อง')
       .default('theme'),
     pages: z.enum(MUSIC_PAGES).default('all'),
+    // ทำนองของแหล่ง melody: auto = ตามเครื่องดนตรี หรือชื่อทำนอง (ทะเบียน components/music/melodies.ts)
+    melody: z
+      .string()
+      .regex(/^[a-z0-9-]{1,30}$/, 'ชื่อทำนองไม่ถูกต้อง')
+      .default('auto'),
+    // แบบแผงเพลง (แหล่ง file/melody) เก็บเป็นข้อความ: เพิ่มแบบใหม่ที่เว็บได้เลย (components/music/panels/registry.ts)
+    panel: z
+      .string()
+      .regex(/^[a-z0-9-]{1,30}$/, 'ชื่อแบบแผงเพลงไม่ถูกต้อง')
+      .default('minimal'),
     // แบบกล่องเพลง เก็บเป็นข้อความ: เว็บเพิ่มแบบใหม่ได้โดยไม่ต้องแก้ API (ทะเบียน components/music/skins/registry.ts)
     style: z
       .string()
