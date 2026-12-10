@@ -73,6 +73,14 @@ const DB_ERRORS: Record<string, [number, string]> = {
   insufficient_balance: [409, 'ยอดเงินในกระเป๋าไม่พอ กรุณาเติมเงิน'],
   topup_not_found: [404, 'ไม่พบรายการเติมเงิน'],
   user_not_found: [404, 'ไม่พบสมาชิก'],
+  // ตั้งยอดเงินใหม่จากหลังบ้าน (migrations/20261231000000_wallet_set.sql → wallet_set)
+  balance_changed: [
+    409,
+    'ยอดเงินของลูกค้าเปลี่ยนไประหว่างแก้ไข กรุณาโหลดหน้าใหม่แล้วลองอีกครั้ง',
+  ],
+  no_change: [422, 'ยอดเงินใหม่เท่ากับยอดเดิม ไม่มีอะไรเปลี่ยน'],
+  negative_balance: [422, 'ยอดเงินติดลบไม่ได้'],
+  bad_reason: [422, 'คืนเครดิตใช้ได้เฉพาะตอนเพิ่มยอดเงิน'],
   forbidden: [403, 'ไม่มีสิทธิ์ทำรายการนี้'],
   order_not_found: [404, 'ไม่พบคำสั่งซื้อ'],
   invoice_not_paid: [422, 'ขอใบกำกับภาษีได้หลังชำระเงินสำเร็จ'],
@@ -85,7 +93,10 @@ const DB_ERRORS: Record<string, [number, string]> = {
   tax_topup_invalid: [422, 'รายการเติมเงินนี้ยังไม่ผ่านการอนุมัติ'],
   tax_amount_too_low: [422, 'ยอดเติมเงินต่ำกว่าขั้นต่ำที่ขอใบกำกับภาษีได้'],
   // ยกเลิกใบกำกับที่ออกแล้ว (migrations/20261224000100_tax_invoice_void.sql → void_tax_invoice)
-  tax_request_not_voidable: [409, 'คำขอนี้ไม่มีใบกำกับที่ยกเลิกได้ (ยังไม่อนุมัติ หรือยกเลิกไปแล้ว)'],
+  tax_request_not_voidable: [
+    409,
+    'คำขอนี้ไม่มีใบกำกับที่ยกเลิกได้ (ยังไม่อนุมัติ หรือยกเลิกไปแล้ว)',
+  ],
   tax_void_reason_required: [422, 'กรุณาระบุเหตุผลการยกเลิก (อย่างน้อย 3 ตัวอักษร)'],
   // ล็อกการเชื่อมต่อผู้ให้บริการ (migrations/20261217000000_provider_credentials.sql → provider_credentials_guard)
   provider_locked: [409, 'การเชื่อมต่อถูกล็อกอยู่ ต้องปลดล็อกก่อนแก้ไข'],

@@ -18,26 +18,49 @@ export const topupReview = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
+/** หมายเหตุ ไม่บังคับ (เว้นว่างได้) */
+const optionalNote = z
+  .string()
+  .trim()
+  .max(300)
+  .optional()
+  .transform((v) => v || undefined);
+const MAX_SATANG = 10_000_000; // ฿100,000 ต่อครั้ง
+
 /**
- * แอดมินปรับยอดเงินลูกค้า (หน้า /admin/customers/[id])
- * kind: adjust = เพิ่ม/หักเงิน · refund = คืนเครดิต (ต้องเป็นยอดบวก) → บันทึกใน wallet_transactions.reason
- * note = หมายเหตุ ไม่บังคับ (เว้นว่างได้)
+ * แอดมินปรับยอดเงินลูกค้า (หน้า /admin/customers/[id]) รับได้ 2 แบบ:
+ * 1) เพิ่ม/หักเป็นส่วนต่าง: delta_satang (+ kind adjust | refund) — แบบเดิม
+ * 2) ตั้งยอดใหม่: set_satang + expected_satang (ยอดที่แอดมินเห็นตอนเปิดหน้า) + credit (นับเป็นคืนเครดิต)
+ *    → RPC wallet_set คำนวณส่วนต่างเอง และไม่ตั้งทับถ้ายอดจริงเปลี่ยนไปแล้ว
+ * kind/credit refund → wallet_transactions.reason = refund (ประวัติขึ้น "คืนเครดิต")
  */
-export const balanceAdjust = z
-  .object({
-    delta_satang: z
-      .number()
-      .int()
-      .refine((v) => v !== 0 && Math.abs(v) <= 10_000_000, 'จำนวนเงินไม่ถูกต้อง'),
-    kind: z.enum(['adjust', 'refund']).default('adjust'),
-    note: z
-      .string()
-      .trim()
-      .max(300)
-      .optional()
-      .transform((v) => v || undefined),
-  })
-  .refine((d) => d.kind !== 'refund' || d.delta_satang > 0, {
-    message: 'คืนเครดิตต้องเป็นยอดบวก',
-    path: ['delta_satang'],
-  });
+export const balanceAdjust = z.union([
+  z
+    .object({
+      set_satang: z
+        .number()
+        .int()
+        .min(0, 'ยอดเงินติดลบไม่ได้')
+        .max(MAX_SATANG * 10),
+      expected_satang: z.number().int().min(0),
+      credit: z.boolean().default(false),
+      note: optionalNote,
+    })
+    .refine((d) => Math.abs(d.set_satang - d.expected_satang) <= MAX_SATANG, {
+      message: 'ปรับได้ไม่เกิน ฿100,000 ต่อครั้ง',
+      path: ['set_satang'],
+    }),
+  z
+    .object({
+      delta_satang: z
+        .number()
+        .int()
+        .refine((v) => v !== 0 && Math.abs(v) <= MAX_SATANG, 'จำนวนเงินไม่ถูกต้อง'),
+      kind: z.enum(['adjust', 'refund']).default('adjust'),
+      note: optionalNote,
+    })
+    .refine((d) => d.kind !== 'refund' || d.delta_satang > 0, {
+      message: 'คืนเครดิตต้องเป็นยอดบวก',
+      path: ['delta_satang'],
+    }),
+]);

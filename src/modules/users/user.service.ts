@@ -86,21 +86,51 @@ export async function usernameTaken(username: string, exceptId?: string) {
   return (data ?? []).length > 0;
 }
 
+/**
+ * เสนอชื่อผู้ใช้ที่ว่าง 3 ชื่อ จากชื่อที่มีคนใช้แล้ว (เช่น wine → wine_th, wine24, wine_shop)
+ * ทุกชื่อผ่านกติกา usernameRule และเช็กกับฐานข้อมูลในครั้งเดียว
+ */
+async function suggestUsernames(base: string): Promise<string[]> {
+  const stem = base.replace(/_+$/, '').slice(0, 14);
+  const rand = (n: number) =>
+    String(Math.floor(Math.random() * 10 ** n)).padStart(n, '0');
+  const year = String(new Date().getFullYear()).slice(2);
+  const candidates = [
+    ...new Set(
+      [
+        `${stem}_th`,
+        `${stem}${rand(2)}`,
+        `${stem}_${rand(3)}`,
+        `${stem}${year}`,
+        `${stem}_shop`,
+        `${stem}_${rand(4)}`,
+        `${stem}x${rand(2)}`,
+      ].filter((c) => usernameRule.safeParse(c).success),
+    ),
+  ];
+  if (!candidates.length) return [];
+  const { data, error } = await db()
+    .from('profiles')
+    .select('username')
+    .in('username', candidates);
+  if (error) throw error;
+  const used = new Set(
+    (data ?? []).map((r) => (r as { username: string }).username),
+  );
+  return candidates.filter((c) => !used.has(c)).slice(0, 3);
+}
+
 /** unique index ชนกันตอนบันทึกพร้อมกัน → ตอบ 409 แทน 500 */
 export function usernameConflict(error: { code?: string; message?: string }) {
   return (
-    error.code === '23505' ||
-    /profiles_username_key/.test(error.message ?? '')
+    error.code === '23505' || /profiles_username_key/.test(error.message ?? '')
   );
 }
 
 const USERNAME_TAKEN = () =>
   errors.conflict('username_taken', 'ชื่อผู้ใช้นี้มีคนใช้แล้ว');
 const USERNAME_LOCKED = () =>
-  errors.conflict(
-    'username_locked',
-    'ตั้งชื่อผู้ใช้ไปแล้ว เปลี่ยนเองไม่ได้ — ติดต่อแอดมิน',
-  );
+  errors.conflict('username_locked', 'ตั้งชื่อผู้ใช้ไปแล้ว เปลี่ยนเองไม่ได้ — ติดต่อแอดมิน');
 
 const PAID = ['paid', 'processing', 'delivered'];
 
@@ -224,6 +254,57 @@ export const userService = {
     return {
       available: !taken,
       reason: taken ? 'ชื่อผู้ใช้นี้มีคนใช้แล้ว' : null,
+      // ชื่อซ้ำ → เสนอชื่อใกล้เคียงที่ว่างจริง 3 ชื่อ (หน้าสมัครกดเลือกได้)
+      suggestions: taken ? await suggestUsernames(parsed.data) : [],
+    };
+  },
+
+  /**
+   * POST /auth/login-username — เข้าสู่ระบบด้วยชื่อผู้ใช้ (หน้าเว็บ login-form.tsx → server action loginWithUsername)
+   * หาอีเมลจากชื่อผู้ใช้ฝั่ง API เท่านั้น (ไม่ส่งอีเมลกลับไป กันคนเดาอีเมลจากชื่อ)
+   * ตรวจรหัสด้วย client แยกตัว (แบบ changePassword) แล้วคืน token ให้หน้าเว็บตั้ง session เป็นคุกกี้ httpOnly
+   * ผิดทุกกรณีตอบข้อความเดียวกัน (ไม่บอกว่ามีชื่อนี้ไหม) · จำกัดครั้งต่อ IP และต่อชื่อ กันสุ่มรหัส
+   */
+  async loginWithUsername(input: unknown, ip: string) {
+    const ipLimit = await rateLimit('api', `login-ip:${ip}`);
+    if (!ipLimit.ok) throw errors.tooMany(ipLimit.retryAfterSeconds);
+    const { username, password } = z
+      .object({
+        username: z.string().trim().toLowerCase().min(1).max(40),
+        password: z.string().min(1).max(72),
+      })
+      .parse(input);
+    const userLimit = await rateLimit('auth', `login-user:${username}`);
+    if (!userLimit.ok) throw errors.tooMany(userLimit.retryAfterSeconds);
+    const invalid = () =>
+      new AppError(401, 'invalid_login', 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+    const { data: profile, error } = await db()
+      .from('profiles')
+      .select('email')
+      .eq('username', username)
+      .maybeSingle();
+    if (error) throw error;
+    const email = (profile as { email: string | null } | null)?.email;
+    if (!email) throw invalid();
+    const res = await createAdminClient().auth.signInWithPassword({
+      email,
+      password,
+    });
+    if (res.error || !res.data.session) {
+      const msg = res.error?.message ?? '';
+      if (/email not confirmed/i.test(msg))
+        throw new AppError(
+          403,
+          'email_not_confirmed',
+          'กรุณายืนยันอีเมลก่อนเข้าสู่ระบบ',
+        );
+      if (/banned/i.test(msg))
+        throw new AppError(403, 'banned', 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อร้าน');
+      throw invalid();
+    }
+    return {
+      access_token: res.data.session.access_token,
+      refresh_token: res.data.session.refresh_token,
     };
   },
 
@@ -252,8 +333,7 @@ export const userService = {
     const limit = await rateLimit('auth', `password:${a.userId}`);
     if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
     const data = passwordChange.parse(input);
-    if (!a.email)
-      throw errors.unprocessable('no_email', 'บัญชีนี้ไม่มีอีเมล');
+    if (!a.email) throw errors.unprocessable('no_email', 'บัญชีนี้ไม่มีอีเมล');
     const check = await createAdminClient().auth.signInWithPassword({
       email: a.email,
       password: data.current_password,

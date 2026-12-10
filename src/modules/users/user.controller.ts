@@ -46,9 +46,7 @@ r.post(
 r.post('/password', async (c) =>
   userService.changePassword(await c.actor(), await c.body()),
 );
-r.get('/profile/history', async (c) =>
-  userService.myHistory(await c.actor()),
-);
+r.get('/profile/history', async (c) => userService.myHistory(await c.actor()));
 r.get('/coupons', async (c) => couponService.mine(await c.actor()));
 r.get('/subscriptions', async (c) =>
   subscriptionService.listMine(await c.actor()),
@@ -69,4 +67,10 @@ pub.get('/username-available', async (c) =>
   userService.usernameAvailable(c.query, c.ip),
 );
 
-export const userController = [...r.list, ...pub.list];
+/** สาธารณะ: เข้าสู่ระบบด้วยชื่อผู้ใช้ (หน้า /login → server action loginWithUsername) */
+const auth = routes('/auth');
+auth.post('/login-username', async (c) =>
+  userService.loginWithUsername(await c.body(), c.ip),
+);
+
+export const userController = [...r.list, ...pub.list, ...auth.list];

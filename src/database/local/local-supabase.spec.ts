@@ -997,6 +997,133 @@ describe('local supabase', () => {
     expect(kindList.body!.data).toEqual([]);
   });
 
+  it('username rules v2 + suggestions + login with username + set balance', async () => {
+    // กติกาใหม่: ขึ้นต้นตัวอักษร · ห้าม _ หัว/ท้าย/ติดกัน · ห้ามคำต้องห้ามปนในชื่อ
+    for (const bad of [
+      '_abc',
+      'abc_',
+      'a__bc',
+      '1abc',
+      'my_admin',
+      'varinz_shop',
+    ]) {
+      const r = await call('GET', `/users/username-available?username=${bad}`);
+      expect(r.body!.data, bad).toMatchObject({ available: false });
+    }
+    const su = await browser().auth.signUp({
+      email: 'un-login@test.local',
+      password: 'login-pass-1',
+      options: { data: { display_name: 'U', username: 'mint_u' } },
+    });
+    expect(su.error).toBeNull();
+    // ชื่อต้องห้ามตอนสมัคร → trigger ปล่อยว่าง (สมัครไม่ล้ม)
+    const su2 = await browser().auth.signUp({
+      email: 'un-bad@test.local',
+      password: 'login-pass-1',
+      options: { data: { display_name: 'X', username: 'shop_admin' } },
+    });
+    expect(su2.error).toBeNull();
+    const badTok = (
+      await browser().auth.signInWithPassword({
+        email: 'un-bad@test.local',
+        password: 'login-pass-1',
+      })
+    ).data.session!.access_token;
+    expect((await call('GET', '/me/profile', badTok)).body!.data).toMatchObject(
+      {
+        username: null,
+      },
+    );
+
+    // ชื่อซ้ำ → เสนอ 3 ชื่อที่ว่างจริงและผ่านกติกา
+    const taken = (
+      await call('GET', '/users/username-available?username=mint_u')
+    ).body!.data as { available: boolean; suggestions: string[] };
+    expect(taken.available).toBe(false);
+    expect(taken.suggestions).toHaveLength(3);
+    for (const name of taken.suggestions)
+      expect(
+        (await call('GET', `/users/username-available?username=${name}`)).body!
+          .data,
+        name,
+      ).toMatchObject({ available: true });
+
+    // เข้าสู่ระบบด้วยชื่อผู้ใช้ (ตัวพิมพ์ใหญ่ได้) → ได้ session ของบัญชีนั้น
+    const ok = await call('POST', '/auth/login-username', undefined, {
+      username: 'MINT_U',
+      password: 'login-pass-1',
+    });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const login = ok.body!.data as {
+      access_token: string;
+      refresh_token: string;
+      email?: string;
+    };
+    expect(login.refresh_token).toBeTruthy();
+    expect(login.email).toBeUndefined(); // ไม่ส่งอีเมลกลับ
+    expect(
+      (await call('GET', '/me/profile', login.access_token)).body!.data,
+    ).toMatchObject({
+      username: 'mint_u',
+    });
+    // รหัสผิด / ไม่มีชื่อนี้ → 401 ข้อความเดียวกัน (ไม่บอกว่ามีชื่อไหม)
+    const wrong = await call('POST', '/auth/login-username', undefined, {
+      username: 'mint_u',
+      password: 'wrong-pass-1',
+    });
+    const ghost = await call('POST', '/auth/login-username', undefined, {
+      username: 'ghost_user',
+      password: 'wrong-pass-1',
+    });
+    expect(wrong.status).toBe(401);
+    expect(ghost.status).toBe(401);
+    expect(wrong.body!.error!.message).toBe(ghost.body!.error!.message);
+
+    // ตั้งยอดเงินใหม่ (หลังบ้าน): เพิ่ม → หัก → ยอดเปลี่ยนระหว่างแก้ = 409 → เท่าเดิม = 422 → ติดลบ = 400
+    const uid = (await call('GET', '/me/profile', login.access_token)).body!
+      .data as {
+      id: string;
+    };
+    const setBal = (body: Record<string, unknown>) =>
+      call('POST', `/admin/customers/${uid.id}/balance`, adminToken, body);
+    const up = await setBal({
+      set_satang: 15000,
+      expected_satang: 0,
+      credit: true,
+    });
+    expect(up.status, JSON.stringify(up.body)).toBe(200);
+    expect(up.body!.data).toMatchObject({ balance_satang: 15000 });
+    const down = await setBal({ set_satang: 5000, expected_satang: 15000 });
+    expect(down.body!.data).toMatchObject({ balance_satang: 5000 });
+    const stale = await setBal({ set_satang: 9000, expected_satang: 15000 });
+    expect(stale.status).toBe(409);
+    expect(stale.body!.error!.code).toBe('balance_changed');
+    expect(
+      (await setBal({ set_satang: 5000, expected_satang: 5000 })).status,
+    ).toBe(422);
+    expect(
+      (await setBal({ set_satang: -1, expected_satang: 5000 })).status,
+    ).toBe(400);
+    // คืนเครดิตตอนลดยอด → ไม่ได้
+    expect(
+      (await setBal({ set_satang: 1000, expected_satang: 5000, credit: true }))
+        .status,
+    ).toBe(422);
+    const ledger = (
+      await call('GET', `/admin/customers/${uid.id}/wallet`, adminToken)
+    ).body!.data as {
+      reason: string;
+      delta_satang: number;
+      balance_after: number;
+    }[];
+    expect(
+      ledger.map((t) => [t.reason, t.delta_satang, t.balance_after]),
+    ).toEqual([
+      ['adjust', -10000, 5000],
+      ['refund', 15000, 15000],
+    ]);
+  });
+
   it('wallet: top up with a slip → admin approves → pay an order from the balance', async () => {
     const b = browser();
     const su = await b.auth.signUp({

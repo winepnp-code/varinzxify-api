@@ -6,7 +6,12 @@ import { z } from 'zod';
  * แก้ไฟล์นี้แล้วคัดลอกไป varinzxify-client/src/lib/validators/profile.ts
  */
 
-/** ชื่อที่ห้ามใช้เป็นชื่อผู้ใช้ — ต้องตรงกับ username_ok() ใน migration 20261230000000_profile_v2.sql */
+/**
+ * ชื่อผู้ใช้ (ตั้งตอนสมัคร ลูกค้าเปลี่ยนเองไม่ได้ · ใช้เข้าสู่ระบบแทนอีเมลได้)
+ * ต้องตรงกับ username_ok() ใน migration 20261231000100_username_rules.sql
+ */
+
+/** คำสงวน — ห้ามใช้ทั้งชื่อตรงตัว */
 export const RESERVED_USERNAMES = [
   'admin',
   'administrator',
@@ -25,17 +30,62 @@ export const RESERVED_USERNAMES = [
   'account',
   'login',
   'register',
+  'logout',
+  'signup',
+  'shop',
+  'store',
+  'api',
+  'www',
+  'mail',
+  'security',
+  'billing',
+  'payment',
+  'wallet',
+  'test',
 ];
 
-/** ชื่อผู้ใช้: a-z 0-9 _ ยาว 4–20 ตัว (ตั้งครั้งเดียว ลูกค้าเปลี่ยนเองไม่ได้) */
+/** คำต้องห้ามแบบ "มีปนอยู่ในชื่อ" — กันชื่อปลอมเป็นร้าน/ทีมงาน เช่น varinz_admin, support01 */
+export const BANNED_USERNAME_PARTS = [
+  'admin',
+  'varinz',
+  'official',
+  'support',
+  'staff',
+  'moderator',
+  'system',
+  'root',
+];
+
+/** กติกาชื่อผู้ใช้ทีละข้อ — หน้าสมัครใช้แสดง ✓/✗ แบบสด (register-form.tsx) */
+export const USERNAME_RULES: { label: string; ok: (v: string) => boolean }[] = [
+  { label: 'ยาว 4–20 ตัว', ok: (v) => v.length >= 4 && v.length <= 20 },
+  {
+    label: 'ใช้ได้เฉพาะ a-z, 0-9 และ _',
+    ok: (v) => /^[a-z0-9_]*$/.test(v) && v.length > 0,
+  },
+  { label: 'ขึ้นต้นด้วยตัวอักษร a-z', ok: (v) => /^[a-z]/.test(v) },
+  {
+    label: 'ห้ามขึ้นต้น/ลงท้ายด้วย _ หรือมี __ ติดกัน',
+    ok: (v) => v.length > 0 && !/^_|_$|__/.test(v),
+  },
+  {
+    label: 'ไม่ใช่คำสงวน และไม่มีคำต้องห้ามปนอยู่',
+    ok: (v) =>
+      v.length > 0 &&
+      !RESERVED_USERNAMES.includes(v) &&
+      !BANNED_USERNAME_PARTS.some((p) => v.includes(p)),
+  },
+];
+
+/** ชื่อผู้ใช้: ผ่านกติกาทุกข้อใน USERNAME_RULES (ข้อความ error = ข้อแรกที่ไม่ผ่าน) */
 export const usernameRule = z
   .string()
   .trim()
   .toLowerCase()
-  .min(4, 'ชื่อผู้ใช้อย่างน้อย 4 ตัว')
-  .max(20, 'ชื่อผู้ใช้ไม่เกิน 20 ตัว')
-  .regex(/^[a-z0-9_]+$/, 'ใช้ได้เฉพาะ a-z, 0-9 และ _')
-  .refine((v) => !RESERVED_USERNAMES.includes(v), 'ชื่อนี้ใช้ไม่ได้');
+  .superRefine((v, ctx) => {
+    const bad = USERNAME_RULES.find((r) => !r.ok(v));
+    if (bad) ctx.addIssue({ code: 'custom', message: bad.label });
+  });
 
 /** ช่องว่าง "" = ลบค่า (null) */
 const optionalText = (max: number) =>
@@ -97,10 +147,7 @@ export const profileSelfUpdate = z
     /** รูปโปรไฟล์ใน bucket avatars: <user_id>/<uuid>.webp (API ตรวจว่าเป็นโฟลเดอร์ของผู้เรียก) */
     avatar_path: z
       .string()
-      .regex(
-        /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(webp|png|jpg)$/,
-        'ไฟล์รูปไม่ถูกต้อง',
-      )
+      .regex(/^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(webp|png|jpg)$/, 'ไฟล์รูปไม่ถูกต้อง')
       .nullish()
       .transform((v) => v ?? null),
   })

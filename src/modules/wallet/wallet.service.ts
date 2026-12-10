@@ -172,6 +172,19 @@ export const walletService = {
   async adjust(actor: Actor | null, userId: string, input: unknown) {
     const a = requirePermission(actor, 'customers.manage');
     const data = balanceAdjust.parse(input);
+    // แบบตั้งยอดใหม่ (หน้าลูกค้า balance-editor.tsx) → wallet_set คำนวณส่วนต่าง + กันยอดชนกัน
+    if ('set_satang' in data) {
+      const balance = (await rpc('wallet_set', {
+        p_user: userId,
+        p_target: data.set_satang,
+        p_expected: data.expected_satang,
+        p_reason: data.credit ? 'refund' : 'adjust',
+        p_note: data.note ?? null,
+        p_actor: a.userId,
+      })) as number;
+      return { balance_satang: Number(balance) };
+    }
+    // แบบเพิ่ม/หักเป็นส่วนต่าง (แบบเดิม)
     const balance = (await rpc('wallet_apply', {
       p_user: userId,
       p_delta: data.delta_satang,
