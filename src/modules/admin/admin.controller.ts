@@ -66,6 +66,13 @@ r.get('/sales-series', async (c) =>
     Math.min(Math.max(Number(c.query.days) || 14, 1), 90),
   ),
 );
+// สัดส่วนยอดขาย (กราฟวงกลม Dashboard) → adminService.salesMix
+r.get('/sales-mix', async (c) =>
+  adminService.salesMix(
+    await c.actor(),
+    Math.min(Math.max(Number(c.query.days) || 30, 1), 90),
+  ),
+);
 r.get('/reports', async (c) =>
   opsService.salesReport(await c.actor(), c.query),
 );
@@ -496,11 +503,17 @@ r.delete(
 
 // อีเมลถึงลูกค้า: สถานะช่องทาง + ส่งอีเมลทดสอบ (email-admin.service.ts → shared/mail/email.service.ts)
 r.get('/email', async (c) => emailAdminService.status(await c.actor()));
-r.post('/email/test', async (c) => emailAdminService.test(await c.actor(), await c.body()), { rate: 'write' });
+r.post(
+  '/email/test',
+  async (c) => emailAdminService.test(await c.actor(), await c.body()),
+  { rate: 'write' },
+);
 // พื้นที่เก็บข้อมูล: ใช้ไป/เหลือ/เพดาน (storage.service.ts ← DB storage_usage() · เพดาน env SITE_STORAGE_LIMIT_MB)
 r.get('/storage', async (c) => storageService.usage(await c.actor()));
 // ลบสลิป/ประวัติเก่า: ดูยอดที่จะลบ + ลบตอนนี้ (retention.service.ts ← DB retention_slips / retention_logs)
 r.get('/retention', async (c) => retentionService.status(await c.actor()));
-r.post('/retention/run', async (c) => retentionService.run(await c.actor()), { rate: 'write' });
+r.post('/retention/run', async (c) => retentionService.run(await c.actor()), {
+  rate: 'write',
+});
 
 export const adminController = r.list;

@@ -6,6 +6,7 @@ import {
   unwrap,
 } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
+import { dailySeries, mixBy } from './dashboard-math';
 
 export interface DashboardStats {
   sales_satang: number;
@@ -16,6 +17,17 @@ export interface DashboardStats {
   open_claims: number;
   low_stock: number;
 }
+
+/** แถว order_items + ประเภทสินค้า (select ซ้อนอาจได้ object หรือ array) ← salesMix */
+type ItemRow = {
+  order_id: string;
+  quantity: number;
+  unit_price_satang: number;
+  variant: Many<{ product: Many<{ kind: string }> }>;
+};
+type Many<T> = T | T[] | null;
+const one = <T>(v: Many<T> | undefined): T | null =>
+  Array.isArray(v) ? (v[0] ?? null) : (v ?? null);
 
 export const adminService = {
   async dashboard(actor: Actor | null, day?: string): Promise<DashboardStats> {
@@ -33,6 +45,7 @@ export const adminService = {
     };
   },
 
+  /** ยอดขาย + จำนวนออเดอร์รายวัน (ครบทุกวัน วันที่ไม่มียอด = 0) → Dashboard กราฟแท่ง/กราฟคลื่น */
   async salesSeries(actor: Actor | null, days = 14) {
     requirePermission(actor, 'reports.read');
     const since = new Date(Date.now() - days * 86_400_000).toISOString();
@@ -44,16 +57,67 @@ export const adminService = {
         .eq('is_test', false)
         .not('paid_at', 'is', null),
     ) as { amount_satang: number; paid_at: string }[];
-    const byDay = new Map<string, number>();
-    for (const r of rows) {
-      const d = new Date(r.paid_at).toLocaleDateString('sv-SE', {
-        timeZone: 'Asia/Bangkok',
-      });
-      byDay.set(d, (byDay.get(d) ?? 0) + r.amount_satang);
-    }
-    return [...byDay.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, sales_satang]) => ({ date, sales_satang }));
+    return dailySeries(rows, days);
+  },
+
+  /**
+   * สัดส่วนยอดขาย N วัน (กราฟวงกลม Dashboard) ← GET /admin/sales-mix?days=
+   * by_payment = ตามวิธีชำระเงิน · by_kind = ตามประเภทสินค้า (app/game/font/...) · ออเดอร์สมาชิก = membership
+   * นับเฉพาะออเดอร์ที่ชำระแล้วและไม่ใช่ออเดอร์ทดสอบ
+   */
+  async salesMix(actor: Actor | null, days = 30) {
+    requirePermission(actor, 'reports.read');
+    const since = new Date(Date.now() - days * 86_400_000).toISOString();
+    const orders = unwrap(
+      await db()
+        .from('orders')
+        .select('id, kind, amount_satang, payment_method')
+        .gte('paid_at', since)
+        .eq('is_test', false)
+        .not('paid_at', 'is', null),
+    ) as {
+      id: string;
+      kind: string;
+      amount_satang: number;
+      payment_method: string;
+    }[];
+    const by_payment = mixBy(
+      orders.map((o) => ({
+        key: o.payment_method,
+        sales_satang: o.amount_satang,
+        order_id: o.id,
+      })),
+    );
+    // ออเดอร์สินค้า: แยกตามประเภทสินค้าของแต่ละรายการ (ยอดก่อนส่วนลด) · ออเดอร์สมาชิก = membership
+    const purchase = orders.filter((o) => o.kind !== 'membership');
+    const items = purchase.length
+      ? (unwrap(
+          await db()
+            .from('order_items')
+            .select(
+              'order_id, quantity, unit_price_satang, variant:product_variants(product:products(kind))',
+            )
+            .in(
+              'order_id',
+              purchase.map((o) => o.id),
+            ),
+        ) as unknown as ItemRow[])
+      : [];
+    const by_kind = mixBy([
+      ...items.map((i) => ({
+        key: one(one(i.variant)?.product)?.kind ?? 'app',
+        sales_satang: i.quantity * i.unit_price_satang,
+        order_id: i.order_id,
+      })),
+      ...orders
+        .filter((o) => o.kind === 'membership')
+        .map((o) => ({
+          key: 'membership',
+          sales_satang: o.amount_satang,
+          order_id: o.id,
+        })),
+    ]);
+    return { days, by_payment, by_kind };
   },
 
   async auditLogs(actor: Actor | null, params: Record<string, unknown>) {
