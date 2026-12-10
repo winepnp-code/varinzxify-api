@@ -3762,6 +3762,44 @@ describe('local supabase', () => {
     await database.query("select public.wallet_apply($1, 5000, 'topup')", [userId]);
     expect((await events('topup')).length).toBe(beforeTopup + 2);
 
+    // คิว outbox รวมข้อความ Telegram ที่รอเป็นก้อนเดียว (กันโดน Telegram จำกัด ~20 ข้อความ/นาที)
+    const { outboxHandlers, runOutbox } = await import('../../modules/premium/premium.outbox');
+    const original = outboxHandlers.telegram!;
+    const pendingIds = async () =>
+      (
+        await database.query<{ id: number }>(
+          "select id from public.outbox where kind = 'telegram' and status = 'pending' and next_at <= now()",
+        )
+      ).rows.map((r) => r.id);
+    try {
+      // ส่งไม่ผ่าน → ทุกงานในก้อนกลับไปรอลองใหม่ (ไม่หาย)
+      const before = await pendingIds();
+      expect(before.length).toBeGreaterThanOrEqual(4);
+      outboxHandlers.telegram = async () => {
+        throw new Error('Telegram: Too Many Requests');
+      };
+      await runOutbox({ limit: 200 });
+      const { rows: retry } = await database.query<{ n: string }>(
+        "select count(*) as n from public.outbox where id = any($1) and status = 'pending' and attempts = 1 and last_error like 'Telegram:%'",
+        [before],
+      );
+      expect(Number(retry[0]!.n)).toBe(before.length);
+
+      // ส่งผ่าน → ส่งครั้งเดียว ได้ครบทุกข้อความ เรียงตามลำดับ
+      await database.query("update public.outbox set next_at = now() where id = any($1)", [before]);
+      const sent: string[] = [];
+      outboxHandlers.telegram = async (job) => {
+        sent.push(String(job.payload?.text ?? ''));
+      };
+      await runOutbox({ limit: 200 });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain('📥 สลิปเติมเงินรอตรวจ · ฿1,500.00\n\n💰 เติมเงินเข้าแล้ว · ฿1,500.00');
+      expect(sent[0]).toContain('🧾 ลูกค้าแก้คำขอใบกำกับภาษีแล้ว รอตรวจ');
+      expect(await pendingIds()).toEqual([]);
+    } finally {
+      outboxHandlers.telegram = original;
+    }
+
     await database.query("update public.tax_requests set status = 'cancelled' where id = $1", [tr[0]!.id]);
     await database.query(
       `update public.store_settings set value = value || '{"enabled": false, "on_topup": true}'::jsonb where key = 'telegram'`,

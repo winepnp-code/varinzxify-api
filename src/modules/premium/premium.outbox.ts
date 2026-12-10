@@ -57,9 +57,12 @@ export async function runOutbox(opts: { limit?: number; ref?: string } = {}) {
     p_ref: opts.ref ?? null,
   });
   if (error) throw error;
-  let done = 0;
-  let failed = 0;
-  for (const job of (data ?? []) as OutboxJob[]) {
+  const jobs = (data ?? []) as OutboxJob[];
+  // Telegram: รวมข้อความที่รอในรอบนี้เป็นก้อนเดียว (Telegram จำกัด ~20 ข้อความ/นาที/กลุ่ม — ส่งทีละอันแล้วโดนปฏิเสธ)
+  const tg = await sendTelegramBatch(jobs.filter((j) => j.kind === 'telegram'));
+  let done = tg.done;
+  let failed = tg.failed;
+  for (const job of jobs.filter((j) => j.kind !== 'telegram')) {
     let message: string | null = null;
     try {
       const handler = outboxHandlers[job.kind];
@@ -73,6 +76,46 @@ export async function runOutbox(opts: { limit?: number; ref?: string } = {}) {
       logger.warn('outbox.failed', { id: job.id, kind: job.kind, ref: job.ref_id, attempts: job.attempts });
     }
     await db().rpc('outbox_finish', { p_id: job.id, p_error: message });
+  }
+  return { done, failed };
+}
+
+/** ข้อความต่อก้อน (Telegram รับได้ 4096 ตัวอักษร เผื่อไว้) */
+const TELEGRAM_CHUNK = 3800;
+
+/**
+ * ส่งงาน Telegram หลายงานรวมเป็นข้อความน้อยที่สุด (คั่นด้วยบรรทัดว่าง เรียงตามลำดับที่เกิด)
+ * ก้อนไหนส่งสำเร็จ = งานในก้อนนั้นเสร็จทั้งหมด · ล้มเหลว = งานในก้อนนั้นลองใหม่ตามรอบปกติ
+ * เรียกจาก: runOutbox ด้านบน
+ */
+async function sendTelegramBatch(jobs: OutboxJob[]) {
+  const chunks: OutboxJob[][] = [];
+  let size = 0;
+  for (const job of [...jobs].sort((a, b) => a.id - b.id)) {
+    const len = String(job.payload?.text ?? '').length + 2;
+    if (!chunks.length || size + len > TELEGRAM_CHUNK) {
+      chunks.push([]);
+      size = 0;
+    }
+    chunks.at(-1)!.push(job);
+    size += len;
+  }
+  let done = 0;
+  let failed = 0;
+  for (const chunk of chunks) {
+    let message: string | null = null;
+    try {
+      await outboxHandlers.telegram!({
+        ...chunk[0]!,
+        payload: { text: chunk.map((j) => String(j.payload?.text ?? '')).join('\n\n') },
+      });
+      done += chunk.length;
+    } catch (err) {
+      failed += chunk.length;
+      message = err instanceof Error ? err.message : String(err);
+      logger.warn('outbox.failed', { kind: 'telegram', ids: chunk.map((j) => j.id), attempts: chunk[0]!.attempts });
+    }
+    for (const job of chunk) await db().rpc('outbox_finish', { p_id: job.id, p_error: message });
   }
   return { done, failed };
 }
