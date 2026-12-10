@@ -994,6 +994,55 @@ describe('local supabase', () => {
     expect(pub.variants.map((v) => v.id)).not.toContain(detail.variants[0]!.id);
   });
 
+  it('products: icon / app logo is saved, shown on the card and validated', async () => {
+    const cats = (await call('GET', '/categories')).body!.data as {
+      id: string;
+    }[];
+    const base = {
+      category_id: cats[0]!.id,
+      slug: 'icon-product',
+      name: 'สินค้ามีโลโก้',
+      status: 'active',
+      variants: [VARIANT],
+    };
+    // ชื่อไอคอนผิดรูปแบบ (ไม่ใช่ชื่อจากชุดไอคอน) → 400
+    expect(
+      (
+        await call('POST', '/admin/products', adminToken, {
+          ...base,
+          icon: '<script>',
+        })
+      ).status,
+    ).toBe(400);
+    const created = await call('POST', '/admin/products', adminToken, {
+      ...base,
+      icon: 'brand:netflix',
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const id = (created.body!.data as { id: string }).id;
+    const pub = (await call('GET', '/products/icon-product')).body!.data as {
+      icon: string | null;
+      category: { icon?: string | null } | null;
+    };
+    expect(pub.icon).toBe('brand:netflix');
+    expect(pub.category).toHaveProperty('icon');
+    const list = (await call('GET', '/products?q=สินค้ามีโลโก้')).body!
+      .data as { slug: string; icon: string | null }[];
+    expect(list.find((p) => p.slug === 'icon-product')?.icon).toBe(
+      'brand:netflix',
+    );
+    // ส่งค่าว่าง = เอาไอคอนออก (ใช้ไอคอนหมวดแทน)
+    const cleared = await call('PATCH', `/admin/products/${id}`, adminToken, {
+      ...base,
+      icon: '',
+    });
+    expect(cleared.status, JSON.stringify(cleared.body)).toBe(200);
+    const after = (await call('GET', '/products/icon-product')).body!.data as {
+      icon: string | null;
+    };
+    expect(after.icon).toBeNull();
+  });
+
   it('categories: hide / show from the list switch hides the category and its products', async () => {
     const cats = (await call('GET', '/categories')).body!.data as {
       id: string;

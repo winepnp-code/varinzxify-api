@@ -12,8 +12,8 @@ import type {
   ProductListItem,
 } from './types/product.type';
 
-const LIST_COLUMNS = `id, slug, name, short_description, kind, status, rating_avg, rating_count, sold_count, is_featured, created_at,
-  category:categories(slug, name),
+const LIST_COLUMNS = `id, slug, name, short_description, icon, kind, status, rating_avg, rating_count, sold_count, is_featured, created_at,
+  category:categories(slug, name, icon),
   images:product_images(storage_path, alt, width, height, sort),
   variants:product_variants(id, sale_price_satang, original_price_satang, active, sale_type)`;
 
@@ -160,7 +160,7 @@ export const productRepository = {
     const { data, error } = await db()
       .from('products')
       .select(
-        `*, category:categories(slug, name),
+        `*, category:categories(slug, name, icon),
         images:product_images(storage_path, alt, width, height, sort),
         variants:product_variants(id, product_id, code, name, account_type, duration_days, original_price_satang, sale_price_satang,
           delivery_mode, stock_counter, low_stock_threshold, devices, warranty, warranty_days, renewable, active, sort,

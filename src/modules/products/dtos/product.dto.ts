@@ -102,6 +102,10 @@ export const productUpsert = z.object({
   name: z.string().trim().min(1).max(120),
   short_description: z.string().trim().max(160).nullish(),
   description: z.string().trim().max(10_000).nullish(),
+  // ไอคอน/โลโก้แอป (ชื่อจากชุดไอคอนหน้าเว็บ components/ui/app-icon.tsx) · ว่าง = ใช้ไอคอนหมวด
+  icon: z
+    .union([z.literal('').transform(() => null), z.string().trim().regex(/^(brand:)?[a-z0-9-]{1,32}$/)])
+    .nullish(),
   kind: z.enum(PRODUCT_KINDS).default('app'), // app/game/font → กำหนดว่าสินค้าไปโผล่ช่องทางขายไหน (channels/channel.registry.ts)
   requires_uid: z.boolean().default(false),
   status: z

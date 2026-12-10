@@ -7,12 +7,16 @@ export interface ProductImage {
   height: number | null;
 }
 
+/** หมวดของสินค้า (icon = ไอคอนหมวด ใช้แทนเมื่อสินค้าไม่มีรูป/ไอคอน) */
+export type ProductCategoryRef = { slug: string; name: string; icon?: string | null } | null;
+
 export interface ProductListItem extends Pick<
   Product,
   | 'id'
   | 'slug'
   | 'name'
   | 'short_description'
+  | 'icon'
   | 'kind'
   | 'status'
   | 'rating_avg'
@@ -21,7 +25,7 @@ export interface ProductListItem extends Pick<
   | 'is_featured'
   | 'created_at'
 > {
-  category: { slug: string; name: string } | null;
+  category: ProductCategoryRef;
   image: ProductImage | null;
   /** ราคาเริ่มต้น (แพ็กเกจที่ถูกที่สุด) */
   from_price_satang: number | null;
@@ -33,7 +37,7 @@ export interface ProductListItem extends Pick<
 }
 
 export interface ProductDetail extends Product {
-  category: { slug: string; name: string } | null;
+  category: ProductCategoryRef;
   images: ProductImage[];
   /** clearance = แพ็กเกจนี้ระบบดันขายอยู่ (ราคา sale_price ลดแล้ว ราคาเดิมอยู่ใน original_price) */
   variants: (ProductVariant & {

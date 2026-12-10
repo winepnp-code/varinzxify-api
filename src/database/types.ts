@@ -67,6 +67,8 @@ export interface Product {
   short_description: string | null;
   description: string | null;
   image_path: string | null;
+  /** ไอคอน/โลโก้แอป เช่น brand:netflix (migration 20261225000000_product_icon) */
+  icon: string | null;
   kind: ProductKind;
   requires_uid: boolean;
   status: ProductStatus;
