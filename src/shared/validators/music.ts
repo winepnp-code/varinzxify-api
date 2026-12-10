@@ -1,6 +1,6 @@
 /**
  * กล่องเพลงประจำร้าน: แปลงลิงก์ YouTube → รหัสวิดีโอ และเลือกเพลงตามเทศกาล
- * ใช้ที่: หลังบ้าน music-editor.tsx (วางลิงก์) · หน้าเว็บ components/layout/music-box.tsx (เลือกเพลงวันนี้)
+ * ใช้ที่: หลังบ้าน music-editor.tsx (วางลิงก์) · หน้าเว็บ components/music/ (เลือกเพลงวันนี้ + รูปปก)
  * API ตรวจรหัสซ้ำอีกชั้นใน settingSchemas.music (modules/settings/dtos/settings.dto.ts)
  */
 
@@ -29,6 +29,28 @@ export function parseYoutubeId(input: string): string | null {
     else if (['shorts', 'embed', 'live', 'v'].includes(kind ?? '')) id = value;
   }
   return id && YOUTUBE_ID.test(id) ? id : null;
+}
+
+/**
+ * ลิงก์รูปปกแผ่นเสียง → URL รูปที่แสดงได้
+ * ลิงก์แชร์ Google Drive (/file/d/ID/…, open?id=ID, uc?id=ID) → ภาพย่อของ Drive · ลิงก์ https อื่นคืนค่าเดิม · ผิดรูป → null
+ */
+export function parseImageLink(input: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:') return null;
+  if (url.hostname === 'drive.google.com') {
+    const id =
+      url.pathname.match(/\/file\/d\/([A-Za-z0-9_-]{10,})/)?.[1] ??
+      url.searchParams.get('id');
+    if (!id || !/^[A-Za-z0-9_-]{10,}$/.test(id)) return null;
+    return `https://drive.google.com/thumbnail?id=${id}&sz=w256`;
+  }
+  return url.href;
 }
 
 /** เพลงหนึ่งเพลง (ตรงกับ MusicTrack ใน settings.type.ts) */

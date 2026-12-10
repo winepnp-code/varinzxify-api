@@ -222,22 +222,70 @@
 
 ---
 
-## 4. Music Studio (เพลงประจำร้าน) ✅
+## 4. Music Studio (เพลงประจำร้าน) ✅ v2 (หลายแบบ)
 
-**กติกา**: ใช้ **YouTube IFrame Player API ตามข้อกำหนดของ YouTube** — **ไม่ซ่อน player** (แสดงกล่องเล็กพร้อมวิดีโอ/ปก) ไม่ดึงเสียงอย่างเดียว · **เริ่มเล่นเอง (เจ้าของสั่ง)**: ลองเล่นมีเสียงทันทีที่เปิดหน้า ถ้าเบราว์เซอร์บล็อก autoplay จะเริ่มเล่นเมื่อลูกค้าแตะ/คลิก/กดปุ่มครั้งแรกที่ใดก็ได้ · ลูกค้ากดหยุดเองได้ และจำไว้ในเครื่อง (`localStorage`) รอบหน้าจะไม่เล่นเองจนกว่าจะกดเล่น · แสดงเฉพาะหน้าร้าน: mount ใน `(main)/layout.tsx` เปลี่ยนหน้าในร้านแล้วเพลงไม่เริ่มใหม่ (ไม่แสดงในหลังบ้าน)
+**กติกา**
+- ใช้ **YouTube IFrame Player API ตามข้อกำหนดของ YouTube**:
+  - **ห้ามซ่อน player ตอนเล่น** ไม่ดึงเสียงอย่างเดียว
+  - ปกติแสดงเป็นปุ่มเล็ก → ตอนเล่น วิดีโอ ~200px เด้งขึ้นเหนือปุ่ม (`video-popup.tsx`)
+  - ปิดวิดีโอ = หยุดเพลง
+- **เริ่มเล่นเอง (เจ้าของสั่ง)** ตั้งได้ด้วย `autoplay`:
+  - ลองเล่นมีเสียงทันที
+  - เบราว์เซอร์บล็อก → เล่นปิดเสียงแล้วเปิดเสียงเมื่อลูกค้าแตะ/คลิก/กดปุ่มครั้งแรก
+- ลูกค้ากดหยุด → จำใน `localStorage` รอบหน้าไม่เล่นเอง
+- **แสดงเฉพาะหน้าร้าน**: mount ใน `(main)/layout.tsx` เปลี่ยนหน้าในร้านแล้วเพลงไม่เริ่มใหม่
 
-**ค่าตั้ง (setting key ใหม่ `music`, public)**:
+**งบความเร็ว (ห้ามทำให้แย่ลง)**
+- ตอนเปิดหน้าไม่แสดงกล่องและไม่โหลด YouTube
+- หน้าโหลดเสร็จ + เครื่องว่าง (~1–1.5 วิ) → ปุ่มขึ้นพร้อมตัวโหลด → โหลด YouTube (~0.5–1 MB)
+- `autoplay: false` หรือลูกค้าเคยกดหยุด = ไม่โหลด YouTube จนกว่าจะกดปุ่ม
+- แต่ละแบบกล่องแยก chunk (~1 KB gzip) โหลดเฉพาะแบบที่เลือก
+- แอนิเมชัน CSS ล้วน (transform/opacity):
+  - หยุดเมื่อแท็บถูกซ่อน และเมื่อ `ui.motion = off`
+  - ปิดตาม `prefers-reduced-motion`
+
+**ค่าตั้ง (setting key `music`, public)** — migration `20261226000000`, `20261227000000`
 ```jsonc
-{ "enabled": false, "position": "bottom-left|bottom-right", "default_volume": 25, "loop": true, "shuffle": false,
+{ "enabled": false, "style": "vinyl|pill|note|card", "autoplay": true,
+  "position": "bottom-left|bottom-right", "default_volume": 25, "loop": true, "shuffle": false,
+  "cover_path": null, "cover_url": null,              // รูปปกแผ่นเสียง: อัปโหลด หรือลิงก์รูป/ลิงก์แชร์ Google Drive
+  "note_color": "theme|#RRGGBB", "disc_color": "theme|black|#RRGGBB",
   "playlist": [ { "video_id": "dQw4w9WgXcQ", "title": "เพลงประจำร้าน" } ],          // สูงสุด 50
-  "festive":  [ { "label": "คริสต์มาส", "from": "12-15", "to": "12-27", "playlist": [ ... ] } ] }   // เพลงตามเทศกาล สูงสุด 12 ช่วง
+  "festive":  [ { "label": "คริสต์มาส", "from": "12-15", "to": "12-27", "playlist": [ ... ] } ] }   // สูงสุด 12 ช่วง
 ```
-- ตรวจ `video_id` ด้วย regex `^[A-Za-z0-9_-]{11}$` (รับลิงก์ YouTube แล้วแปลงเป็น id ที่หน้าหลังบ้าน)
-- ระดับเสียงที่ผู้ใช้ปรับ เก็บในเครื่องผู้ใช้ (`localStorage` ได้ เพราะไม่ใช่ข้อมูลสำคัญ)
+- `style`:
+  - เป็นข้อความ (regex `^[a-z0-9-]{1,30}$`) → เพิ่มแบบใหม่ที่หน้าเว็บได้โดยไม่แก้ API
+  - หน้าเว็บไม่รู้จัก → vinyl
+- `video_id` ตรวจด้วย `^[A-Za-z0-9_-]{11}$` · ลิงก์แปลงด้วย `parseYoutubeId` / `parseImageLink` (`shared/validators/music.ts`)
 
 **API**: `GET /storefront/settings` (มี `music`) · `GET/PUT /admin/settings/music` (settings.manage)
-**ต้องแก้ CSP** ใน `varinzxify-client/next.config.ts`: `frame-src https://www.youtube-nocookie.com https://www.youtube.com` และ `script-src https://www.youtube.com` (iframe_api)
-**หน้าเว็บ**: `components/layout/music-box.tsx` (เล่น/หยุด/ถัดไป/ก่อนหน้า/ปรับเสียง/ย่อ-ขยาย) · หลังบ้าน `/admin/settings/music` (ช่องวางลิงก์, แถบเสียง, ตำแหน่ง, ตัวอย่างกล่องเพลง)
+
+**CSP** (`varinzxify-client/next.config.ts`)
+- `frame-src`: youtube-nocookie / youtube
+- `script-src`: youtube.com, s.ytimg.com
+- `img-src`: i.ytimg.com, drive.google.com, *.googleusercontent.com
+
+**หน้าเว็บ** (`varinzxify-client/src/components/music/`)
+- `music-dock.tsx` (ตัวหลัก)
+- `use-youtube.ts` (ตัวเล่น)
+- `video-popup.tsx`
+- `skins/` (registry + แบบกล่อง)
+- `music.css`
+- หลังบ้าน `/admin/settings/music` (`music-editor.tsx`): เลือกแบบพร้อมตัวอย่างเคลื่อนไหว, รูปปก, สี, เล่นเอง, ตำแหน่ง
+
+**แผนอนาคตกล่องเพลง** (ยังไม่ทำ)
+- ⬜ **แบบเพิ่ม** (1 ไฟล์ใน `skins/` + 1 บรรทัดใน `registry.ts` ไม่แก้ API):
+  - เทปคาสเซ็ต
+  - แถบ equalizer ขอบจอ
+  - ปุ่มเพลงในเมนูบน (ไม่กินพื้นที่ลอยเลย)
+- ⬜ **ไฟล์เพลง MP3 ของร้าน**:
+  - เพิ่มช่อง `source: "youtube" | "file"` + อัปโหลดเข้า storage
+  - เล่นด้วย `<audio>` เบากว่า YouTube มาก และไม่ต้องมีวิดีโอเด้ง
+  - ต้องเป็นเพลงที่ร้านมีสิทธิ์ใช้
+- ⬜ **ตั้งเวลา**: เพลงตามช่วงเวลาของวัน (เช้า/ค่ำ) แบบเดียวกับเทศกาล
+- ⬜ **เลือกหน้า**: เปิดเพลงเฉพาะบางหน้า (เช่น หน้าแรก)
+- ⬜ **ลูกค้าตั้งเอง**: "ไม่ต้องแสดงอีก" ซ่อนกล่องถาวรในเครื่องลูกค้า
+- ⬜ **สถิติ**: นับกดเล่น/หยุด (เมื่อมีระบบ analytics)
 
 ---
 

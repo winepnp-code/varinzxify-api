@@ -40,6 +40,15 @@ export interface MusicTrack {
 /** กล่องเพลงประจำร้าน (ดู settingSchemas.music) → หน้าเว็บ components/layout/music-box.tsx */
 export interface MusicSettings {
   enabled: boolean;
+  /** แบบกล่องเพลง: vinyl | pill | note | card (เว็บไม่รู้จัก → vinyl) */
+  style: string;
+  autoplay: boolean;
+  cover_path: string | null;
+  cover_url: string | null;
+  /** theme หรือ #RRGGBB */
+  note_color: string;
+  /** theme | black | #RRGGBB */
+  disc_color: string;
   position: (typeof MUSIC_POSITIONS)[number];
   default_volume: number;
   loop: boolean;

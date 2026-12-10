@@ -167,9 +167,27 @@ export const settingSchemas = {
     overlay_blur: z.boolean().default(true),
   }),
   // กล่องเพลงประจำร้าน: แอดมินวางลิงก์ YouTube ที่ /admin/settings/music
-  // → หน้าเว็บ (main)/layout.tsx แสดง MusicBox (เล่นทันที ถ้าเบราว์เซอร์บล็อกจะเล่นเมื่อลูกค้าแตะหน้าเว็บครั้งแรก)
+  // → หน้าเว็บ (main)/layout.tsx แสดง MusicDock (components/music/) ปุ่มเล็ก + วิดีโอเด้งตอนเล่น
   music: z.object({
     enabled: z.boolean().default(false),
+    // แบบกล่องเพลง เก็บเป็นข้อความ: เว็บเพิ่มแบบใหม่ได้โดยไม่ต้องแก้ API (ทะเบียน components/music/skins/registry.ts)
+    style: z
+      .string()
+      .regex(/^[a-z0-9-]{1,30}$/, 'ชื่อแบบกล่องเพลงไม่ถูกต้อง')
+      .default('vinyl'),
+    // เล่นเองเมื่อเปิดเว็บ (ปิด = โหลด YouTube เมื่อลูกค้ากดปุ่มเท่านั้น เว็บเบาสุด)
+    autoplay: z.boolean().default(true),
+    // รูปปกแผ่นเสียง: อัปโหลด (ลงท้าย _path → settings.service ลบไฟล์เก่าให้) หรือลิงก์รูป/Google Drive
+    cover_path: z.string().max(300).nullable().default(null),
+    cover_url: z.url().max(500).nullable().default(null),
+    note_color: z
+      .string()
+      .regex(/^(theme|#[0-9a-fA-F]{6})$/, 'สีตัวโน้ตไม่ถูกต้อง')
+      .default('theme'),
+    disc_color: z
+      .string()
+      .regex(/^(theme|black|#[0-9a-fA-F]{6})$/, 'สีแผ่นเสียงไม่ถูกต้อง')
+      .default('theme'),
     position: z.enum(MUSIC_POSITIONS).default('bottom-left'),
     default_volume: z.number().int().min(0).max(100).default(25),
     loop: z.boolean().default(true),

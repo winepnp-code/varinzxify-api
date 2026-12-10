@@ -161,6 +161,12 @@ describe('settingSchemas.music (กล่องเพลงประจำร้
   it('ส่งค่าว่างได้ค่าเริ่มต้นครบ (ปิดไว้ก่อน)', () => {
     expect(settingSchemas.music.parse({})).toEqual({
       enabled: false,
+      style: 'vinyl',
+      autoplay: true,
+      cover_path: null,
+      cover_url: null,
+      note_color: 'theme',
+      disc_color: 'theme',
       position: 'bottom-left',
       default_volume: 25,
       loop: true,

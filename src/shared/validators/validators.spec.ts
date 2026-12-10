@@ -4,6 +4,7 @@ import {
   activePlaylist,
   formatTHB,
   inMonthDayRange,
+  parseImageLink,
   parseYoutubeId,
   playerUidSchema,
 } from './';
@@ -82,5 +83,33 @@ describe('activePlaylist (เพลงตามเทศกาล)', () => {
   it('inMonthDayRange ช่วงปกติ', () => {
     expect(inMonthDayRange('04-13', '04-10', '04-16')).toBe(true);
     expect(inMonthDayRange('04-17', '04-10', '04-16')).toBe(false);
+  });
+});
+
+describe('parseImageLink (รูปปกแผ่นเสียง)', () => {
+  const id = '1AbCdEfGhIjKlMnOpQrStUv';
+  const thumb = `https://drive.google.com/thumbnail?id=${id}&sz=w256`;
+  it.each([
+    `https://drive.google.com/file/d/${id}/view?usp=sharing`,
+    `https://drive.google.com/open?id=${id}`,
+    `https://drive.google.com/uc?export=view&id=${id}`,
+  ])('ลิงก์ Drive %s → ภาพย่อ', (input) => {
+    expect(parseImageLink(input)).toBe(thumb);
+  });
+
+  it('ลิงก์รูป https ทั่วไปคืนค่าเดิม', () => {
+    expect(parseImageLink('https://example.com/a.png')).toBe(
+      'https://example.com/a.png',
+    );
+  });
+
+  it.each([
+    '',
+    'not a url',
+    'http://example.com/a.png',
+    'javascript:alert(1)',
+    'https://drive.google.com/drive/folders',
+  ])('ปฏิเสธ %s', (input) => {
+    expect(parseImageLink(input)).toBeNull();
   });
 });
