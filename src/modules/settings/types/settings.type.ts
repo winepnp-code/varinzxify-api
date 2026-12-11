@@ -31,6 +31,10 @@ export interface UiSettings {
   menu_motion: (typeof MENU_MOTIONS)[number];
   route_progress: boolean;
   overlay_blur: boolean;
+  /** แสดงปุ่มลอยบนจอคอม / มือถือ-แท็บเล็ต · ลูกค้ากดซ่อนได้ไหม */
+  floating_desktop: boolean;
+  floating_mobile: boolean;
+  floating_hide: boolean;
 }
 
 /** เพลงหนึ่งเพลง: รหัสวิดีโอ YouTube + ชื่อที่แสดง */

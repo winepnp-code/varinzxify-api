@@ -170,6 +170,11 @@ export const settingSchemas = {
     menu_motion: z.enum(MENU_MOTIONS).default('slide'),
     route_progress: z.boolean().default(true),
     overlay_blur: z.boolean().default(true),
+    // ปุ่มลอยหน้าร้าน (ติดต่อ/เพลง/เอฟเฟค) → varinzxify-client components/layout/floating-dock.tsx
+    // แยกจอคอม (กว้าง ≥1024px) กับมือถือ/แท็บเล็ต · floating_hide = ลูกค้ากดซ่อนปุ่มลอยได้ (จำในเครื่อง)
+    floating_desktop: z.boolean().default(true),
+    floating_mobile: z.boolean().default(true),
+    floating_hide: z.boolean().default(true),
   }),
   // กล่องเพลงประจำร้าน: แอดมินวางลิงก์ YouTube ที่ /admin/settings/music
   // → หน้าเว็บ (main)/layout.tsx แสดง MusicDock (components/music/) ปุ่มเล็ก + วิดีโอเด้งตอนเล่น

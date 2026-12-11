@@ -35,6 +35,9 @@ describe('settingSchemas', () => {
       menu_motion: 'slide',
       route_progress: true,
       overlay_blur: true,
+      floating_desktop: true,
+      floating_mobile: true,
+      floating_hide: true,
     });
     expect(settingSchemas.ui.safeParse({ loader: 'Bad Name!' }).success).toBe(
       false,
