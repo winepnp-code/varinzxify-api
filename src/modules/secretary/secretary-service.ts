@@ -13,20 +13,40 @@ import { adminService } from '../admin/admin.service';
 import { worklistService } from '../admin/worklist.service';
 import { settingsService } from '../settings';
 
-import { askProvider, providers, providerStatus } from './secretary-provider';
+import { askProvider, type Provider, providers, providerStatus } from './secretary-provider';
+import { aiUsageToday, releaseAiQuota, takeAiQuota } from './secretary-quota';
 
+// ค่าตั้งเลขา (store_settings key "secretary" ไม่เปิดหน้าร้าน)
+//   ค่าเริ่มต้น = โหมดไม่ใช้ AI (คู่มือร้าน) · เพดาน AI ต่อบัญชี/ต่อร้านต่อวัน → secretary-quota.ts
+//   paid_confirmed = เจ้าของร้านยืนยันแล้วว่า Gemini อาจมีค่าใช้จ่าย (ต้องยืนยันก่อนเลือก Gemini)
 const settingsSchema = z.object({
   name: z.string().trim().min(1).max(40),
   provider: z.enum(providers),
   customer_enabled: z.boolean(),
   customer_ai: z.boolean(),
+  user_daily_limit: z.number().int().min(1).max(200).default(10),
+  store_daily_limit: z.number().int().min(1).max(10_000).default(200),
+  paid_confirmed: z.boolean().default(false),
 });
+type SecretaryConfig = z.infer<typeof settingsSchema>;
 const defaults = {
   name: 'น้องมะลิ',
   provider: 'guide',
   customer_enabled: true,
   customer_ai: false,
+  user_daily_limit: 10,
+  store_daily_limit: 200,
+  paid_confirmed: false,
 } as const;
+
+/** ใช้โมเดลได้จริงไหม: เลือกผู้ให้บริการที่ไม่ใช่คู่มือ + เซิร์ฟเวอร์ตั้งค่าแล้ว + (Gemini) ร้านยืนยันค่าใช้จ่ายแล้ว */
+function aiReady(config: SecretaryConfig): config is SecretaryConfig & { provider: Exclude<Provider, 'guide'> } {
+  return (
+    config.provider !== 'guide' &&
+    providerStatus()[config.provider] &&
+    (config.provider !== 'gemini' || config.paid_confirmed)
+  );
+}
 const messageSchema = z.object({
   message: z.string().trim().min(1).max(1000),
   previous: z.array(z.string().trim().max(1000)).max(4).default([]),
@@ -129,8 +149,17 @@ const clean = (input: string) =>
 export const secretaryService = {
   async adminSettings(actor: Actor | null) {
     const a = backOffice(actor);
+    const config = await getSettings();
+    const today = await aiUsageToday(a.userId);
     return {
-      config: await getSettings(),
+      config,
+      // ยอดใช้ AI วันนี้ (นับเฉพาะครั้งที่ส่งให้โมเดล) — แสดงในหน้า /admin/secretary
+      usage: {
+        mine: today.mine,
+        user_limit: config.user_daily_limit,
+        store: today.store,
+        store_limit: config.store_daily_limit,
+      },
       available: providerStatus(),
       canConfigure: canConfigure(a),
       geminiModel: canConfigure(a)
@@ -170,6 +199,13 @@ export const secretaryService = {
     const config = settingsSchema.parse(input);
     if (!providerStatus()[config.provider])
       throw errors.badRequest('ยังไม่ได้ตั้งค่าผู้ให้บริการบนเซิร์ฟเวอร์');
+    // Gemini เป็นบริการภายนอกที่อาจคิดเงินเมื่อเกิน Free tier → ร้านต้องยืนยันก่อน
+    if (config.provider === 'gemini' && !config.paid_confirmed)
+      throw new AppError(
+        422,
+        'paid_confirm_required',
+        'ยืนยันก่อนว่าทราบว่า Gemini อาจมีค่าใช้จ่ายเมื่อใช้เกินโควตาฟรี',
+      );
     unwrap(
       await db()
         .from('store_settings')
@@ -191,10 +227,8 @@ export const secretaryService = {
     return {
       name: config.name,
       enabled: config.customer_enabled,
-      ai:
-        config.customer_ai &&
-        config.provider !== 'guide' &&
-        providerStatus()[config.provider],
+      ai: config.customer_ai && aiReady(config),
+      user_daily_limit: config.user_daily_limit,
       external: config.provider === 'gemini',
     };
   },
@@ -254,13 +288,14 @@ export const secretaryService = {
           .slice(0, 4000)
       : (entry?.answer ?? fallback);
     const sources = matches.map(({ question }) => question);
-    if (
-      config.provider === 'guide' ||
-      !allowAi ||
-      (!admin && !config.customer_ai)
-    ) {
+    if (!aiReady(config) || !allowAi || (!admin && !config.customer_ai)) {
       return { answer, sources, mode: 'guide' as const };
     }
+
+    // เพดานต่อบัญชี/ต่อร้าน ต่อวัน: ครบแล้วตอบจากคู่มือร้าน และบอกเหตุผล (secretary-quota.ts)
+    const quota = await takeAiQuota(a.userId, config.user_daily_limit, config.store_daily_limit);
+    if (quota !== 'ok')
+      return { answer, sources, mode: 'guide' as const, quota, remaining: 0 };
 
     // ส่งเฉพาะข้อความที่ผู้ใช้เลือกส่งและคู่มือสาธารณะ ห้ามต่อ provider เข้ากับฐานข้อมูลหลังบ้าน
     const instructions =
@@ -281,10 +316,20 @@ export const secretaryService = {
         instructions,
         material,
       );
-      if (generated) return { answer: generated, sources, mode: 'ai' as const };
+      if (generated) {
+        const { mine } = await aiUsageToday(a.userId);
+        return {
+          answer: generated,
+          sources,
+          mode: 'ai' as const,
+          remaining: Math.max(0, config.user_daily_limit - mine),
+        };
+      }
     } catch {
       // เลี่ยงบันทึก prompt หรือคีย์ลง log และกลับไปใช้คู่มือเมื่อ provider ล่ม
     }
+    // โมเดลตอบไม่ได้ → คืนโควตาครั้งนี้ แล้วใช้คู่มือร้าน
+    await releaseAiQuota(a.userId).catch(() => undefined);
     return { answer, sources, mode: 'guide' as const, unavailable: true };
   },
 };

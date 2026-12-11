@@ -426,6 +426,7 @@ describe('local supabase', () => {
       enabled: true,
       ai: false,
       external: false,
+      user_daily_limit: 10, // ค่าเริ่มต้นเพดาน AI ต่อบัญชีต่อวัน
     });
     expect(
       (
@@ -441,6 +442,90 @@ describe('local supabase', () => {
       mode: 'work',
       sources: ['คิวงานหลังบ้าน'],
     });
+  });
+
+  it('secretary AI: guide is the default, Gemini needs a cost confirmation, daily quota per account and per store falls back to the guide', async () => {
+    // Gemini จำลอง (ดัก fetch เฉพาะโดเมน Google) · fail = ตอบ 500
+    const saved = { GEMINI_API_KEY: process.env.GEMINI_API_KEY, GEMINI_MODEL: process.env.GEMINI_MODEL };
+    process.env.GEMINI_API_KEY = 'test-gemini-key-123456';
+    process.env.GEMINI_MODEL = 'gemini-test';
+    let geminiCalls = 0;
+    let fail = false;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith('https://generativelanguage.googleapis.com')) return realFetch(input, init);
+      geminiCalls++;
+      if (fail) return new Response('down', { status: 500 });
+      return Response.json({ candidates: [{ content: { parts: [{ text: 'คำตอบจาก AI จำลอง' }] } }] });
+    }) as typeof fetch;
+    const database = await localDb();
+    try {
+      // ร้านยังไม่เคยตั้งค่า → โหมดคู่มือ ไม่ใช้ AI
+      await database.exec("delete from public.store_settings where key = 'secretary'");
+      const admin0 = (await call('GET', '/admin/secretary', adminToken)).body!.data as {
+        config: { provider: string; customer_ai: boolean; paid_confirmed: boolean };
+        usage: { mine: number; user_limit: number; store: number; store_limit: number };
+      };
+      expect(admin0.config).toMatchObject({ provider: 'guide', customer_ai: false, paid_confirmed: false });
+      expect(admin0.usage).toMatchObject({ user_limit: 10, store_limit: 200 });
+
+      const base = {
+        name: 'น้องโควตา',
+        provider: 'gemini',
+        customer_enabled: true,
+        customer_ai: true,
+        user_daily_limit: 2,
+        store_daily_limit: 3,
+      };
+      // เลือก Gemini โดยไม่ยืนยันค่าใช้จ่าย → ไม่ให้บันทึก
+      const noConfirm = await call('PUT', '/admin/secretary', adminToken, base);
+      expect(noConfirm.status).toBe(422);
+      expect(noConfirm.body?.error?.code).toBe('paid_confirm_required');
+      expect((await call('PUT', '/admin/secretary', adminToken, { ...base, paid_confirmed: true })).status).toBe(200);
+      expect((await call('GET', '/secretary')).body?.data).toMatchObject({ ai: true, external: true, user_daily_limit: 2 });
+
+      const customer = async (email: string) =>
+        (await browser().auth.signUp({ email, password: 'quota-pass-1234' })).data.session!.access_token;
+      const ask = async (token: string, allowAi = true) =>
+        (await call('POST', '/secretary/chat', token, { message: 'ชำระเงินแล้ว สถานะไม่เปลี่ยน', allowAi })).body!
+          .data as { mode: string; quota?: string; remaining?: number; unavailable?: boolean };
+      const a = await customer('quota-a@test.local');
+      const b = await customer('quota-b@test.local');
+
+      // ไม่ติ๊กอนุญาต = ไม่ส่งให้โมเดล ไม่นับโควตา
+      expect(await ask(a, false)).toMatchObject({ mode: 'guide' });
+      expect(geminiCalls).toBe(0);
+      // โมเดลล่ม → ใช้คู่มือ และคืนโควตา
+      fail = true;
+      expect(await ask(a)).toMatchObject({ mode: 'guide', unavailable: true });
+      fail = false;
+      // บัญชีละ 2 ครั้ง/วัน
+      expect(await ask(a)).toMatchObject({ mode: 'ai', remaining: 1 });
+      expect(await ask(a)).toMatchObject({ mode: 'ai', remaining: 0 });
+      const callsBefore = geminiCalls;
+      expect(await ask(a)).toMatchObject({ mode: 'guide', quota: 'user', remaining: 0 });
+      expect(geminiCalls).toBe(callsBefore); // ครบแล้วไม่ส่งให้โมเดลอีก
+      // ทั้งร้าน 3 ครั้ง/วัน: บัญชีอื่นใช้ได้อีก 1 แล้วครบทั้งร้าน
+      expect(await ask(b)).toMatchObject({ mode: 'ai', remaining: 1 });
+      expect(await ask(b)).toMatchObject({ mode: 'guide', quota: 'store' });
+
+      const admin1 = (await call('GET', '/admin/secretary', adminToken)).body!.data as {
+        usage: { store: number; store_limit: number };
+      };
+      expect(admin1.usage).toMatchObject({ store: 3, store_limit: 3 });
+      // ไม่เก็บข้อความสนทนา: ตารางมีแค่จำนวนครั้ง
+      const { rows: cols } = await database.query<{ column_name: string }>(
+        "select column_name from information_schema.columns where table_schema = 'public' and table_name = 'ai_usage' order by column_name",
+      );
+      expect(cols.map((c) => c.column_name)).toEqual(['day', 'used', 'user_id']);
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const [k, v] of Object.entries(saved))
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      await database.exec("delete from public.store_settings where key = 'secretary'; delete from public.ai_usage;");
+    }
   });
 
   it('admin sign-in gives a super admin with every permission', async () => {
