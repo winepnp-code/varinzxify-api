@@ -34,8 +34,16 @@ export const ticketInput = z
   .object({
     type: z.enum(['support', 'warranty']),
     order_id: z.uuid().optional(),
-    order_item_id: z.uuid().optional(),
-    subject: z.string().trim().min(3).max(160),
+    // ตัวเลือก "เลือกรายการ" ส่งค่าว่าง → ถือว่ายังไม่เลือก (ให้ข้อความไทยใน refine ด้านล่างแสดงแทน "Invalid UUID")
+    order_item_id: z.preprocess(
+      (v) => (v === '' ? undefined : v),
+      z.uuid('รายการไม่ถูกต้อง').optional(),
+    ),
+    subject: z
+      .string()
+      .trim()
+      .min(3, 'กรุณาใส่หัวข้ออย่างน้อย 3 ตัวอักษร')
+      .max(160),
     body: z.string().trim().min(10, 'กรุณาอธิบายปัญหาอย่างน้อย 10 ตัวอักษร').max(4000),
     attachment_path: z.string().max(200).optional(),
   })
