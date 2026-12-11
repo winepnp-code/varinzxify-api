@@ -28,6 +28,7 @@ import {
   topupPricingInput,
   topupRateInput,
 } from './dtos/game-topup.dto';
+import { gameTopupReport } from './game-topup.report';
 import {
   assertPlayerRef,
   gameTopupLive,
@@ -652,6 +653,9 @@ export const gameTopupService = {
     logger.info('game_topup.sync_manual', { actor: a.userId, ...result });
     return result;
   },
+
+  /** GET /admin/game-topup/report?days= — กำไร/ต้นทุนรายวัน (game-topup.report.ts) */
+  report: gameTopupReport,
 
   /** GET /admin/game-topup/sync-log — ประวัติการเปลี่ยนราคา 100 รายการล่าสุด */
   async syncLog(actor: Actor | null) {

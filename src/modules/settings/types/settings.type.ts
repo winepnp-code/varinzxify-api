@@ -245,6 +245,7 @@ export interface PrivateSettings {
     enabled: boolean;
     markup_percent: number;
     review_after_minutes: number;
+    low_balance_baht: number;
   };
   /** แอปพรีเมียม: แจ้งหมดอายุ + รายงานทางอีเมล → modules/premium/premium.ops.ts */
   premium_ops: {
@@ -267,6 +268,8 @@ export interface PrivateSettings {
     on_tax_request: boolean;
     on_topup: boolean;
     on_storage: boolean;
+    on_game_review: boolean;
+    on_wepay_balance: boolean;
     on_system: boolean;
   };
   /** ลบสลิป/ประวัติเก่าอัตโนมัติ → modules/admin/retention.service.ts */

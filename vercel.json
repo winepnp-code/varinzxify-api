@@ -14,6 +14,10 @@
       "schedule": "*/10 * * * *"
     },
     {
+      "path": "/api/cron/wepay-balance",
+      "schedule": "15 * * * *"
+    },
+    {
       "path": "/api/cron/premium-expire",
       "schedule": "*/15 * * * *"
     },

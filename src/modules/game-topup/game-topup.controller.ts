@@ -23,6 +23,7 @@ import { gameTopupService } from './game-topup.service';
  *   POST /api/v1/admin/game-topup/sync         ซิงก์ราคาจาก wePAY ตอนนี้ (wepay-sync.ts)
  *   GET  /api/v1/admin/game-topup/sync-log     ประวัติราคาเปลี่ยน
  *   POST /api/v1/admin/game-topup/jobs/:item   ลองใหม่ / ยืนยันสำเร็จ / คืนเงิน (orders.manage)
+ *   GET  /api/v1/admin/game-topup/report?days=30   ยอดขาย/ทุน/กำไร/คืนเงิน รายวัน (reports.financial) — game-topup.report.ts
  * webhook ผลจาก wePAY: POST /api/webhooks/wepay (wepay.callback.ts)
  */
 const r = routes('');
@@ -87,6 +88,9 @@ r.post(
 );
 r.get('/admin/game-topup/sync-log', async (c) =>
   gameTopupService.syncLog(await c.actor()),
+);
+r.get('/admin/game-topup/report', async (c) =>
+  gameTopupService.report(await c.actor(), c.query.days),
 );
 r.post(
   '/admin/game-topup/jobs/:item',

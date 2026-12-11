@@ -462,6 +462,7 @@ export const settingSchemas = {
     enabled: z.boolean().default(false), // เปิดขายจริง (ต้องตั้งการเชื่อมต่อ wePAY ด้วย)
     markup_percent: z.number().min(0).max(100).default(5), // กำไรจากราคาทุน wePAY ตอนนำเข้าเกม
     review_after_minutes: z.number().int().min(5).max(1440).default(30), // รอผลนานเกินนี้ → ส่งให้ทีมงานตรวจ
+    low_balance_baht: z.number().int().min(0).max(1_000_000).default(500), // ยอด wePAY ต่ำกว่านี้ → แจ้งเตือน (0 = ปิด) ← game-topup/wepay-balance.ts
   }),
   // รับรหัสยืนยันจากอีเมล (หน้า /code) → modules/mail-codes/README.md · กล่องอีเมลตั้งที่ /admin/mail-codes
   // บริการใหม่: เพิ่มใน mail-code.registry.ts + ช่อง boolean ที่นี่ (ชื่อเดียวกับ key)
@@ -513,6 +514,8 @@ export const settingSchemas = {
     on_topup: z.boolean().default(true), // สลิปรอตรวจ + เงินเข้ากระเป๋า
     on_system: z.boolean().default(true), // ระบบมีปัญหา/กลับมาปกติ (admin/system-monitor.ts · migration 20270101000000)
     on_storage: z.boolean().default(true), // พื้นที่เว็บใกล้เต็ม ≥ 80% (admin/storage.service.ts · migration 20261225000100)
+    on_game_review: z.boolean().default(true), // งานเติมเกม/มือถือ/บัตรรอทีมงานตรวจ (migration 20270103000000)
+    on_wepay_balance: z.boolean().default(true), // ยอดเงิน wePAY ต่ำกว่าที่ตั้ง (game-topup/wepay-balance.ts)
   }),
   // ลบสลิป/ประวัติเก่าอัตโนมัติ (งาน cron cleanup ← admin/retention.service.ts · migration 20261225000200)
   //   ขั้นต่ำกันตั้งพลาด: สลิป 30 วัน · ประวัติทีมงาน 90 วัน · บันทึกอื่น 7 วัน (ฐานข้อมูลบังคับขั้นต่ำซ้ำอีกชั้น)

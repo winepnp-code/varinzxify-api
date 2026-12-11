@@ -2830,6 +2830,9 @@ describe('local supabase', () => {
       paid.push(Object.fromEntries(form.entries()));
       if ((form.get('pay_to_ref1') ?? '').startsWith('99999'))
         return Response.json({ code: '30009' });
+      // ยอดเงิน wePAY ไม่พอ → งานค้างให้ทีมงานตรวจ (ระยะ 2: แจ้งเตือน)
+      if ((form.get('pay_to_ref1') ?? '').startsWith('88888'))
+        return Response.json({ code: '30005' });
       const txn = String(nextTxn++);
       txnStatus.set(txn, { dest: form.get('dest_ref')!, status: '0' });
       return Response.json({
@@ -2848,6 +2851,26 @@ describe('local supabase', () => {
         }),
       ).then(async (r) => ({ status: r.status, text: await r.text() }));
 
+    type ReportSums = {
+      succeeded: number;
+      refunded: number;
+      pending: number;
+      revenue_satang: number;
+      cost_satang: number;
+      refunded_satang: number;
+      profit_satang: number;
+    };
+    const report = async () =>
+      (await call('GET', '/admin/game-topup/report?days=7', adminToken)).body!
+        .data as { days: number; totals: ReportSums; by_kind: Record<string, ReportSums> };
+    // เปิด Telegram ชั่วคราว เพื่อดูว่างานค้างตรวจ/ยอด wePAY ต่ำเข้าคิวแจ้งเตือนจริง (ไม่มี token = ไม่ได้ส่งออกไปจริง)
+    {
+      const database = await localDb();
+      await database.query(
+        `update public.store_settings set value = value || '{"enabled": true, "chat_id": "-1001", "on_game_review": true, "on_wepay_balance": true}'::jsonb where key = 'telegram'`,
+      );
+    }
+    const before = await report();
     try {
       const categories = (await call('GET', '/categories')).body!.data as {
         id: string;
@@ -3086,6 +3109,80 @@ describe('local supabase', () => {
       expect((await g('EU')).status).toBe(400);
       expect((await g('AS')).status).toBe(201);
       expect(paid.at(-1)!.pay_to_ref1).toBe('812345678 AS');
+
+      // ---- ระยะ 2: ยอด wePAY ไม่พอ → งานค้างตรวจ → แจ้งทีมงานในเว็บ + Telegram (ไม่ส่ง UID) ----
+      await database.query('update public.profiles set balance_satang = 5000 where id = $1', [signup.user!.id]);
+      const stuck = await order('888880001');
+      expect(stuck.status).toBe(201);
+      const stuckId = (stuck.body!.data as { order_id: string }).order_id;
+      const { rows: stuckJob } = await database.query<{ id: string; status: string; order_no: string }>(
+        'select j.order_item_id as id, j.status, o.order_no from public.game_delivery_jobs j join public.order_items i on i.id = j.order_item_id join public.orders o on o.id = i.order_id where i.order_id = $1',
+        [stuckId],
+      );
+      expect(stuckJob[0]!.status).toBe('review');
+      const { rows: reviewNotes } = await database.query<{ title: string; link: string }>(
+        "select title, link from public.notifications where type = 'game_review' and title like '%' || $1 and user_id = (select id from auth.users where email = 'admin@test.local')",
+        [stuckJob[0]!.order_no],
+      );
+      expect(reviewNotes).toHaveLength(1);
+      expect(reviewNotes[0]!.title).toBe(`เติมเกมรอตรวจ: ${stuckJob[0]!.order_no}`);
+      expect(reviewNotes[0]!.link).toBe('/admin/game-delivery');
+      const { rows: tgReview } = await database.query<{ text: string }>(
+        "select payload->>'text' as text from public.outbox where kind = 'telegram' and payload->>'event' = 'game_review'",
+      );
+      expect(tgReview).toHaveLength(1); // เปิด Telegram เฉพาะในเทสต์นี้
+      expect(tgReview[0]!.text).toContain(`🎮 เติมเกมรอตรวจ ${stuckJob[0]!.order_no}`);
+      expect(tgReview[0]!.text).not.toContain('888880001');
+      // ทีมงานคืนเงินเอง → ปิดงาน
+      expect(
+        (
+          await call('POST', `/admin/game-topup/jobs/${stuckJob[0]!.id}`, adminToken, {
+            action: 'refund',
+            note: 'ทดสอบคืนเงิน',
+          })
+        ).status,
+      ).toBeLessThan(300);
+
+      // ---- ระยะ 2: รายงานกำไรรายวัน (นับเฉพาะที่เกิดในเทสต์นี้ = ส่วนต่างจากก่อนเริ่ม) ----
+      expect((await call('GET', '/admin/game-topup/report', token)).status).toBe(403);
+      const after = await report();
+      expect(after.days).toBe(7);
+      const diff = (k: keyof ReportSums) => after.totals[k] - before.totals[k];
+      expect(diff('succeeded')).toBe(1); // ROV 10 บาท สำเร็จ 1 รายการ
+      expect(diff('refunded')).toBe(3); // ปฏิเสธทันที + ล้มเหลวภายหลัง + ทีมงานคืนเงิน
+      expect(diff('pending')).toBe(1); // Genshin ยังรอผล
+      expect(diff('revenue_satang')).toBe(1050);
+      expect(diff('refunded_satang')).toBe(3150);
+      expect(diff('cost_satang')).toBeGreaterThan(0);
+      expect(diff('profit_satang')).toBe(1050 - diff('cost_satang'));
+      expect(after.by_kind.game!.succeeded - before.by_kind.game!.succeeded).toBe(1);
+
+      // ---- ระยะ 2: ยอด wePAY ต่ำกว่าที่ตั้ง → แจ้งวันละครั้ง ----
+      const { runWepayBalance } = await import('../../modules/game-topup/wepay-balance');
+      expect(await runWepayBalance()).toMatchObject({ checked: true, balance: 1234.5, alerted: false }); // ค่าเริ่มต้น 500
+      await call('PUT', '/admin/settings/game_topup', adminToken, {
+        enabled: true,
+        markup_percent: 5,
+        review_after_minutes: 30,
+        low_balance_baht: 2000,
+      });
+      expect(await runWepayBalance()).toMatchObject({ checked: true, balance: 1234.5, alerted: true });
+      expect(await runWepayBalance()).toMatchObject({ alerted: false }); // ไม่ซ้ำใน 24 ชม.
+      const { rows: lowNotes } = await database.query<{ title: string }>(
+        "select title from public.notifications where type = 'wepay_balance' and user_id = (select id from auth.users where email = 'admin@test.local')",
+      );
+      expect(lowNotes.map((n) => n.title)).toEqual(['ยอดเงิน wePAY เหลือ ฿1,234.50']);
+      const { rows: tgLow } = await database.query<{ n: string }>(
+        "select count(*) as n from public.outbox where kind = 'telegram' and payload->>'event' = 'wepay_balance'",
+      );
+      expect(Number(tgLow[0]!.n)).toBe(1);
+      await call('PUT', '/admin/settings/game_topup', adminToken, {
+        enabled: true,
+        markup_percent: 5,
+        review_after_minutes: 30,
+        low_balance_baht: 0,
+      });
+      expect(await runWepayBalance()).toEqual({ checked: false, reason: 'off' });
       expect(
         (
           (await call('GET', '/game-topup/games')).body!.data as {
@@ -3111,6 +3208,11 @@ describe('local supabase', () => {
       const database = await localDb();
       await database.exec(
         "update public.products set status = 'archived' where slug in ('topup-rov-m', 'topup-genshin')",
+      );
+      // คืนค่า Telegram + ล้างคิวแจ้งเตือนที่เทสต์นี้สร้าง
+      await database.exec(
+        `update public.store_settings set value = value || '{"enabled": false, "chat_id": ""}'::jsonb where key = 'telegram';
+         delete from public.outbox where kind = 'telegram' and payload->>'event' in ('game_review', 'wepay_balance');`,
       );
     }
   });

@@ -18,6 +18,9 @@
 | `game-topup.rules.ts` | รูปแบบ provider_sku, ค่าตั้ง `game_topup`, ขายได้ไหม, ตรวจ UID ก่อนรับเงิน |
 | `game-provider.ts` | ขั้นตอนส่ง/ถามผลกับ wePAY ต่องาน 1 ชิ้น (คิวเรียก) |
 | `../orders/game-delivery.ts` | คิวส่งของ: หยิบงาน → ผู้ให้บริการ → `settle_game_delivery` |
+| `wepay-balance.ts` | cron `wepay-balance` ทุกชั่วโมง: ยอด wePAY ต่ำกว่า `game_topup.low_balance_baht` → แจ้งในเว็บ + Telegram วันละครั้ง |
+| `game-topup.report.ts` | รายงานกำไร/ทุน/คืนเงินรายวัน (ฟังก์ชันฐานข้อมูล `game_topup_report`) |
+| `supabase/migrations/20270103000000_game_topup_phase2.sql` | แจ้งงานค้างตรวจ (trigger), สวิตช์ Telegram ใหม่, `low_balance_baht`, `game_topup_report()` |
 | `wepay.callback.ts` | webhook `POST /api/webhooks/wepay?key=…` |
 | `game-topup.service.ts` / `game-topup.controller.ts` | API ช่องทางเติมเกม + หลังบ้าน |
 | `supabase/migrations/20261216000000_game_topup.sql` | ตาราง `game_topup_games`, `provider_callbacks`, ฟังก์ชัน `settle_game_delivery`, `claim_game_delivery(p_live)` |
@@ -37,6 +40,7 @@
 | GET | `/admin/game-topup/catalog` | products.manage | เกมทั้งหมดจาก wePAY + นำเข้าแล้วหรือยัง |
 | POST | `/admin/game-topup/import` | products.manage | `{ company_id, category_id?, markup_percent?, status? }` ราคาขาย = ทุน × (1 + กำไร%) ปัดขึ้น · นำเข้าซ้ำ = อัปเดต/ปิดแพ็กเกจที่เลิกขาย |
 | POST | `/admin/game-topup/jobs/:item` | orders.manage | `{ action: retry\|succeed\|refund, note? }` (ยืนยัน/คืนเงินต้องมีหมายเหตุ) |
+| GET | `/admin/game-topup/report?days=30` | reports.financial | รายวัน (เวลาไทย, 1–90 วัน) แยก `game/mobile/card`: `succeeded, refunded, pending, revenue_satang, cost_satang, profit_satang, refunded_satang` + `totals`, `by_kind` · ไม่นับคำสั่งซื้อทดสอบ |
 | GET | `/admin/game-delivery?recent=1` | orders.manage | คิวงาน (ไม่ส่ง recent = งานที่ยังไม่จบ) |
 | POST | `/api/webhooks/wepay?key=SECRET` | wePAY | ตอบ `SUCCEED\|…` / `ERROR\|…` ตามเอกสาร wePAY |
 
@@ -51,6 +55,8 @@
 | webhook / get_output `status=2` | `succeeded` ส่งมอบ + แจ้งเตือน |
 | webhook / get_output `status=4` | `refunded` คืนเงินอัตโนมัติ (ครั้งเดียว) |
 | รอเกิน `review_after_minutes` | `review` (ไม่คืนเงินเอง เพราะยังไม่รู้ผลจริง) |
+
+**แจ้งเตือน (ระยะ 2):** งานเข้า `review` → แจ้งในเว็บทุกคนที่มี orders.manage (type `game_review`, ลิงก์ `/admin/game-delivery`) + Telegram `on_game_review` (เลขคำสั่งซื้อ + เหตุผล ไม่มี UID/เบอร์) · ยอด wePAY ต่ำ → type `wepay_balance` + Telegram `on_wepay_balance`
 
 `settle_game_delivery()` ทำในธุรกรรมเดียว ล็อกแถว และงานที่จบแล้วไม่เปลี่ยนอีก → ไม่คืนเงิน/ส่งมอบซ้ำแม้ webhook มาหลายครั้ง
 
@@ -69,7 +75,7 @@
 3. หลังบ้าน `/admin/game-topup` → ตรวจว่า "ตั้งค่าครบ" และเห็นยอดเงิน → นำเข้าเกม (เลือกหมวด, % กำไร)
 4. `/admin/settings/game_topup` → เปิด "ขายจริง"
 5. cron `/api/cron/deliver-game` ทุกนาที (มีใน `vercel.json`) ช่วยถามผลรายการที่ webhook ไม่มา
-6. เติมเงินบัญชี wePAY ให้พอเสมอ (ไม่พอ = งานค้างตรวจ)
+6. เติมเงินบัญชี wePAY ให้พอเสมอ (ไม่พอ = งานค้างตรวจ) · ตั้ง "แจ้งเตือนเมื่อยอดต่ำกว่า" ที่ `/admin/settings/game_topup` (cron `wepay-balance` ทุกชั่วโมง)
 
 ## เทสต์
 `src/database/local/local-supabase.spec.ts` → "game top-up via wePAY: …" (wePAY จำลอง: นำเข้า, ตรวจ UID, ตัดเงิน, กดซ้ำ, webhook รหัสผิด/ปลอม/สำเร็จ/ซ้ำ, ปฏิเสธทันที → คืนเงิน, ล้มเหลวภายหลัง → คืนเงินครั้งเดียว, เกมที่ต้องเลือกเซิร์ฟเวอร์)

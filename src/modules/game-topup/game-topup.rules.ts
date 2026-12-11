@@ -80,6 +80,7 @@ export type GameTopupSettings = {
   enabled: boolean;
   markup_percent: number;
   review_after_minutes: number;
+  low_balance_baht: number; // 0 = ไม่แจ้งยอด wePAY ต่ำ (wepay-balance.ts)
 };
 
 export async function gameTopupSettings(): Promise<GameTopupSettings> {
@@ -93,6 +94,7 @@ export async function gameTopupSettings(): Promise<GameTopupSettings> {
     enabled: v.enabled === true,
     markup_percent: Number(v.markup_percent ?? 5),
     review_after_minutes: Number(v.review_after_minutes ?? 30),
+    low_balance_baht: Number(v.low_balance_baht ?? 500),
   };
 }
 
