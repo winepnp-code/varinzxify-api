@@ -42,7 +42,7 @@ export const cartRepository = {
         .select(
           `id, quantity, player_uid, player_server,
           variant:product_variants(id, name, sale_price_satang, original_price_satang, duration_days, active, delivery_mode,
-            product:products(slug, name, requires_uid, status))`,
+            product:products(slug, name, requires_uid, status, images:product_images(storage_path, sort)))`,
         )
         .eq('cart_id', cartId)
         .order('added_at'),

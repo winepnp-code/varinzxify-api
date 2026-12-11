@@ -18,6 +18,11 @@ r.put(
   { rate: 'write' },
 );
 r.post(
+  '/admin/secretary/gemini/test',
+  async (c) => secretaryService.testGemini(await c.actor()),
+  { rate: 'secretary' },
+);
+r.post(
   '/admin/secretary/chat',
   async (c) => secretaryService.chat(await c.actor(), await c.body(), true),
   { rate: 'secretary' },

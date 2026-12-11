@@ -14,6 +14,7 @@ export interface CartLine {
     /** ราคาลดของค้างสต๊อก (ใส่ใน cart.service ← products/clearance.ts) */
     clearance?: boolean;
     product: {
+      images?: { storage_path: string; sort: number }[];
       slug: string;
       name: string;
       requires_uid: boolean;

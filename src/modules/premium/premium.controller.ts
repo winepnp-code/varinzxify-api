@@ -1,7 +1,11 @@
 import { routes } from '../../common/router/router';
 
 import { requirePermission } from '../../common/guards/actor.guard';
-import { sendTelegram } from '../../shared/notify/telegram';
+import {
+  saveTelegramToken,
+  sendTelegram,
+  telegramTokenStatus,
+} from '../../shared/notify/telegram';
 
 import { premiumOps } from './premium.ops';
 import { providerService } from './premium.provider';
@@ -189,6 +193,18 @@ r.put(
 r.delete(
   '/admin/premium/providers/:id',
   async (c) => providerService.remove(await c.actor(), c.param('id')),
+  { rate: 'write' },
+);
+r.get('/admin/telegram/token', async (c) => {
+  requirePermission(await c.actor(), 'settings.manage');
+  return telegramTokenStatus();
+});
+r.put(
+  '/admin/telegram/token',
+  async (c) => {
+    const actor = requirePermission(await c.actor(), 'settings.manage');
+    return saveTelegramToken(await c.body(), actor.userId);
+  },
   { rate: 'write' },
 );
 // ปุ่ม "ส่งข้อความทดสอบ" ที่ /admin/settings/telegram (shared/notify/telegram.ts)

@@ -156,7 +156,9 @@
 - เกินโควตา = `409 reseller_quota` + `details.quota_left` · หน้าเว็บดูราคา/โควตาของตัวเองที่ `GET /premium/products/:id/me`
 - ตัวแทนไม่ใช่พนักงาน: ไม่มีสิทธิ์หลังบ้าน ไม่ขึ้นในรายชื่อพนักงาน
 
-**5) Telegram** — `shared/notify/telegram.ts` · token `TELEGRAM_BOT_TOKEN` อยู่ฝั่ง API เท่านั้น · chat id + เหตุการณ์ที่ /admin/settings/telegram
+**5) Telegram** — `shared/notify/telegram.ts` · ตั้ง Bot Token, Chat ID และเหตุการณ์ที่ `/admin/settings/telegram`
+- `GET /admin/telegram/token` แสดงสถานะ และ `PUT /admin/telegram/token` ตรวจสอบบอตกับ Telegram ก่อนเขียนทับคีย์เดิม ต้องมีสิทธิ์ `settings.manage`
+- ตัวส่งข้อความใช้โทเคนที่บันทึกแบบเข้ารหัสด้วย `INVENTORY_ENCRYPTION_KEY` ก่อน แล้วใช้ `TELEGRAM_BOT_TOKEN` จาก environment เมื่อยังไม่มีค่าที่บันทึก
 - DB `queue_telegram(event, text)` ใส่คิว outbox `telegram` เมื่อเปิดใช้ + เปิดเหตุการณ์นั้น: `order_paid` · `low_stock` · `claim` · `delivery_failed` (งานคิวล้มเหลวครบ 5 ครั้ง) · `paid_no_stock` · `report` · นอกระบบพรีเมียม: `tax_request` (คำขอใบกำกับภาษี) · `topup` (สลิปรอตรวจ + เงินเข้ากระเป๋า) ใน `20261224000000_telegram_tax_topup.sql`
 - ข้อความไม่มีค่าความลับ และไม่ใส่ข้อความที่ลูกค้าพิมพ์ตอนเคลม · ปุ่มทดสอบ `POST /admin/telegram/test` · คิวรวมข้อความ Telegram ที่รอในรอบเดียวกันเป็นก้อนเดียว (≤ 3,800 ตัวอักษร) กันโดน Telegram จำกัด ~20 ข้อความ/นาที
 
