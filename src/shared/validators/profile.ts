@@ -168,7 +168,7 @@ export const usernameSet = z.object({ username: usernameRule });
 /** กฎรหัสผ่านใหม่ — ตรงกับ passwordRule หน้าสมัคร (password-strength.tsx) */
 export const newPasswordRule = z
   .string()
-  .min(10, 'รหัสผ่านอย่างน้อย 10 ตัวอักษร')
+  .min(8, 'รหัสผ่านอย่างน้อย 8 ตัวอักษร')
   .max(72, 'รหัสผ่านยาวเกินไป')
   .regex(/[A-Za-z]/, 'ต้องมีตัวอักษร')
   .regex(/\d/, 'ต้องมีตัวเลข');

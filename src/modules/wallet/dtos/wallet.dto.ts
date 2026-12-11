@@ -10,13 +10,31 @@ export const topupSubmit = z.object({
   storage_path: z
     .string()
     .regex(/^[0-9a-f-]{36}\/topup-\d+\.(png|jpe?g|webp)$/i, 'ไฟล์สลิปไม่ถูกต้อง'),
+  request_id: z.uuid().optional(),
+  expected_fee_satang: z.number().int().nonnegative().optional(),
 });
 
 export const topupReview = z.object({
   topup_id: z.uuid(),
   decision: z.enum(['approve', 'reject']),
   note: z.string().trim().max(300).optional(),
+  trans_ref: z.string().trim().regex(/^[\w-]{5,64}$/).optional(),
+  transferred_at: z.iso.datetime({ offset: true }).optional(),
+  verified_amount_satang: z.number().int().positive().optional(),
+  receiver_account: z.string().trim().min(6).max(30).optional(),
 });
+
+export const giftTopupSubmit = z.object({
+    expected_fee_satang: z.number().int().nonnegative().optional(),
+    gift_url: z
+      .string()
+      .trim()
+      .max(256)
+      .regex(
+        /^https:\/\/gift\.truemoney\.com\/campaign\/\?v=[A-Za-z0-9_-]{8,128}$/,
+        'กรุณาใช้ลิงก์ซองจากแอป TrueMoney',
+      ),
+  });
 
 /** หมายเหตุ ไม่บังคับ (เว้นว่างได้) */
 const optionalNote = z

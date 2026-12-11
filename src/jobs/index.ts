@@ -5,18 +5,24 @@ import { checkSlip } from '../modules/payments/slip-check';
 import { runWepayBalance } from '../modules/game-topup/wepay-balance';
 import { runWepaySync } from '../modules/game-topup/wepay-sync';
 import { runGameDelivery } from '../modules/orders/game-delivery';
-import { runExpiryReminders, runPremiumReport } from '../modules/premium/premium.ops';
+import {
+  runExpiryReminders,
+  runPremiumReport,
+} from '../modules/premium/premium.ops';
 import { runOutbox } from '../modules/premium/premium.outbox';
 import { fulfilWaiting } from '../modules/premium/premium.service';
 import { runRetention } from '../modules/admin/retention.service';
 import { runMonitor } from '../modules/admin/system-monitor';
 import { runTaxInvoicePdf } from '../modules/invoices/tax-document';
+import { runCreditWorker } from '../modules/wallet/credit-worker';
+import { scanRestockedVariants } from '../modules/site-updates';
 
 /**
  * Background jobs — เรียกผ่าน Vercel Cron (varinzxify-api/vercel.json) ที่ /api/cron/<job>
  * ทุก job ทำซ้ำได้อย่างปลอดภัย (idempotent) และมี timeout ของ function กำกับ
  */
 export const jobs = {
+  'wallet-credit': runCreditWorker,
   'deliver-game': runGameDelivery,
   /** ราคาส่ง/ส่วนลดจาก wePAY → ราคาขายตามกฎกำไร — ทุก 10 นาที (game-topup/wepay-sync.ts) */
   'wepay-sync': () => runWepaySync(),
@@ -29,7 +35,7 @@ export const jobs = {
     return { released: data as number };
   },
 
-  /** คิวแจ้งเตือน (อีเมลใบเสร็จ + แจ้งเตือนในเว็บ) ที่ส่งไม่สำเร็จ/ยังไม่ส่ง — ทุก 1 นาที (premium/premium.outbox.ts) */
+  /** คิวอีเมล/แจ้งเตือนที่ยังค้าง — ทุก 1 นาที (premium/premium.outbox.ts) */
   outbox: () => runOutbox({ limit: 50 }),
 
   /** หน่วยสต๊อกแอปพรีเมียมในชุดที่เลยวันหมดอายุ → หมดอายุ — ทุก 15 นาที (modules/premium) */
@@ -160,6 +166,9 @@ export const jobs = {
     }
     return { low: low.length };
   },
+
+  /** แจ้งสมาชิกเมื่อแพ็กเกจกลับมาพร้อมขาย — ทุก 5 นาที */
+  'site-restock-updates': () => scanRestockedVariants(),
 
   /** ลบรูปสลิปที่ตรวจแล้ว + ประวัติเก่าตามค่าตั้ง retention — วันละครั้ง 03:30 เวลาไทย (admin/retention.service.ts) */
   cleanup: () => runRetention(),

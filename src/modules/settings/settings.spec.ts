@@ -23,6 +23,17 @@ describe('sectionsUpdate', () => {
 });
 
 describe('settingSchemas', () => {
+  it('auth_providers: enables all social providers by default and rejects non-boolean toggles', () => {
+    expect(settingSchemas.auth_providers.parse({})).toEqual({
+      google: true,
+      discord: true,
+      facebook: true,
+    });
+    expect(
+      settingSchemas.auth_providers.safeParse({ discord: 'yes' }).success,
+    ).toBe(false);
+  });
+
   it('home_text: แถวเก่า (มีแค่ข้อความ) ได้แบบแบนเนอร์เริ่มต้น และปฏิเสธแบบที่ไม่รู้จัก', () => {
     const old = { hero_title: 'ร้าน', hero_subtitle: 'ส่งไว' };
     expect(settingSchemas.home_text.parse(old)).toEqual({

@@ -1,15 +1,13 @@
 import { logger } from '../../common/logger/logger';
 import { db } from '../../database/supabase.service';
-import { sendOrderReceipt } from '../../shared/mail/email.service';
 
 import { orderRepository } from './order.repository';
 import { runGameDelivery } from './game-delivery';
 
 /**
  * งานหลังเงินเข้า (เรียกจาก webhook และการอนุมัติสลิป) — ทำซ้ำได้โดยไม่เกิดผลซ้ำ
- * 1) ส่งอีเมลใบเสร็จ (idempotency key ต่อคำสั่งซื้อ)
- * 2) แจ้งเตือนในระบบ
- * 3) สินค้าโหมด provider (เติมเกม) → คิวส่งให้ผู้ให้บริการ (ดู jobs/deliver-provider)
+ * 1) แจ้งเตือนในระบบ
+ * 2) สินค้าโหมด provider (เติมเกม) → คิวส่งให้ผู้ให้บริการ (ดู jobs/deliver-provider)
  */
 export async function afterOrderPaid(orderId: string, opts: { strict?: boolean } = {}) {
   // strict = โยนข้อผิดพลาดออกไป (คิว outbox จะลองใหม่ → premium/premium.outbox.ts) · ปกติ = log แล้วไปต่อ
@@ -21,20 +19,6 @@ export async function afterOrderPaid(orderId: string, opts: { strict?: boolean }
     );
     return; // ช่องทางจำลองใช้กับคำสั่งซื้อทดสอบเท่านั้น
   }
-
-  await sendOrderReceipt({
-    to: order.email,
-    orderNo: order.order_no,
-    orderId: order.id,
-    amountSatang: order.amount_satang,
-    items: order.items.map((i) => ({
-      name: `${i.variant.product.name} · ${i.variant.name}`,
-      quantity: i.quantity,
-    })),
-  }).catch((err) => {
-    logger.error('receipt.failed', { orderId, err });
-    if (opts.strict) throw err;
-  });
 
   if (order.user_id) {
     const delivered = order.status === 'delivered';

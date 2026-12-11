@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { creditRules } from '../../wallet/credit-rules';
 
 import { HOME_SECTIONS } from '../../../database';
 import { CHANNEL_KEYS } from '../../channels/channel.registry';
@@ -155,6 +156,11 @@ const musicTrack = z.object({
 const musicPlaylist = z.array(musicTrack).max(50).default([]);
 
 export const settingSchemas = {
+  auth_providers: z.object({
+    google: z.boolean().default(true),
+    discord: z.boolean().default(true),
+    facebook: z.boolean().default(true),
+  }),
   // หน้าตา & การเคลื่อนไหว: แอดมินเลือกที่ /admin/settings/ui → เว็บอ่านใน layout.tsx (UiProvider)
   // ทุกช่องมีค่าเริ่มต้น: เพิ่มช่องใหม่ในอนาคตได้ ข้อมูลเก่าไม่พัง
   ui: z.object({
@@ -338,6 +344,8 @@ export const settingSchemas = {
     promptpay: z.boolean(),
     truemoney: z.boolean(),
     bank_transfer: z.boolean(),
+    wallet_gift: z.boolean().optional(),
+    wallet_credit: creditRules.optional(),
     // บัญชีรับโอนหลายบัญชี: หน้าชำระเงินแสดงพร้อมไอคอนธนาคาร + ปุ่มคัดลอกเลข
     // และใช้ตรวจบัญชีผู้รับในสลิป (modules/payments/slip-check.ts)
     // ว่าง = ใช้ bank_name / account_name / account_no ด้านบนแบบเดิม

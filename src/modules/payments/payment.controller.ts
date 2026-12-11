@@ -1,5 +1,7 @@
 import { routes } from '../../common/router/router';
 
+import { feelFreePaySettings } from './feelfreepay.config';
+import { checkFeelFreePayAsAdmin } from './feelfreepay.service';
 import { paymentService } from './payment.service';
 
 const r = routes('/payments');
@@ -22,4 +24,17 @@ r.post(
   { status: 201, rate: 'slip' },
 );
 
-export const paymentController = r.list;
+const admin = routes('/admin/payments/feelfreepay');
+admin.get('', async (c) => feelFreePaySettings.status(await c.actor()));
+admin.put(
+  '',
+  async (c) => feelFreePaySettings.save(await c.actor(), await c.body()),
+  { rate: 'write' },
+);
+admin.post(
+  '/:id/check',
+  async (c) => checkFeelFreePayAsAdmin(await c.actor(), c.param('id')),
+  { rate: 'write' },
+);
+
+export const paymentController = [...r.list, ...admin.list];

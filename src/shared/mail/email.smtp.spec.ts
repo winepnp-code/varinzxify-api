@@ -85,6 +85,28 @@ describe('email ผ่าน SMTP (เช่น Gmail + รหัสผ่าน
     expect(files[0]!.content.toString()).toBe('%PDF-1.7 test');
   });
 
+  it('ใบเสร็จ PDF ส่งตามคำขอลูกค้าและแนบไฟล์', async () => {
+    const mail = await import('./email.service');
+    const pdf = new TextEncoder().encode('%PDF-1.7 receipt');
+    expect(
+      await mail.sendReceiptDocumentEmail({
+        to: 'buyer@shop.test',
+        receiptNo: 'RCP-123',
+        receiptId: 'order/123/request-1',
+        amountSatang: 10000,
+        pdf,
+      }),
+    ).toBe(true);
+    const msg = sent.at(-1)!;
+    expect(msg).toMatchObject({
+      to: 'buyer@shop.test',
+      subject: 'ใบเสร็จรับเงิน RCP-123',
+    });
+    const files = msg.attachments as { filename: string; content: Buffer; contentType: string }[];
+    expect(files[0]).toMatchObject({ filename: 'RCP-123.pdf', contentType: 'application/pdf' });
+    expect(files[0]!.content.toString()).toBe('%PDF-1.7 receipt');
+  });
+
   it('ส่งไม่ผ่าน → โยนข้อผิดพลาด (ให้คิวลองใหม่) โดยไม่มีรหัสผ่านในข้อความ', async () => {
     const mail = await import('./email.service');
     failNext = 'Invalid login: 535 Username and Password not accepted';

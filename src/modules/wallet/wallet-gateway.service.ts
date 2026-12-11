@@ -7,22 +7,31 @@ import { db } from '../../database/supabase.service';
 import type { OmiseCharge } from '../../shared/payments/omise';
 import { getOmise } from '../../shared/payments/services/omise.service';
 import { settingsService } from '../settings';
+import { createCreditQr, creditQrFields, creditQrReady, creditQrView, qrProviders, reconcileCreditQr, type CreditQr } from './credit-qr';
+import { creditQuote, creditRules } from './credit-rules';
 
 const startInput = z.object({
   method: z.enum(['promptpay', 'truemoney']),
   amount_satang: z.number().int().min(2000).max(10_000_000),
+  request_id: z.uuid().optional(),
+  expected_fee_satang: z.number().int().nonnegative().optional(),
 });
 
 type Method = z.infer<typeof startInput>['method'];
-type Status = 'pending' | 'approved' | 'rejected';
+type Status = 'pending' | 'approved' | 'rejected' | 'expired' | 'reconcile';
 type Topup = {
   id: string;
   amount_satang: number;
   method: Method;
   status: Status;
   provider_charge_id: string | null;
+  provider: 'omise';
+  fee_bps: number;
+  fee_satang: number;
+  expires_at: string | null;
+  receiver_name: string | null;
 };
-const fields = 'id, amount_satang, method, status, provider_charge_id';
+const fields = creditQrFields;
 
 export function missingGatewayTable(
   error: { code: string; message: string } | null,
@@ -40,8 +49,9 @@ export function missingGatewayTable(
 async function enabledMethods() {
   const { payment_info: info } = await settingsService.getPublic();
   const ready = Boolean(env().OMISE_SECRET_KEY);
+  const rules = creditRules.parse(info?.wallet_credit ?? {});
   const methods = {
-    promptpay: ready && info?.promptpay === true,
+    promptpay: info?.promptpay === true && (rules.qr_provider === 'omise' ? ready : await creditQrReady(rules)),
     truemoney: ready && info?.truemoney === true,
   };
   if (!methods.promptpay && !methods.truemoney) return methods;
@@ -84,13 +94,20 @@ export async function reconcileWalletCharge(charge: OmiseCharge) {
 }
 
 function paymentView(
-  topup: Pick<Topup, 'id' | 'status' | 'amount_satang' | 'method'>,
+  topup: Topup,
   charge?: OmiseCharge,
 ) {
   return {
     id: topup.id,
     method: topup.method,
     amount_satang: topup.amount_satang,
+    fee_bps: topup.fee_bps,
+    fee_satang: topup.fee_satang,
+    net_satang: topup.amount_satang - topup.fee_satang,
+    reference_no: topup.provider_charge_id,
+    expires_at: charge?.expires_at ?? topup.expires_at,
+    receiver_name: topup.receiver_name,
+    sandbox: false,
     status: topup.status,
     qr_url:
       topup.status === 'pending'
@@ -109,17 +126,34 @@ export const walletGatewayService = {
 
   async start(actor: Actor | null, input: unknown) {
     const a = requireActor(actor);
-    const data = startInput.parse(input);
+    const { expected_fee_satang, ...data } = startInput.parse(input);
+    const rules = creditRules.parse((await settingsService.getPublic()).payment_info?.wallet_credit ?? {});
+    if (data.request_id) {
+      const prior = await db().from('wallet_gateway_topups').select(fields).eq('user_id', a.userId).eq('request_id', data.request_id).maybeSingle();
+      if (prior.error) throw prior.error;
+      if (prior.data) {
+        if (prior.data.amount_satang !== data.amount_satang || prior.data.method !== data.method)
+          throw errors.conflict('topup_request_conflict', 'ยอดหรือช่องทางของรายการเดิมไม่ตรง');
+        return this.status(actor, prior.data.id);
+      }
+    }
     if (!(await enabledMethods())[data.method])
       throw errors.unprocessable(
         'topup_method_unavailable',
         'ช่องทางเติมเงินนี้ยังไม่พร้อมใช้งาน',
       );
+    const { fee_bps, fee_satang } = creditQuote(rules, 'promptpay', data.amount_satang);
+    if (expected_fee_satang !== undefined && expected_fee_satang !== fee_satang)
+      throw errors.conflict('fee_changed', 'ค่าธรรมเนียมเปลี่ยน กรุณากลับไปตรวจยอดอีกครั้ง');
+    if (data.method === 'promptpay' && rules.qr_provider !== 'omise')
+      return createCreditQr(a.userId, rules.qr_provider, rules, { fee_bps, fee_satang, amount_satang: data.amount_satang }, data.request_id);
     // สร้างรายการก่อนเรียกผู้ให้บริการ เพื่อให้ webhook ตรวจยอดและอ้างอิงผู้ใช้ได้
     const topup = unwrap(
       await db()
         .from('wallet_gateway_topups')
-        .insert({ ...data, user_id: a.userId })
+        .insert({ ...data, user_id: a.userId, fee_bps: data.method === 'promptpay' ? fee_bps : 0,
+          fee_satang: data.method === 'promptpay' ? fee_satang : 0, receiver_name: rules.receiver_name || null,
+          expires_at: new Date(Date.now() + 15 * 60_000).toISOString() })
         .select(fields)
         .single(),
     ) as Topup;
@@ -156,6 +190,11 @@ export const walletGatewayService = {
       .maybeSingle();
     if (error) throw error;
     if (!data) throw errors.notFound('รายการเติมเงิน');
+    if (qrProviders.includes(data.provider)) {
+      const row = data as CreditQr;
+      if (row.checked_at && Date.now() - Date.parse(row.checked_at) < 6000) return creditQrView(row);
+      return creditQrView(await reconcileCreditQr(row).catch(() => row));
+    }
     const topup = data as Topup;
     if (topup.status !== 'pending' || !topup.provider_charge_id)
       return paymentView(topup);

@@ -158,8 +158,11 @@ r.get('/wallet/topups', async (c) =>
       'approved',
       'rejected',
     ] as const),
+    c.query.q,
   ),
 );
+r.get('/wallet/topups/reconcile', async (c) => walletService.qrQueue(await c.actor(), c.query.q));
+r.post('/wallet/topups/reconcile/:id', async (c) => walletService.reviewQr(await c.actor(), c.param('id'), await c.body()));
 r.post('/wallet/topups/review', async (c) =>
   walletService.reviewTopup(await c.actor(), await c.body()),
 );

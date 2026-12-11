@@ -3,7 +3,10 @@ import { z } from 'zod';
 import { type Actor, requirePermission } from '../../common/guards/actor.guard';
 import { AppError, errors, unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
-import { profileAdminUpdate } from '../../shared/validators/profile';
+import {
+  newPasswordRule,
+  profileAdminUpdate,
+} from '../../shared/validators/profile';
 
 import {
   diffProfile,
@@ -13,14 +16,7 @@ import {
 } from './profile-history';
 import { removeAvatar, usernameConflict, usernameTaken } from './user.service';
 
-export const memberPassword = z.object({
-  password: z
-    .string()
-    .min(10, 'รหัสผ่านอย่างน้อย 10 ตัวอักษร')
-    .max(72)
-    .regex(/[A-Za-z]/, 'ต้องมีตัวอักษร')
-    .regex(/\d/, 'ต้องมีตัวเลข'),
-});
+export const memberPassword = z.object({ password: newPasswordRule });
 
 export const memberBan = z.object({
   reason: z.string().trim().min(3, 'กรุณาระบุเหตุผล').max(300),

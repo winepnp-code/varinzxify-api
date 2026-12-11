@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
+    { "path": "/api/cron/wallet-credit", "schedule": "* * * * *" },
     {
       "path": "/api/cron/release-expired",
       "schedule": "* * * * *"
@@ -44,6 +45,10 @@
     {
       "path": "/api/cron/low-stock-alert",
       "schedule": "5 * * * *"
+    },
+    {
+      "path": "/api/cron/site-restock-updates",
+      "schedule": "*/5 * * * *"
     },
     {
       "path": "/api/cron/subscription-reminders",

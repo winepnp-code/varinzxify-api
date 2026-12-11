@@ -220,6 +220,73 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     order: { column: 'starts_at', ascending: false },
     invalidate: 'cms:v1:*',
   },
+  site_updates: {
+    key: 'site_updates',
+    table: 'site_updates',
+    label: 'ประกาศและอัปเดตเว็บ',
+    permission: 'content.manage',
+    fields: [
+      {
+        name: 'kind',
+        label: 'ประเภท',
+        type: 'select',
+        options: [
+          { value: 'important', label: 'ประกาศสำคัญ' },
+          { value: 'update', label: 'อัปเดตเว็บ' },
+          { value: 'restock', label: 'เติมสต็อก (ระบบสร้างอัตโนมัติ)' },
+        ],
+        list: true,
+      },
+      {
+        name: 'audience',
+        label: 'ผู้ที่เห็น',
+        type: 'select',
+        options: [
+          { value: 'all', label: 'ทุกคนรวมผู้เยี่ยมชม' },
+          { value: 'members', label: 'สมาชิกที่เข้าสู่ระบบ' },
+        ],
+        list: true,
+      },
+      {
+        name: 'title',
+        label: 'หัวข้อ',
+        type: 'text',
+        required: true,
+        list: true,
+      },
+      { name: 'body', label: 'รายละเอียด', type: 'textarea' },
+      { name: 'link', label: 'ลิงก์', type: 'text' },
+      { name: 'starts_at', label: 'เริ่มแสดง', type: 'datetime', list: true },
+      { name: 'ends_at', label: 'สิ้นสุด', type: 'datetime', list: true },
+      {
+        name: 'active',
+        label: 'แสดงบนกระดิ่ง',
+        type: 'boolean',
+        list: true,
+        toggle: ['แสดง', 'ซ่อน'],
+      },
+    ],
+    schema: z.object({
+      kind: z.enum(['restock', 'important', 'update']),
+      audience: z.enum(['all', 'members']).default('all'),
+      title: z.string().trim().min(1).max(120),
+      body: z.string().trim().max(500).default(''),
+      link: textOrNull(300).refine(
+        (v) =>
+          !v ||
+          (v.startsWith('/') && !v.startsWith('//')) ||
+          v.startsWith('https://'),
+        'ลิงก์ต้องเป็นหน้าเว็บในร้านหรือ https://',
+      ),
+      starts_at: optionalDate,
+      ends_at: optionalDate,
+      active: z.boolean().default(true),
+    }),
+    search: ['title', 'body'],
+    order: { column: 'created_at', ascending: false },
+    invalidate: 'cms:v1:*',
+    softDeleteColumn: 'active',
+  },
   faqs: {
     key: 'faqs',
     table: 'faqs',
@@ -447,7 +514,13 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     label: 'คลังกฎและวิธีใช้งาน',
     permission: 'products.manage',
     fields: [
-      { name: 'title', label: 'ชื่อชุดกฎ', type: 'text', required: true, list: true },
+      {
+        name: 'title',
+        label: 'ชื่อชุดกฎ',
+        type: 'text',
+        required: true,
+        list: true,
+      },
       {
         name: 'body',
         label: 'ข้อความ',
@@ -468,7 +541,13 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         ],
       },
       { name: 'sort', label: 'ลำดับ', type: 'number', list: true },
-      { name: 'version', label: 'ฉบับที่', type: 'number', list: true, help: 'เพิ่มเองเมื่อแก้ข้อความ' },
+      {
+        name: 'version',
+        label: 'ฉบับที่',
+        type: 'number',
+        list: true,
+        help: 'เพิ่มเองเมื่อแก้ข้อความ',
+      },
       {
         name: 'active',
         label: 'ใช้งาน',

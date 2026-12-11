@@ -132,6 +132,37 @@ export async function sendOrderReceipt(input: {
   ).catch((err) => console.error('[email]', err instanceof Error ? err.message : err));
 }
 
+/** ส่งใบเสร็จ PDF เมื่อลูกค้ากดขอจากหน้าเอกสาร */
+export async function sendReceiptDocumentEmail(input: {
+  to: string;
+  receiptNo: string;
+  receiptId: string;
+  amountSatang: number;
+  pdf: Uint8Array;
+}) {
+  return deliver(
+    {
+      to: input.to,
+      subject: `ใบเสร็จรับเงิน ${input.receiptNo}`,
+      html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:480px;margin:auto">
+        <h2 style="font-weight:500">ใบเสร็จรับเงิน</h2>
+        <p>เลขที่ <b>${escapeHtml(input.receiptNo)}</b></p>
+        <p>ยอดชำระ <b>${formatTHB(input.amountSatang)}</b></p>
+        <p>แนบไฟล์ PDF ใบเสร็จรับเงินมากับอีเมลนี้แล้ว</p>
+      </div>`,
+      attachments: [
+        {
+          filename: `${input.receiptNo}.pdf`,
+          content: Buffer.from(input.pdf),
+          contentType: 'application/pdf',
+        },
+      ],
+    },
+    `receipt/manual/${input.receiptId}`,
+    'ใบเสร็จ',
+  );
+}
+
 /**
  * ใบกำกับภาษีเต็มรูปแบบ (HTML ในอีเมล + แนบไฟล์ PDF ถ้ามี) — ตรวจรูปแบบกับผู้ทำบัญชีก่อนใช้งานจริง
  * เรียกจาก: modules/invoices/tax-document.ts (สร้าง PDF ด้วย tax-pdf.ts แล้วส่งมาที่นี่)
@@ -156,7 +187,7 @@ export async function sendTaxInvoiceEmail(inv: {
   vat_satang: number;
   total_satang: number;
   issued_at: string;
-}, pdf?: Uint8Array) {
+}, pdf?: Uint8Array, deliveryKey = `tax-invoice/${inv.id}`) {
   const rows = inv.lines
     .map(
       (l) =>
@@ -196,7 +227,7 @@ export async function sendTaxInvoiceEmail(inv: {
           }
         : {}),
     },
-    `tax-invoice/${inv.id}`,
+    deliveryKey,
     'ใบกำกับภาษี',
   );
 }

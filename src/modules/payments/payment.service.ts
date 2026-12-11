@@ -18,6 +18,7 @@ import {
   slipReview,
   slipSubmit,
 } from './dtos/payment.dto';
+import { startFeelFreePay } from './feelfreepay.service';
 import { paymentRepository } from './payment.repository';
 import { checkSlip, type SlipCheckOutcome } from './slip-check';
 import type { PaymentNext } from './types/payment.type';
@@ -47,6 +48,8 @@ export const paymentService = {
       : new Date(Date.now() + 15 * 60_000);
     switch (order.payment_method) {
       case 'promptpay': {
+        const feelFreePay = await startFeelFreePay(order.id, order.amount_satang, expiresAt);
+        if (feelFreePay) return feelFreePay;
         const { charge, qrUrl } = await getOmise().createPromptPayCharge({
           amountSatang: order.amount_satang,
           orderId: order.id,
@@ -286,6 +289,8 @@ export const paymentService = {
       throw errors.conflict('not_refundable', 'รายการนี้คืนเงินไม่ได้');
     if (data.amount_satang > payment.amount_satang)
       throw errors.unprocessable('refund_too_much', 'ยอดคืนเกินยอดชำระ');
+    if (payment.provider === 'feelfreepay')
+      throw errors.conflict('external_refund_required', 'กรุณาดำเนินการคืนเงินผ่าน FeelFreePay');
     const { data: waitingGame, error: gameError } = await db()
       .from('order_items')
       .select('id')

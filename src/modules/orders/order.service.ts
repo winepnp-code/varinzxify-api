@@ -8,6 +8,7 @@ import { errors, pageMeta, paginationSchema } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 import { cartService } from '../cart/cart.service';
 import type { CartOwner } from '../cart/types/cart.type';
+import { pollFeelFreePay } from '../payments/feelfreepay.service';
 import { paymentService } from '../payments/payment.service';
 import { assertFeature, assertOrdersOpen } from '../settings/feature-gate';
 
@@ -101,8 +102,12 @@ export const orderService = {
 
   /** หน้า /payment ใช้ order id (UUID สุ่ม เดาไม่ได้) เป็นสิทธิ์เข้าถึงชั่วคราว — คืนเฉพาะข้อมูลที่จำเป็นต่อการจ่าย */
   async paymentStatus(orderId: string) {
-    const order = await orderRepository.byId(orderId);
+    let order = await orderRepository.byId(orderId);
     if (!order) throw errors.notFound('คำสั่งซื้อ');
+    if (order.status === 'pending' && order.payment_method === 'promptpay') {
+      const changed = await pollFeelFreePay(orderId).catch(() => false);
+      if (changed) order = (await orderRepository.byId(orderId)) ?? order;
+    }
     return {
       order_no: order.order_no,
       status: order.status,

@@ -21,6 +21,7 @@ import { reviewController } from './modules/reviews/review.controller';
 import { rewardController } from './modules/rewards/reward.controller';
 import { secretaryController } from './modules/secretary/secretary-controller';
 import { settingsController } from './modules/settings/settings.controller';
+import { siteUpdateController } from './modules/site-updates';
 import { supportController } from './modules/support/support.controller';
 import { userController } from './modules/users/user.controller';
 import { walletController } from './modules/wallet/wallet.controller';
@@ -29,6 +30,7 @@ import { walletController } from './modules/wallet/wallet.controller';
 export const ROUTES = [
   ...appController,
   ...settingsController,
+  ...siteUpdateController,
   ...categoryController,
   ...productController,
   ...channelController,

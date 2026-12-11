@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import {
   type Actor,
   requireActor,
@@ -13,9 +15,22 @@ import {
   unwrap,
 } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
+import { requireEnv } from '../../config/env.validation';
+import {
+  decryptSecret,
+  sha256,
+} from '../../shared/security/services/crypto.service';
 import { SLIP_MIME } from '../payments/dtos/payment.dto';
+import { settingsService } from '../settings';
+import { isLocalSupabase } from '../../database/supabase-admin';
+import { creditQuote, creditRules } from './credit-rules';
 
-import { balanceAdjust, topupReview, topupSubmit } from './dtos/wallet.dto';
+import {
+  balanceAdjust,
+  giftTopupSubmit,
+  topupReview,
+  topupSubmit,
+} from './dtos/wallet.dto';
 import { missingGatewayTable } from './wallet-gateway.service';
 
 const EXT: Record<string, string> = {
@@ -28,6 +43,41 @@ async function rpc(fn: string, args: Record<string, unknown>) {
   const { data, error } = await db().rpc(fn, args);
   if (error) throw fromDbError(error) ?? error;
   return data as unknown;
+}
+
+async function assertCanSubmitTopup(userId: string) {
+  const limit = await rateLimit('checkout', `topup:${userId}`);
+  if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
+  const pending = await db()
+    .from('wallet_topups')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId)
+    .eq('status', 'pending');
+  if (pending.error) throw pending.error;
+  if ((pending.count ?? 0) >= 3)
+    throw errors.unprocessable(
+      'topup_pending_limit',
+      'มีรายการรอตรวจ 3 รายการแล้ว กรุณารอแอดมินตรวจก่อน',
+    );
+}
+
+export async function walletGiftEnabled() {
+  const { payment_info } = await settingsService.getPublic();
+  return (
+    process.env.NODE_ENV !== 'production' && isLocalSupabase() && process.env.WALLET_GIFT_DEMO === 'true' && payment_info?.wallet_gift === true
+  );
+}
+
+export function bankAccounts(info: Awaited<ReturnType<typeof settingsService.getPublic>>['payment_info']) {
+  const accounts = info?.accounts?.length
+    ? info.accounts.filter((row) => row.enabled && row.bank !== 'promptpay' && row.bank !== 'truemoney').map((row) => row.account_no)
+    : [info?.account_no ?? ''];
+  return accounts.map((account) => account.replace(/\D/g, '')).filter((account) => account.length >= 6);
+}
+
+async function assertBankTopupEnabled() {
+  const { payment_info } = await settingsService.getPublic();
+  if (payment_info?.bank_transfer === false) throw errors.featureOff();
 }
 
 /**
@@ -51,13 +101,13 @@ export const walletService = {
         .limit(30),
       db()
         .from('wallet_topups')
-        .select('id, amount_satang, status, note, created_at')
+        .select('id, amount_satang, fee_satang, fee_bps, status, note, created_at, storage_path, review_reason')
         .eq('user_id', a.userId)
         .order('created_at', { ascending: false })
         .limit(10),
       db()
         .from('wallet_gateway_topups')
-        .select('id, amount_satang, method, status, created_at')
+        .select('id, amount_satang, fee_satang, fee_bps, method, status, created_at, expires_at, provider_charge_id')
         .eq('user_id', a.userId)
         .not('provider_charge_id', 'is', null)
         .order('created_at', { ascending: false })
@@ -67,21 +117,32 @@ export const walletService = {
       balance_satang: (unwrap(profile) as { balance_satang: number })
         .balance_satang,
       transactions: tx.data ?? [],
-      topups: topups.data ?? [],
+      topups: ((topups.data ?? []) as {
+        id: string; amount_satang: number; fee_satang: number; fee_bps: number; storage_path: string | null;
+        status: string; note: string | null; review_reason: string | null; created_at: string;
+      }[]).map(({ storage_path, ...row }) => ({ ...row, method: storage_path ? 'bank' as const : 'gift' as const })),
       gateway_topups: (missingGatewayTable(gateway.error)
         ? []
-        : unwrap(gateway)) as {
+        : unwrap(gateway) as {
         id: string;
         amount_satang: number;
+        fee_satang: number;
+        fee_bps: number;
         method: 'promptpay' | 'truemoney';
         status: string;
         created_at: string;
-      }[],
+        expires_at: string | null;
+        provider_charge_id: string | null;
+      }[]).map(({ expires_at, provider_charge_id, ...row }) => ({ ...row,
+        reference_no: provider_charge_id,
+        status: row.status === 'pending' && expires_at && Date.parse(expires_at) <= Date.now() ? 'expired' : row.status,
+      })),
     };
   },
 
   async createTopupUpload(actor: Actor | null, contentType: string) {
     const a = requireActor(actor);
+    await assertBankTopupEnabled();
     if (!SLIP_MIME.includes(contentType as (typeof SLIP_MIME)[number]))
       throw errors.badRequest('รองรับเฉพาะไฟล์ PNG, JPG, WEBP');
     const path = `${a.userId}/topup-${Date.now()}.${EXT[contentType]}`;
@@ -94,27 +155,55 @@ export const walletService = {
 
   async submitTopup(actor: Actor | null, input: unknown) {
     const a = requireActor(actor);
-    const limit = await rateLimit('checkout', `topup:${a.userId}`);
-    if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
-    const data = topupSubmit.parse(input);
+    await assertBankTopupEnabled();
+    await assertCanSubmitTopup(a.userId);
+    const { expected_fee_satang, ...data } = topupSubmit.parse(input);
     if (!data.storage_path.startsWith(`${a.userId}/`)) throw errors.forbidden();
-    const pending = await db()
-      .from('wallet_topups')
-      .select('id', { count: 'exact', head: true })
-      .eq('user_id', a.userId)
-      .eq('status', 'pending');
-    if ((pending.count ?? 0) >= 3)
-      throw errors.unprocessable(
-        'topup_pending_limit',
-        'มีรายการรอตรวจ 3 รายการแล้ว กรุณารอแอดมินตรวจก่อน',
-      );
-    return unwrap(
-      await db()
+    const info = (await settingsService.getPublic()).payment_info;
+    const { fee_bps, fee_satang } = creditQuote(creditRules.parse(info?.wallet_credit ?? {}), 'bank', data.amount_satang);
+    if (expected_fee_satang !== undefined && expected_fee_satang !== fee_satang)
+      throw errors.conflict('fee_changed', 'ค่าธรรมเนียมเปลี่ยน กรุณากลับไปตรวจยอดอีกครั้ง');
+    const fields = 'id, amount_satang, fee_bps, fee_satang, status, created_at';
+    const result = await db()
         .from('wallet_topups')
-        .insert({ user_id: a.userId, ...data })
-        .select('id, amount_satang, status, created_at')
-        .single(),
-    );
+        .insert({ user_id: a.userId, ...data, fee_bps, fee_satang, receiver_accounts: bankAccounts(info) })
+        .select(fields).single();
+    if (result.error?.code === '23505') {
+      const existing = await db().from('wallet_topups').select(fields).eq('user_id', a.userId)
+        .eq(data.request_id ? 'request_id' : 'storage_path', data.request_id ?? data.storage_path).maybeSingle();
+      if (existing.data && existing.data.amount_satang === data.amount_satang) return existing.data;
+      throw errors.conflict('topup_duplicate', 'รายการเติมเงินนี้ถูกส่งแล้ว');
+    }
+    return unwrap(result);
+  },
+
+  async giftTopup(actor: Actor | null, input: unknown, confirm: boolean) {
+    const a = requireActor(actor);
+    if (!(await walletGiftEnabled())) throw errors.featureOff();
+    const { gift_url, expected_fee_satang } = giftTopupSubmit.parse(input);
+    const code = new URL(gift_url).searchParams.get('v')!;
+    if (code === 'demoExpired200') throw errors.conflict('gift_expired', 'ซองนี้หมดอายุแล้ว');
+    if (code === 'demoUsed200') throw errors.conflict('gift_already_submitted', 'ซองนี้ถูกใช้แล้ว');
+    if (!/^demoCredit200[A-Za-z0-9_-]{8,60}$/.test(code)) throw errors.badRequest('ลิงก์นี้ใช้ในโหมดทดสอบไม่ได้');
+    const gift_hash = sha256(gift_url);
+    const known = await db().from('wallet_topups').select('id').eq('gift_hash', gift_hash).maybeSingle();
+    if (known.error) throw known.error;
+    if (known.data) throw errors.conflict('gift_already_submitted', 'ซองนี้ถูกใช้แล้ว');
+    const fees = creditQuote(creditRules.parse((await settingsService.getPublic()).payment_info?.wallet_credit ?? {}), 'gift', 20000);
+    if (!confirm) return { ...fees, id: null, status: 'ready' as const };
+    if (expected_fee_satang !== fees.fee_satang) throw errors.conflict('fee_changed', 'กรุณาตรวจยอดและยืนยันค่าธรรมเนียมใหม่');
+    const saved = await db().rpc('credit_wallet_demo_gift', {
+      p_user: a.userId, p_hash: gift_hash, p_amount: fees.amount_satang, p_bps: fees.fee_bps, p_fee: fees.fee_satang,
+    });
+    if (saved.error?.code === '23505')
+      throw errors.conflict('gift_already_submitted', 'ซองนี้ถูกใช้แล้ว');
+    return { ...fees, id: unwrap(saved) as string, status: 'approved' as const };
+  },
+
+  async quote(actor: Actor | null, input: unknown) {
+    requireActor(actor);
+    const { method, amount_satang } = z.object({ method: z.enum(['bank', 'promptpay']), amount_satang: z.number().int() }).parse(input);
+    return creditQuote(creditRules.parse((await settingsService.getPublic()).payment_info?.wallet_credit ?? {}), method, amount_satang);
   },
 
   /** ชำระคำสั่งซื้อของตัวเองด้วยยอดเงิน (เรียกจาก paymentService.start) */
@@ -127,21 +216,26 @@ export const walletService = {
   },
 
   /* ------------------------------ หลังบ้าน */
-  async topupQueue(actor: Actor | null, status: string) {
+  async topupQueue(actor: Actor | null, status: string, search?: string) {
     requirePermission(actor, 'payments.manage');
-    return unwrap(
-      await db()
-        .from('wallet_topups')
-        .select(
-          'id, amount_satang, storage_path, status, note, created_at, reviewed_at, user:profiles!wallet_topups_user_id_fkey(id, customer_code, display_name, email)',
-        )
-        .eq('status', status)
-        .order('created_at', { ascending: status === 'pending' })
-        .limit(100),
+    const target = z.string().trim().max(128).regex(/^[\w.@+-]*$/).parse(search ?? '');
+    let query = db().from('wallet_topups').select(
+      'id, amount_satang, fee_satang, fee_bps, trans_ref, review_reason, storage_path, gift_link_enc, status, note, created_at, reviewed_at, user:profiles!wallet_topups_user_id_fkey!inner(id, customer_code, display_name, email), reviewer:profiles!wallet_topups_reviewed_by_fkey(display_name,email)',
+    ).eq('status', status);
+    if (target) query = z.uuid().safeParse(target).success ? query.eq('id', target)
+      : target.includes('@') ? query.eq('user.email', target.toLowerCase()) : query.eq('trans_ref', target.toUpperCase());
+    const rows = unwrap(
+      await query.order('created_at', { ascending: status === 'pending' }).limit(100),
     ) as unknown as {
       id: string;
       amount_satang: number;
-      storage_path: string;
+      fee_satang: number;
+      fee_bps: number;
+      trans_ref: string | null;
+      review_reason: string | null;
+      reviewer: { display_name: string | null; email: string | null } | null;
+      storage_path: string | null;
+      gift_link_enc: string | null;
       status: string;
       note: string | null;
       created_at: string;
@@ -153,17 +247,61 @@ export const walletService = {
         email: string | null;
       };
     }[];
+    return rows.map(({ gift_link_enc, ...row }) => ({
+      ...row,
+      gift_url: gift_link_enc
+        ? decryptSecret(gift_link_enc, requireEnv('INVENTORY_ENCRYPTION_KEY'))
+        : null,
+    }));
+  },
+
+  async qrQueue(actor: Actor | null, search?: string) {
+    requirePermission(actor, 'payments.manage');
+    const target = z.string().trim().max(128).regex(/^[\w.@+-]*$/).parse(search ?? '');
+    let query = db().from('wallet_gateway_topups').select('id, amount_satang, fee_satang, verified_amount_satang, provider_charge_id, external_ref, review_reason, review_note, reviewed_at, user:profiles!wallet_gateway_topups_user_id_fkey!inner(email), reviewer:profiles!wallet_gateway_topups_reviewed_by_fkey(display_name,email)').eq('status','reconcile');
+    if (target) query = z.uuid().safeParse(target).success ? query.eq('id',target)
+      : target.includes('@') ? query.eq('user.email', target.toLowerCase()) : query.or(`provider_charge_id.eq.${target},external_ref.eq.${target}`);
+    return unwrap(await query.order('created_at',{ascending:false}).limit(100)) as unknown as {
+      id: string; amount_satang: number; fee_satang: number; verified_amount_satang: number | null;
+      provider_charge_id: string; external_ref: string | null; review_reason: string; review_note: string | null;
+      reviewed_at: string | null; user: { email: string | null };
+      reviewer: { display_name: string | null; email: string | null } | null;
+    }[];
+  },
+
+  async reviewQr(actor: Actor | null, id: string, input: unknown) {
+    const admin = requirePermission(actor, 'payments.manage');
+    const { note } = z.object({ note: z.string().trim().min(1).max(300) }).parse(input);
+    const { data, error } = await db().from('wallet_gateway_topups')
+      .update({ review_note: note, reviewed_by: admin.userId, reviewed_at: new Date().toISOString() })
+      .eq('id', z.uuid().parse(id)).eq('status','reconcile').is('reviewed_at',null).select('id').maybeSingle();
+    if (error) throw error;
+    if (!data) throw errors.conflict('already_reviewed', 'รายการนี้ถูกตรวจไปแล้ว');
+    return { ok: true };
   },
 
   async reviewTopup(actor: Actor | null, input: unknown) {
     const a = requirePermission(actor, 'payments.manage');
     const data = topupReview.parse(input);
-    const changed = (await rpc('review_topup', {
+    const topup = unwrap(await db().from('wallet_topups').select('storage_path, amount_satang, status, receiver_accounts').eq('id', data.topup_id).maybeSingle(), 'รายการเติมเงิน') as { storage_path: string | null; amount_satang: number; status: string; receiver_accounts: string[] };
+    if (topup.status !== 'pending') throw errors.conflict('already_reviewed', 'รายการนี้ถูกตรวจไปแล้ว');
+    if (data.decision === 'approve' && topup.storage_path) {
+      const accounts = topup.receiver_accounts?.length ? topup.receiver_accounts : bankAccounts((await settingsService.getPublic()).payment_info);
+      if (!data.trans_ref || !data.transferred_at || !data.receiver_account || data.verified_amount_satang !== topup.amount_satang ||
+        !accounts.includes(data.receiver_account.replace(/\D/g, '')))
+        throw errors.badRequest('ตรวจยอดที่ได้รับ เลขบัญชี วันเวลา และเลขธุรกรรมจากธนาคารให้ครบ');
+    }
+    const result = await db().rpc('review_credit_topup', {
       p_id: data.topup_id,
       p_approve: data.decision === 'approve',
       p_actor: a.userId,
       p_note: data.note ?? null,
-    })) as boolean;
+      p_trans_ref: data.trans_ref ?? null,
+      p_verified_at: data.transferred_at ?? null,
+    });
+    if (result.error?.code === '23505') throw errors.conflict('transfer_reused', 'เลขธุรกรรมนี้ถูกใช้แล้ว');
+    if (result.error?.message.includes('invalid_bank_transfer_evidence')) throw errors.badRequest('วันเวลาธุรกรรมอยู่นอกช่วงที่รับตรวจ');
+    const changed = unwrap(result) as boolean;
     if (!changed)
       throw errors.conflict('already_reviewed', 'รายการนี้ถูกตรวจไปแล้ว');
     return { ok: true };

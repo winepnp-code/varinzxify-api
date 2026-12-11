@@ -9,6 +9,17 @@ import {
   parseYoutubeId,
   playerUidSchema,
 } from './';
+import { newPasswordRule } from './profile';
+
+describe('newPasswordRule', () => {
+  it('ยอมรับรหัสผ่าน 8 ตัวที่มีทั้งตัวอักษรและตัวเลข', () => {
+    expect(newPasswordRule.safeParse('Abc12345').success).toBe(true);
+  });
+
+  it('ปฏิเสธรหัสผ่านที่สั้นกว่า 8 ตัว', () => {
+    expect(newPasswordRule.safeParse('Abc1234').success).toBe(false);
+  });
+});
 
 describe('formatTHB', () => {
   it('จัดรูปแบบเงินบาทจากสตางค์', () => {

@@ -122,6 +122,12 @@ export interface ContactChannel {
 }
 
 export interface StoreSettings {
+  /** OAuth providers shown on login and registration pages */
+  auth_providers?: {
+    google: boolean;
+    discord: boolean;
+    facebook: boolean;
+  };
   store: {
     name: string;
     tagline: string;
@@ -162,6 +168,8 @@ export interface StoreSettings {
     promptpay: boolean;
     truemoney: boolean;
     bank_transfer: boolean;
+    wallet_gift?: boolean;
+    wallet_credit?: import('../../wallet/credit-rules').CreditRules;
     // ช่องใหม่: ข้อมูลเก่าที่บันทึกก่อนมีช่องนี้จะไม่มีค่า → หน้าเว็บต้องรองรับ undefined
     accounts?: PaymentAccount[];
     slip_note?: string;

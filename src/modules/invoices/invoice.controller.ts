@@ -1,5 +1,6 @@
 import { routes } from '../../common/router/router';
 
+import { receiptService } from './receipt.service';
 import { taxService } from './tax.service';
 
 /**
@@ -10,6 +11,16 @@ import { taxService } from './tax.service';
 const r = routes();
 
 /* ---------- ลูกค้า (ต้องเข้าระบบ) ---------- */
+r.get('/receipts', async (c) => receiptService.mine(await c.actor()));
+r.get('/receipts/:source/:id/pdf', async (c) =>
+  receiptService.pdf(await c.actor(), c.param('source'), c.param('id')),
+);
+r.post(
+  '/receipts/:source/:id/email',
+  async (c) =>
+    receiptService.email(await c.actor(), c.param('source'), c.param('id')),
+  { rate: 'write' },
+);
 r.get('/tax/eligible', async (c) => taxService.eligible(await c.actor()));
 r.get('/tax/requests', async (c) => taxService.mine(await c.actor()));
 r.post(
@@ -41,6 +52,11 @@ r.get('/tax/invoices/:id', async (c) =>
 // ลิงก์ดาวน์โหลด PDF ต้นฉบับ อายุ 5 นาที (tax-document.ts)
 r.get('/tax/invoices/:id/pdf', async (c) =>
   taxService.pdf(await c.actor(), c.param('id')),
+);
+r.post(
+  '/tax/invoices/:id/email',
+  async (c) => taxService.sendEmail(await c.actor(), c.param('id')),
+  { rate: 'write' },
 );
 
 /* ---------- หลังบ้าน (สิทธิ์ payments.manage) ---------- */

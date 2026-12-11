@@ -1,16 +1,16 @@
 import { logger } from '../../common/logger/logger';
 import { env } from '../../config/env.validation';
 import { db } from '../../database/supabase.service';
-import { emailProvider, sendTaxInvoiceEmail } from '../../shared/mail/email.service';
+import { sendTaxInvoiceEmail } from '../../shared/mail/email.service';
 
 import { invoiceRepository } from './invoice.repository';
 import { buildTaxInvoicePdf } from './tax-pdf';
 
 /**
- * ใบกำกับภาษีระยะ 2: สร้างไฟล์ PDF จริง → เก็บใน bucket ส่วนตัว → แนบอีเมล (docs/ROADMAP.md หัวข้อ 2)
+ * สร้างใบกำกับภาษี PDF → เก็บใน bucket ส่วนตัว · ส่งอีเมลเฉพาะเมื่อลูกค้าหรือแอดมินกดส่ง
  *
- *   คำขอ approved → generating (ล็อกกันสองงานทำพร้อมกัน) → สร้าง/เก็บ PDF → ส่งอีเมลแนบไฟล์ → emailed
- *   ยังไม่ตั้งค่าอีเมล  = เก็บ PDF ไว้ คำขอกลับเป็นสถานะเดิม (ลูกค้าดาวน์โหลดได้ · แอดมินกดส่งซ้ำได้)
+ *   คำขอ approved → generating (ล็อกกันสองงานทำพร้อมกัน) → สร้าง/เก็บ PDF → approved
+ *   ส่งอีเมล         = เฉพาะเมื่อลูกค้าหรือแอดมินกดส่ง · แนบไฟล์ PDF เดียวกับที่ดาวน์โหลด
  *   ผิดพลาด         = นับ tax_invoices.pdf_attempts ครบ 3 ครั้งหยุดลอง + แจ้งแอดมิน (ในเว็บ + Telegram)
  *
  * เรียกจาก: tax.service.ts (ตอนอนุมัติ / ส่งซ้ำ / ลูกค้ากดดาวน์โหลด) และงานเบื้องหลัง 'tax-invoice-pdf' (src/jobs/index.ts ทุก 5 นาที)
@@ -52,13 +52,12 @@ export async function ensureInvoicePdf(invoiceId: string) {
   const inv = await invoiceRepository.byId(invoiceId);
   const bytes = await buildTaxInvoicePdf(inv);
   const path = state.pdf_path ?? `${state.user_id ?? 'guest'}/${state.invoice_no}.pdf`;
-  if (!state.pdf_path) {
-    const up = await db()
-      .storage.from(TAX_PDF_BUCKET)
-      .upload(path, bytes, { contentType: 'application/pdf', upsert: true });
-    if (up.error) throw new Error(`อัปโหลด PDF ไม่สำเร็จ: ${up.error.message}`);
+  const up = await db()
+    .storage.from(TAX_PDF_BUCKET)
+    .upload(path, bytes, { contentType: 'application/pdf', upsert: true });
+  if (up.error) throw new Error(`อัปโหลด PDF ไม่สำเร็จ: ${up.error.message}`);
+  if (!state.pdf_path)
     await db().from('tax_invoices').update({ pdf_path: path }).eq('id', invoiceId);
-  }
   return { path, bytes, inv };
 }
 
@@ -82,7 +81,7 @@ async function alertAdmins(invoiceNo: string) {
           user_id,
           type: 'tax_invoice_failed',
           title,
-          body: 'ระบบหยุดลองอัตโนมัติแล้ว ตรวจการตั้งค่าอีเมลแล้วกด "ส่งอีเมลซ้ำ" ที่หน้าคำขอใบกำกับภาษี',
+          body: 'ระบบหยุดสร้าง PDF อัตโนมัติแล้ว ตรวจพื้นที่จัดเก็บและกดส่งซ้ำที่หน้าคำขอใบกำกับภาษี',
           link: `${env().SITE_URL}/admin/tax-requests?status=approved`,
         })),
       );
@@ -90,7 +89,13 @@ async function alertAdmins(invoiceNo: string) {
   await db().rpc('queue_telegram', { p_event: 'tax_request', p_text: `⚠️ ${title} · ตรวจที่หลังบ้าน` });
 }
 
-export type DeliverResult = 'emailed' | 'no_email' | 'failed' | 'busy' | 'skipped';
+export type DeliverResult =
+  | 'emailed'
+  | 'pdf_ready'
+  | 'no_email'
+  | 'failed'
+  | 'busy'
+  | 'skipped';
 
 /**
  * สร้าง PDF + ส่งอีเมลของคำขอ 1 รายการ (ทำซ้ำได้ปลอดภัย)
@@ -126,6 +131,10 @@ export async function deliverTaxInvoice(requestId: string, opts: { manual?: bool
 
   try {
     const { bytes, inv } = await ensureInvoicePdf(r.invoice_id);
+    if (!opts.manual) {
+      await back(r.status);
+      return 'pdf_ready';
+    }
     const sent = await sendTaxInvoiceEmail(inv, bytes);
     if (!sent) {
       await back(r.status); // ยังไม่ตั้งค่าอีเมล: มีไฟล์แล้ว รอส่งเมื่อพร้อม
@@ -154,7 +163,7 @@ export async function deliverTaxInvoice(requestId: string, opts: { manual?: bool
 /**
  * งานเบื้องหลัง 'tax-invoice-pdf' (ทุก 5 นาที · vercel.json):
  *   1) generating ที่ค้างเกิน 10 นาที → กลับเป็นสถานะเดิม
- *   2) คำขอ approved ที่ยังไม่มี PDF หรือยังไม่ได้ส่งอีเมล (เมื่อตั้งค่าอีเมลแล้ว) และยังลองไม่ครบ 3 ครั้ง → ทำต่อ
+ *   2) คำขอ approved ที่ยังไม่มี PDF และยังลองไม่ครบ 3 ครั้ง → สร้างไฟล์
  */
 export async function runTaxInvoicePdf({ limit = 20 } = {}) {
   const stuckBefore = new Date(Date.now() - STUCK_MS).toISOString();
@@ -180,19 +189,16 @@ export async function runTaxInvoicePdf({ limit = 20 } = {}) {
     .not('invoice_id', 'is', null)
     .order('reviewed_at', { ascending: true })
     .limit(100);
-  const canEmail = emailProvider() !== null;
-  const result = { reset: stuck?.length ?? 0, emailed: 0, pdf_only: 0, failed: 0 };
+  const result = { reset: stuck?.length ?? 0, pdf_only: 0, failed: 0 };
   let done = 0;
   for (const row of (rows ?? []) as { id: string; invoice_id: string }[]) {
     if (done >= limit) break;
     const state = await pdfState(row.invoice_id);
     if (!state || state.pdf_attempts >= TAX_PDF_MAX_ATTEMPTS) continue;
-    // มี PDF แล้วแต่ยังไม่ตั้งค่าอีเมล = ไม่มีอะไรให้ทำ (ไม่วนสร้างซ้ำทุกรอบ)
-    if (state.pdf_path && !canEmail) continue;
+    if (state.pdf_path) continue;
     done++;
     const res = await deliverTaxInvoice(row.id);
-    if (res === 'emailed') result.emailed++;
-    else if (res === 'no_email') result.pdf_only++;
+    if (res === 'pdf_ready') result.pdf_only++;
     else if (res === 'failed') result.failed++;
   }
   return result;

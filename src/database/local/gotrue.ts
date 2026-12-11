@@ -19,7 +19,7 @@ import { hashPassword, LOCAL_DATA_DIR } from './local-database';
  */
 
 const ACCESS_TTL = 60 * 60;
-const REFRESH_TTL = 60 * 60 * 24 * 30;
+const REFRESH_TTL = 60 * 60 * 24 * 365;
 
 let secretCache: Buffer | undefined;
 function secret(): Buffer {
@@ -473,7 +473,7 @@ export async function handleAuth(
     return fail(
       400,
       'provider_disabled',
-      'เข้าสู่ระบบด้วย Google ต้องต่อ Supabase จริง',
+      'เข้าสู่ระบบด้วย Google, Facebook หรือ Discord ต้องตั้งค่าและเชื่อมต่อ Supabase โปรเจกต์จริง',
     );
 
   return fail(404, 'not_found', `ไม่รองรับ ${route} ในโหมดพัฒนาบนเครื่อง`);

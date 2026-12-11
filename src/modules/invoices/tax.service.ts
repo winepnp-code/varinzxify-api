@@ -7,15 +7,23 @@ import { rateLimit } from '../../common/guards/rate-limit.guard';
 import { errors, fromDbError, unwrap } from '../../common/http/http';
 import { logger } from '../../common/logger/logger';
 import { db } from '../../database/supabase.service';
-import { sendTaxInvoiceVoidedEmail } from '../../shared/mail/email.service';
 import {
+  sendTaxInvoiceEmail,
+  sendTaxInvoiceVoidedEmail,
+} from '../../shared/mail/email.service';
+import {
+  isValidThaiTaxId,
   taxProfileInput,
   taxRequestInput,
 } from '../../shared/validators/forms';
 import { z } from 'zod';
 
 import { invoiceRepository } from './invoice.repository';
-import { deliverTaxInvoice, signedInvoicePdf } from './tax-document';
+import {
+  deliverTaxInvoice,
+  ensureInvoicePdf,
+  signedInvoicePdf,
+} from './tax-document';
 import {
   itemForCategory,
   TAX_ITEM_CODES,
@@ -27,10 +35,9 @@ import {
 /**
  * ระบบขอใบกำกับภาษีจาก "การเติมเงินด้วยสลิป" (ยอด ≥ 1,000 บาท ตั้งได้ที่ tax.min_topup_satang)
  *
- *   ลูกค้า:  เลือกรายการเติมเงินที่อนุมัติแล้ว → กรอก/เลือกข้อมูลภาษีที่บันทึกไว้ → ดูตัวอย่าง → ส่งคำขอ (pending)
- *   แอดมิน:  ดูคิว → อนุมัติ (เลือกชื่อรายการ ระบบแนะนำให้) / ขอแก้ไข / ปฏิเสธ
- *   อนุมัติ: approve_tax_request() ในฐานข้อมูลออกเลขที่ (ตรวจซ้ำทุกเงื่อนไข) → สร้าง PDF + ส่งอีเมลแนบไฟล์ → emailed
- *            (tax-document.ts · ไม่สำเร็จ = งานเบื้องหลัง 'tax-invoice-pdf' ลองต่อ สูงสุด 3 ครั้ง)
+ *   ลูกค้า:  เลือกรายการเติมเงินที่อนุมัติแล้ว → กรอก/เลือกข้อมูลภาษีที่บันทึกไว้ → ดูตัวอย่าง → ส่งคำขอ
+ *   ระบบ:   issue_tax_request() ตรวจข้อมูลและออกเลขที่ทันที → สร้าง PDF · ลูกค้าดาวน์โหลด/ส่งอีเมลเอง
+ *   แอดมิน: คิวเดิมยังรองรับคำขอเก่าที่รอตรวจ และยกเลิกใบที่ออกแล้ว
  *   ลูกค้าดูเอกสารที่ /account/tax-invoices/[id] + ดาวน์โหลด PDF ต้นฉบับ (GET /tax/invoices/:id/pdf)
  *
  * ตาราง: tax_requests, tax_profiles, tax_invoices (migrations/20261215000000_tax_requests.sql)
@@ -113,8 +120,18 @@ async function taxSettings() {
     .eq('key', 'tax')
     .maybeSingle();
   const v = (data?.value ?? {}) as Record<string, unknown>;
+  const sellerTaxId = String(v.seller_tax_id ?? '').replace(/\D/g, '');
+  const sellerName = String(v.seller_name ?? '').trim();
+  const sellerAddress = String(v.seller_address ?? '').trim();
   return {
-    enabled: v.vat_registered === true,
+    enabled:
+      v.vat_registered === true &&
+      isValidThaiTaxId(sellerTaxId) &&
+      !!sellerName &&
+      !!sellerAddress &&
+      !sellerName.startsWith('[') &&
+      !sellerAddress.startsWith('['),
+    vatRate: Number(v.vat_rate ?? 7),
     minSatang: Number(v.min_topup_satang ?? 100_000),
     days: Number(v.request_days ?? 30),
   };
@@ -241,6 +258,7 @@ export const taxService = {
     );
     return {
       enabled: s.enabled,
+      vat_rate: s.vatRate,
       min_topup_satang: s.minSatang,
       request_days: s.days,
       topups: (
@@ -320,7 +338,18 @@ export const taxService = {
       throw fromDbError(error) ?? error;
     }
     if (save_profile) await this.saveProfile(a, data).catch(() => null); // บันทึกไม่ได้ไม่ขวางคำขอ
-    return row as unknown as TaxRequestRow;
+
+    const invoiceId = unwrap(
+      await db().rpc('issue_tax_request', {
+        p_request: row.id,
+        p_item_label: taxItemLabel(suggested),
+      }),
+    ) as string;
+    const issued = await ownRequest(a.userId, row.id);
+    const pdfResult = await deliverTaxInvoice(row.id);
+    if (pdfResult === 'failed')
+      logger.error('tax.auto_pdf_pending', { requestId: row.id, invoiceId });
+    return issued;
   },
 
   /** คำขอของฉัน (ใหม่สุดก่อน) + เลขที่ใบกำกับเมื่อออกแล้ว */
@@ -413,6 +442,30 @@ export const taxService = {
   async pdf(actor: Actor | null, id: string) {
     await this.invoice(actor, id); // ตรวจสิทธิ์แบบเดียวกับหน้าเอกสาร (คนอื่น = 404)
     return signedInvoicePdf(id);
+  },
+
+  /** ส่งใบกำกับ PDF ไปยังอีเมลที่ลูกค้าระบุไว้เมื่อยื่นคำขอ */
+  async sendEmail(actor: Actor | null, id: string) {
+    const inv = await this.invoice(actor, id);
+    const { bytes } = await ensureInvoicePdf(id);
+    const sent = await sendTaxInvoiceEmail(
+      inv,
+      bytes,
+      `tax-invoice/manual/${id}/${crypto.randomUUID()}`,
+    );
+    if (!sent)
+      throw errors.unprocessable(
+        'email_not_configured',
+        'ร้านยังไม่ได้ตั้งค่าระบบอีเมล กรุณาดาวน์โหลด PDF จากเว็บไซต์',
+      );
+    await invoiceRepository.markEmailed(id);
+    if (inv.request_id)
+      await db()
+        .from('tax_requests')
+        .update({ status: 'emailed', updated_at: new Date().toISOString() })
+        .eq('id', inv.request_id)
+        .in('status', ['approved', 'emailed']);
+    return { ok: true, email: inv.email };
   },
 
   /* ------------------------------ ข้อมูลภาษีที่บันทึกไว้ */

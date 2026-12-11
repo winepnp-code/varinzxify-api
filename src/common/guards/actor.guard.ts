@@ -38,6 +38,7 @@ export async function loadActor(
     role_code: RoleCode;
     roles: { role_permissions: { permission_code: Permission }[] } | null;
   }[];
+  const isSuperAdmin = rows.some(({ role_code }) => role_code === 'super_admin');
   const staff = rows.some(
     ({ role_code }) => role_code === 'super_admin' || role_code === 'admin',
   );
@@ -54,6 +55,13 @@ export async function loadActor(
         continue;
       permissions.add(p.permission_code);
     }
+  }
+  if (isSuperAdmin && !mfaRequired) {
+    const { data: catalog, error: catalogError } = await db()
+      .from('permissions')
+      .select('code');
+    if (catalogError) throw catalogError;
+    for (const row of catalog ?? []) permissions.add(row.code as Permission);
   }
   return {
     userId,
