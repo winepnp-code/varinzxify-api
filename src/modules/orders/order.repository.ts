@@ -8,7 +8,7 @@ export const ORDER_VIEW = `id, order_no, kind, email, status, subtotal_satang, d
   reserved_until, paid_at, delivered_at, created_at, user_id,
   items:order_items(id, quantity, unit_price_satang, player_uid, player_server, delivered_at, delivery_note,
     requires_delivery_login, delivery_mode_snapshot, game_delivery:game_delivery_jobs(status),
-    variant:product_variants(name, duration_days, lead_days_min, lead_days_max, form_template_id, product:products(slug, name))),
+    variant:product_variants(name, duration_days, warranty_days, lead_days_min, lead_days_max, form_template_id, product:products(slug, name))),
   payments(id, method, status, qr_url, authorize_uri, expires_at)`;
 
 type Row = OrderView & { user_id: string | null };

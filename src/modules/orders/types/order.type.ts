@@ -16,6 +16,8 @@ export interface OrderItemView {
   variant: {
     name: string;
     duration_days: number | null;
+    /** วันรับประกันนับจากส่งมอบ (null/0 = ไม่มีประกัน) → หน้า /support กรองรายการที่เคลมได้ (กติกาเดียวกับ support.service.ts) */
+    warranty_days?: number | null;
     lead_days_min: number | null;
     lead_days_max: number | null;
     /** มีค่า = แพ็กเกจแอปพรีเมียม (ข้อมูลรับสินค้าอยู่ที่ /premium/orders/:id/delivery) */
