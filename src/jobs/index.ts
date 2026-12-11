@@ -8,6 +8,7 @@ import { runExpiryReminders, runPremiumReport } from '../modules/premium/premium
 import { runOutbox } from '../modules/premium/premium.outbox';
 import { fulfilWaiting } from '../modules/premium/premium.service';
 import { runRetention } from '../modules/admin/retention.service';
+import { runMonitor } from '../modules/admin/system-monitor';
 
 /**
  * Background jobs — เรียกผ่าน Vercel Cron (varinzxify-api/vercel.json) ที่ /api/cron/<job>
@@ -158,6 +159,8 @@ export const jobs = {
 
   /** ลบรูปสลิปที่ตรวจแล้ว + ประวัติเก่าตามค่าตั้ง retention — วันละครั้ง 03:30 เวลาไทย (admin/retention.service.ts) */
   cleanup: () => runRetention(),
+  /** ตรวจสุขภาพระบบ + แจ้ง Telegram เมื่อมีปัญหา/กลับมาปกติ — ทุก 5 นาที (admin/system-monitor.ts) */
+  monitor: () => runMonitor(),
 } as const;
 
 export type JobName = keyof typeof jobs;

@@ -17,6 +17,7 @@ import { crudService } from './crud.service';
 import { emailAdminService } from './email-admin.service';
 import { retentionService } from './retention.service';
 import { storageService } from './storage.service';
+import { systemStatus } from './system-monitor';
 import { opsService } from './operations.service';
 import { getResource } from './resources';
 import { worklistService } from './worklist.service';
@@ -517,6 +518,8 @@ r.post(
 );
 // พื้นที่เก็บข้อมูล: ใช้ไป/เหลือ/เพดาน (storage.service.ts ← DB storage_usage() · เพดาน env SITE_STORAGE_LIMIT_MB)
 r.get('/storage', async (c) => storageService.usage(await c.actor()));
+// สถานะระบบ (หน้า /admin/system) ← system-monitor.ts
+r.get('/system/status', async (c) => systemStatus(await c.actor()));
 // ลบสลิป/ประวัติเก่า: ดูยอดที่จะลบ + ลบตอนนี้ (retention.service.ts ← DB retention_slips / retention_logs)
 r.get('/retention', async (c) => retentionService.status(await c.actor()));
 r.post('/retention/run', async (c) => retentionService.run(await c.actor()), {

@@ -98,9 +98,14 @@ async function telegramRequest(
  */
 export async function sendTelegram(
   text: string,
-  opts: { chatId?: string; fetch?: typeof fetch } = {},
+  opts: {
+    chatId?: string;
+    fetch?: typeof fetch;
+    /** ใช้แค่ TELEGRAM_BOT_TOKEN จาก env ไม่อ่านฐานข้อมูล (งาน monitor ตอนฐานข้อมูลล่ม ← admin/system-monitor.ts) */
+    useEnvToken?: boolean;
+  } = {},
 ) {
-  const encryptedToken = await storedToken();
+  const encryptedToken = opts.useEnvToken ? undefined : await storedToken();
   const token = encryptedToken
     ? decryptSecret(encryptedToken, requireEnv('INVENTORY_ENCRYPTION_KEY'))
     : env().TELEGRAM_BOT_TOKEN;

@@ -363,7 +363,7 @@
 ---
 
 ## 5. แจ้งเตือน Telegram ✅ (ทำพร้อมแอปพรีเมียมระยะ 3)
-- ตั้งค่าในหลังบ้าน (key `telegram`, **private**): `{ enabled, chat_id, on_order_paid, on_low_stock, on_claim, on_delivery_failed, on_paid_no_stock, on_report, on_tax_request, on_topup }`
+- ตั้งค่าในหลังบ้าน (key `telegram`, **private**): `{ enabled, chat_id, on_order_paid, on_low_stock, on_claim, on_delivery_failed, on_paid_no_stock, on_report, on_tax_request, on_topup, on_storage, on_system }` (`on_system` = ระบบมีปัญหา/กลับมาปกติ ส่งตรงไม่ผ่านคิว ← `admin/system-monitor.ts`)
 - **Bot token** กรอกได้จากหลังบ้าน ตรวจสอบกับ Telegram และเก็บแบบเข้ารหัสในข้อมูลส่วนตัว ระบบใช้ `TELEGRAM_BOT_TOKEN` จาก environment เมื่อยังไม่มีค่าที่บันทึก API ตอบกลับเพียงสถานะ
 - ส่งแบบเบื้องหลัง: `src/shared/notify/telegram.ts` + คิวตาราง `outbox` เดิม (kind `telegram`, ข้อความอยู่ใน `payload`) · ฐานข้อมูลใส่คิวผ่าน `queue_telegram()` · งาน `outbox` (ทุก 1 นาที, `premium/premium.outbox.ts`) ส่งออก (รวมข้อความที่รอเป็นก้อนเดียว กัน Telegram จำกัด ~20 ข้อความ/นาที)
 - API: `GET/PUT /admin/settings/telegram` · `GET/PUT /admin/telegram/token` · `POST /admin/telegram/test` (ส่งข้อความทดสอบ)
@@ -417,7 +417,7 @@
 | บีบอัดรูป / Telegram / PDF / อีเมล | ทำเบื้องหลัง | 🟡 Telegram ผ่านคิว outbox แล้ว · อีเมลยังส่งตรงตอนทำรายการ (ส่งไม่ได้ = แค่ลง log ไม่ทำให้รายการล้ม) · PDF ยังไม่มี |
 | กันขายซ้ำ / ตัดเงินซ้ำ | ล็อกแถวในฐานข้อมูล + idempotency key | ✅ `place_order`, `wallet_apply`, `approve_tax_request` |
 | ผู้ใช้พร้อมกัน | ทดสอบ 100 / 500 / 1,000 / 5,000 | ⬜ เขียนสคริปต์ k6 ใน `varinzxify-api/load/` |
-| ระบบล่ม | Monitoring + Recovery | ⬜ health check `/api/v1/health` + แจ้ง Telegram |
+| ระบบล่ม | Monitoring + Recovery | ✅ `GET /api/v1/health/ready` (ฐานข้อมูล + คิวงาน · ล่ม = 503 ให้ตัวเช็ก uptime ภายนอก) · งาน cron `monitor` ทุก 5 นาทีแจ้ง Telegram ตรง (เริ่มเสีย / ซ้ำทุก 1 ชม. / กลับมาปกติ) · หน้า `/admin/system` + ความพร้อมก่อนเปิดขาย · ⬜ เจ้าของต้องสมัคร UptimeRobot/Better Stack เอง (กรณี API ดับทั้งตัว) |
 | ฐานข้อมูล | Backup + ทดสอบ Restore | ⬜ ใช้ backup ของ Supabase + ซ้อม restore เดือนละครั้ง |
 
 ---
@@ -441,7 +441,7 @@
 | --- | --- | --- | --- |
 | 1 | ⬜ ย้ายจาก PGlite (ตัวจำลอง) ไป Supabase จริง + สำรองข้อมูล (PITR) | ข้อมูลจริงต้องไม่หายเมื่อเครื่องดับ | README «ก่อนเปิดขายจริง» |
 | 2 | ✅ ทดสอบซื้อจริงครบวงจร (e2e): สมัคร → ใส่ตะกร้า → จ่าย (สลิป/กระเป๋า) → แอดมินอนุมัติ → ได้ของ → เคลม · ต่อไป: เพิ่มเคสเติมเกม, PromptPay, คูปอง | กันบัคที่ลูกค้าเจอก่อนเรา | `npm run e2e:flow` (`varinzxify-client/e2e-flow/`) |
-| 3 | ⬜ monitoring + แจ้งเตือนเมื่อ API ล่ม (ส่ง Telegram) | รู้ปัญหาก่อนลูกค้าทัก | §8 |
+| 3 | ✅ monitoring + แจ้งเตือนเมื่อ API ล่ม (ส่ง Telegram) · เหลือ: สมัครตัวเช็ก uptime ภายนอก (ทำในหน้า `/admin/system`) | รู้ปัญหาก่อนลูกค้าทัก | §8, `admin/system-monitor.ts` |
 | 3.1 | ✅ หน้าแจ้งเคลมแสดงเฉพาะรายการที่ยังอยู่ในประกัน พร้อมวัน «เคลมได้ถึง» (API ส่ง `warranty_days` ใน ORDER_VIEW · สูตรใน `lib/warranty.ts` = `support.service.ts`) · มี e2e ตรวจ | ลูกค้าไม่เลือกรายการที่เคลมไม่ได้ | `support/page.tsx`, `lib/warranty.ts` |
 | 4 | 🟡 คู่มือหลังบ้าน: เพิ่มคู่มือให้หน้าที่ยังไม่มี + ภาพหน้าจอ | พนักงานใหม่ใช้งานได้เอง | `page-guides.ts`, `docs/USER_GUIDE.md` |
 

@@ -50,6 +50,10 @@
       "schedule": "30 17 * * *"
     },
     {
+      "path": "/api/cron/monitor",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/cleanup",
       "schedule": "30 20 * * *"
     }
