@@ -7,7 +7,7 @@ import { rateLimit } from '../../common/guards/rate-limit.guard';
 import { errors, fromDbError, unwrap } from '../../common/http/http';
 import { logger } from '../../common/logger/logger';
 import { db } from '../../database/supabase.service';
-import { sendTaxInvoiceEmail, sendTaxInvoiceVoidedEmail } from '../../shared/mail/email.service';
+import { sendTaxInvoiceVoidedEmail } from '../../shared/mail/email.service';
 import {
   taxProfileInput,
   taxRequestInput,
@@ -15,6 +15,7 @@ import {
 import { z } from 'zod';
 
 import { invoiceRepository } from './invoice.repository';
+import { deliverTaxInvoice, signedInvoicePdf } from './tax-document';
 import {
   itemForCategory,
   TAX_ITEM_CODES,
@@ -28,8 +29,9 @@ import {
  *
  *   ลูกค้า:  เลือกรายการเติมเงินที่อนุมัติแล้ว → กรอก/เลือกข้อมูลภาษีที่บันทึกไว้ → ดูตัวอย่าง → ส่งคำขอ (pending)
  *   แอดมิน:  ดูคิว → อนุมัติ (เลือกชื่อรายการ ระบบแนะนำให้) / ขอแก้ไข / ปฏิเสธ
- *   อนุมัติ: approve_tax_request() ในฐานข้อมูลออกเลขที่ (ตรวจซ้ำทุกเงื่อนไข) → ส่งอีเมล → emailed
- *   ลูกค้าดู/พิมพ์เอกสาร (PDF ผ่านเบราว์เซอร์) ที่ /account/tax-invoices/[id]
+ *   อนุมัติ: approve_tax_request() ในฐานข้อมูลออกเลขที่ (ตรวจซ้ำทุกเงื่อนไข) → สร้าง PDF + ส่งอีเมลแนบไฟล์ → emailed
+ *            (tax-document.ts · ไม่สำเร็จ = งานเบื้องหลัง 'tax-invoice-pdf' ลองต่อ สูงสุด 3 ครั้ง)
+ *   ลูกค้าดูเอกสารที่ /account/tax-invoices/[id] + ดาวน์โหลด PDF ต้นฉบับ (GET /tax/invoices/:id/pdf)
  *
  * ตาราง: tax_requests, tax_profiles, tax_invoices (migrations/20261215000000_tax_requests.sql)
  * endpoint: tax.controller.ts · เอกสาร API: README.md ในโฟลเดอร์นี้
@@ -206,25 +208,6 @@ async function ownRequest(userId: string, id: string) {
     'คำขอใบกำกับภาษี',
   ) as unknown as TaxRequestRow;
   return row;
-}
-
-/** ส่งอีเมลใบกำกับ → สถานะ emailed (ส่งไม่ได้/ยังไม่ตั้งค่าอีเมล = คง approved ไว้ ส่งซ้ำได้จากหลังบ้าน) */
-async function emailInvoice(requestId: string, invoiceId: string) {
-  try {
-    const sent = await sendTaxInvoiceEmail(
-      await invoiceRepository.byId(invoiceId),
-    );
-    if (!sent) return false;
-    await invoiceRepository.markEmailed(invoiceId);
-    await db()
-      .from('tax_requests')
-      .update({ status: 'emailed', updated_at: new Date().toISOString() })
-      .eq('id', requestId);
-    return true;
-  } catch (err) {
-    logger.error('tax.email_failed', { requestId, err });
-    return false;
-  }
 }
 
 export const taxService = {
@@ -426,6 +409,12 @@ export const taxService = {
     return invoiceRepository.byId(id);
   },
 
+  /** ลิงก์ดาวน์โหลด PDF ต้นฉบับ (signed URL อายุ 5 นาที) — เจ้าของหรือทีมงานสิทธิ์การเงิน · ใบที่ยกเลิกแล้ว = ไม่พบ */
+  async pdf(actor: Actor | null, id: string) {
+    await this.invoice(actor, id); // ตรวจสิทธิ์แบบเดียวกับหน้าเอกสาร (คนอื่น = 404)
+    return signedInvoicePdf(id);
+  },
+
   /* ------------------------------ ข้อมูลภาษีที่บันทึกไว้ */
   async profiles(actor: Actor | null) {
     const a = requireActor(actor);
@@ -543,9 +532,10 @@ export const taxService = {
           p_note: data.note,
         }),
       ) as string;
-      const emailed = await emailInvoice(id, invoiceId);
+      // สร้าง PDF + ส่งอีเมลทันที (ไม่สำเร็จไม่ขวางการอนุมัติ งานเบื้องหลังลองต่อให้)
+      const res = await deliverTaxInvoice(id).catch(() => 'failed' as const);
       return {
-        status: emailed ? 'emailed' : 'approved',
+        status: res === 'emailed' ? 'emailed' : 'approved',
         invoice_id: invoiceId,
       };
     }
@@ -606,7 +596,7 @@ export const taxService = {
     return { status: 'voided' as const, invoice_no: invoiceNo, emailed };
   },
 
-  /** ส่งอีเมลใบกำกับซ้ำ (เช่น ตอนอนุมัติยังไม่ได้ตั้งค่าอีเมล) */
+  /** ส่งอีเมลใบกำกับซ้ำพร้อมแนบ PDF (เช่น ตอนอนุมัติยังไม่ได้ตั้งค่าอีเมล / ลองอัตโนมัติครบ 3 ครั้งแล้ว) → นับครั้งใหม่ */
   async resend(actor: Actor | null, id: string) {
     requirePermission(actor, 'payments.manage');
     const { data } = await db()
@@ -617,11 +607,15 @@ export const taxService = {
     const invoiceId = (data as { invoice_id: string | null } | null)
       ?.invoice_id;
     if (!invoiceId) throw errors.notFound('ใบกำกับภาษีของคำขอนี้');
-    const sent = await emailInvoice(id, invoiceId);
-    if (!sent)
+    const res = await deliverTaxInvoice(id, { manual: true });
+    if (res === 'busy')
+      throw errors.conflict('tax_invoice_busy', 'ระบบกำลังสร้าง/ส่งเอกสารนี้อยู่ ลองใหม่อีกครั้งในอีกสักครู่');
+    if (res !== 'emailed')
       throw errors.unprocessable(
         'email_not_sent',
-        'ส่งอีเมลไม่สำเร็จ (ตรวจการตั้งค่า RESEND_API_KEY)',
+        res === 'no_email'
+          ? 'ยังไม่ได้ตั้งค่าอีเมล (RESEND_API_KEY หรือ SMTP_*) · สร้างไฟล์ PDF ไว้แล้ว ลูกค้าดาวน์โหลดได้'
+          : 'สร้าง/ส่งเอกสารไม่สำเร็จ ดูรายละเอียดใน log แล้วลองใหม่',
       );
     return { ok: true };
   },

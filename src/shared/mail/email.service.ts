@@ -29,7 +29,9 @@ export function emailFrom() {
   return e.EMAIL_FROM;
 }
 
-type Mail = { to: string | string[]; subject: string; html: string };
+/** ไฟล์แนบ (เช่น PDF ใบกำกับภาษี ← modules/invoices/tax-document.ts) · รูปแบบเดียวกันใช้ได้ทั้ง Resend และ SMTP */
+type Attachment = { filename: string; content: Buffer; contentType: string };
+type Mail = { to: string | string[]; subject: string; html: string; attachments?: Attachment[] };
 
 /**
  * ส่ง 1 ฉบับ: คืน true = ส่งแล้ว · false = ยังไม่ตั้งค่าอีเมล · ส่งไม่ผ่าน = โยนข้อผิดพลาด (ให้คิวลองใหม่)
@@ -130,7 +132,10 @@ export async function sendOrderReceipt(input: {
   ).catch((err) => console.error('[email]', err instanceof Error ? err.message : err));
 }
 
-/** ใบกำกับภาษีเต็มรูปแบบ (HTML ในอีเมล) — ตรวจรูปแบบกับผู้ทำบัญชีก่อนใช้งานจริง */
+/**
+ * ใบกำกับภาษีเต็มรูปแบบ (HTML ในอีเมล + แนบไฟล์ PDF ถ้ามี) — ตรวจรูปแบบกับผู้ทำบัญชีก่อนใช้งานจริง
+ * เรียกจาก: modules/invoices/tax-document.ts (สร้าง PDF ด้วย tax-pdf.ts แล้วส่งมาที่นี่)
+ */
 export async function sendTaxInvoiceEmail(inv: {
   id: string;
   invoice_no: string;
@@ -151,7 +156,7 @@ export async function sendTaxInvoiceEmail(inv: {
   vat_satang: number;
   total_satang: number;
   issued_at: string;
-}) {
+}, pdf?: Uint8Array) {
   const rows = inv.lines
     .map(
       (l) =>
@@ -181,7 +186,15 @@ export async function sendTaxInvoiceEmail(inv: {
           <tr><td>ภาษีมูลค่าเพิ่ม ${inv.vat_rate}%</td><td style="text-align:right">${formatTHB(inv.vat_satang)}</td></tr>
           <tr><td><b>รวมทั้งสิ้น</b></td><td style="text-align:right"><b>${formatTHB(inv.total_satang)}</b></td></tr>
         </table>
+        ${pdf ? '<p style="margin-top:16px;font-size:13px;color:#7a6470">แนบไฟล์ PDF ต้นฉบับมากับอีเมลนี้ เก็บไว้ใช้อ้างอิงได้</p>' : ''}
       </div>`,
+      ...(pdf
+        ? {
+            attachments: [
+              { filename: `${inv.invoice_no}.pdf`, content: Buffer.from(pdf), contentType: 'application/pdf' },
+            ],
+          }
+        : {}),
     },
     `tax-invoice/${inv.id}`,
     'ใบกำกับภาษี',

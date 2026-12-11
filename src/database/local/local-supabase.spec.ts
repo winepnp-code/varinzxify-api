@@ -2596,6 +2596,39 @@ describe('local supabase', () => {
     expect(
       (await call('GET', `/tax/invoices/${invoice_id}`, other)).status,
     ).toBe(404);
+
+    // ระยะ 2: อนุมัติแล้วสร้าง PDF จริงเก็บใน bucket tax-invoices (ยังไม่ตั้งค่าอีเมล = มีไฟล์ แต่สถานะยัง approved)
+    const ldb = await localDb();
+    const pdfRow = async (id: string) =>
+      (
+        await ldb.query<{ pdf_path: string | null; pdf_attempts: number; pdf_error: string | null }>(
+          'select pdf_path, pdf_attempts, pdf_error from public.tax_invoices where id = $1',
+          [id],
+        )
+      ).rows[0]!;
+    expect((await pdfRow(invoice_id)).pdf_path).toMatch(/^[0-9a-f-]{36}\/[A-Z]+\d{4}-\d{6}\.pdf$/);
+    const pdfLink = await call('GET', `/tax/invoices/${invoice_id}/pdf`, token);
+    expect(pdfLink.status, JSON.stringify(pdfLink.body)).toBe(200);
+    const link = pdfLink.body!.data as { url: string; filename: string; expires_in: number };
+    expect(link.expires_in).toBe(300);
+    expect(link.filename).toMatch(/\.pdf$/);
+    const file = await handleLocalSupabase(new Request(link.url), false);
+    expect(file.status).toBe(200);
+    expect(new TextDecoder().decode((await file.arrayBuffer()).slice(0, 5))).toBe('%PDF-');
+    // คนอื่นขอลิงก์ไม่ได้ · ไม่มีลิงก์ = เปิดไฟล์ใน bucket ส่วนตัวตรง ๆ ไม่ได้
+    expect((await call('GET', `/tax/invoices/${invoice_id}/pdf`, other)).status).toBe(404);
+    expect(
+      (await handleLocalSupabase(new Request(link.url.replace(/\?.*$/, '').replace('/sign/', '/public/')), false))
+        .status,
+    ).toBe(404);
+    // งานเบื้องหลัง: มีไฟล์แล้ว + ยังไม่ตั้งค่าอีเมล → ไม่สร้างซ้ำทุกรอบ
+    const { runJob } = await import('../../jobs');
+    expect(await runJob('tax-invoice-pdf')).toMatchObject({ emailed: 0, pdf_only: 0, failed: 0 });
+    // แอดมินกดส่งซ้ำตอนยังไม่ตั้งค่าอีเมล → แจ้งชัด ๆ (ไฟล์ยังอยู่)
+    const resend = await call('POST', `/admin/tax/requests/${req.id}/resend`, adminToken);
+    expect(resend.status).toBe(422);
+    expect(resend.body!.error!.message).toContain('ยังไม่ได้ตั้งค่าอีเมล');
+
     const mine = (await call('GET', '/tax/requests', token)).body!.data as {
       status: string;
       invoice_no: string | null;
@@ -2682,6 +2715,37 @@ describe('local supabase', () => {
     const newNo = latest.find((r) => r.id === reId)!.invoice_no;
     expect(newNo).toMatch(/^[A-Z]+\d{4}-\d{6}$/);
     expect(newNo).not.toBe(mine[0]!.invoice_no);
+
+    // ใบที่ยกเลิกแล้วขอลิงก์ PDF ไม่ได้
+    expect((await call('GET', `/tax/invoices/${invoice_id}/pdf`, token)).status).toBe(404);
+
+    // สร้าง/เก็บ PDF ล้มเหลว (ให้ bucket รับแต่รูป) → ลองได้ 3 ครั้ง แล้วหยุด + แจ้งแอดมินในเว็บ
+    const newInvoice = (reApproved.body!.data as { invoice_id: string }).invoice_id;
+    await ldb.query("update storage.buckets set allowed_mime_types = array['image/png'] where id = 'tax-invoices'");
+    await ldb.query('update public.tax_invoices set pdf_path = null where id = $1', [newInvoice]);
+    for (let i = 1; i <= 3; i++) {
+      expect(await runJob('tax-invoice-pdf')).toMatchObject({ failed: 1 });
+      expect((await pdfRow(newInvoice)).pdf_attempts).toBe(i);
+    }
+    expect((await pdfRow(newInvoice)).pdf_error).toContain('อัปโหลด PDF ไม่สำเร็จ');
+    expect(await runJob('tax-invoice-pdf')).toMatchObject({ failed: 0 }); // ครบ 3 ครั้ง ไม่ลองเองอีก
+    const { rows: alerts } = await ldb.query<{ title: string }>(
+      "select title from public.notifications where type = 'tax_invoice_failed'",
+    );
+    expect(alerts.length).toBeGreaterThan(0);
+    expect(alerts[0]!.title).toContain(newNo!);
+    // คำขอไม่ค้างที่ generating
+    expect(
+      (await ldb.query<{ status: string }>('select status from public.tax_requests where id = $1', [reId])).rows[0]!
+        .status,
+    ).toBe('approved');
+    // แก้ปัญหาแล้วแอดมินกดส่งซ้ำ → นับครั้งใหม่ สร้างไฟล์ได้ (ยังไม่ตั้งค่าอีเมลในเทสต์ = 422 แต่มีไฟล์แล้ว)
+    await ldb.query(
+      "update storage.buckets set allowed_mime_types = array['application/pdf'] where id = 'tax-invoices'",
+    );
+    expect((await call('POST', `/admin/tax/requests/${reId}/resend`, adminToken)).status).toBe(422);
+    expect(await pdfRow(newInvoice)).toMatchObject({ pdf_attempts: 0, pdf_error: null });
+    expect((await pdfRow(newInvoice)).pdf_path).not.toBeNull();
   });
 
   it('game top-up via wePAY: import, wallet order, confirmed callback, auto refund on failure', async () => {

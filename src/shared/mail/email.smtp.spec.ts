@@ -54,6 +54,37 @@ describe('email ผ่าน SMTP (เช่น Gmail + รหัสผ่าน
     });
   });
 
+  it('ใบกำกับภาษีแนบไฟล์ PDF (ระยะ 2 ← modules/invoices/tax-document.ts)', async () => {
+    const mail = await import('./email.service');
+    const pdf = new TextEncoder().encode('%PDF-1.7 test');
+    const ok = await mail.sendTaxInvoiceEmail(
+      {
+        id: 'inv-10',
+        invoice_no: 'INV2026-000010',
+        buyer_name: 'บริษัท ลูกค้า จำกัด',
+        buyer_tax_id: '1234567890121',
+        buyer_branch: 'สำนักงานใหญ่',
+        buyer_address: '99/1 กรุงเทพฯ 10110',
+        email: 'buyer@shop.test',
+        seller: { seller_name: 'ร้าน', seller_tax_id: '0105567051084', seller_branch: 'สำนักงานใหญ่', seller_address: 'กรุงเทพฯ' },
+        lines: [{ name: 'Digital Services', quantity: 1, unit_price_satang: 100000 }],
+        subtotal_satang: 93458,
+        vat_rate: 7,
+        vat_satang: 6542,
+        total_satang: 100000,
+        issued_at: '2026-12-11T08:00:00Z',
+      },
+      pdf,
+    );
+    expect(ok).toBe(true);
+    const msg = sent.at(-1)!;
+    expect(msg.subject).toBe('ใบกำกับภาษี/ใบเสร็จรับเงิน เลขที่ INV2026-000010');
+    const files = msg.attachments as { filename: string; content: Buffer; contentType: string }[];
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ filename: 'INV2026-000010.pdf', contentType: 'application/pdf' });
+    expect(files[0]!.content.toString()).toBe('%PDF-1.7 test');
+  });
+
   it('ส่งไม่ผ่าน → โยนข้อผิดพลาด (ให้คิวลองใหม่) โดยไม่มีรหัสผ่านในข้อความ', async () => {
     const mail = await import('./email.service');
     failNext = 'Invalid login: 535 Username and Password not accepted';

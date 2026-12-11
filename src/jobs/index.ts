@@ -9,6 +9,7 @@ import { runOutbox } from '../modules/premium/premium.outbox';
 import { fulfilWaiting } from '../modules/premium/premium.service';
 import { runRetention } from '../modules/admin/retention.service';
 import { runMonitor } from '../modules/admin/system-monitor';
+import { runTaxInvoicePdf } from '../modules/invoices/tax-document';
 
 /**
  * Background jobs — เรียกผ่าน Vercel Cron (varinzxify-api/vercel.json) ที่ /api/cron/<job>
@@ -161,6 +162,8 @@ export const jobs = {
   cleanup: () => runRetention(),
   /** ตรวจสุขภาพระบบ + แจ้ง Telegram เมื่อมีปัญหา/กลับมาปกติ — ทุก 5 นาที (admin/system-monitor.ts) */
   monitor: () => runMonitor(),
+  /** ใบกำกับภาษี: สร้าง PDF + ส่งอีเมลแนบไฟล์ที่ยังค้าง (ลองสูงสุด 3 ครั้ง) — ทุก 5 นาที (invoices/tax-document.ts) */
+  'tax-invoice-pdf': () => runTaxInvoicePdf(),
 } as const;
 
 export type JobName = keyof typeof jobs;

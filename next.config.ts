@@ -6,6 +6,8 @@ const config: NextConfig = {
   // ฐานข้อมูลจำลอง (PGlite) โหลดไฟล์ WASM จากแพ็กเกจเอง — ห้าม bundle
   // imapflow ใช้ socket ของ Node (อ่านกล่องอีเมลรับรหัส modules/mail-codes) — ห้าม bundle เช่นกัน
   serverExternalPackages: ['@electric-sql/pglite', 'imapflow', 'postal-mime'],
+  // ฟอนต์ไทยสำหรับ PDF ใบกำกับภาษี (modules/invoices/tax-pdf.ts อ่านด้วย fs) — แนบไฟล์ไปกับ function ตอน deploy
+  outputFileTracingIncludes: { '/api/**': ['./assets/fonts/**'] },
   async headers() {
     return [
       {

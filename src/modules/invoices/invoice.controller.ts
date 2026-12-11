@@ -38,6 +38,10 @@ r.delete('/tax/profiles/:id', async (c) =>
 r.get('/tax/invoices/:id', async (c) =>
   taxService.invoice(await c.actor(), c.param('id')),
 );
+// ลิงก์ดาวน์โหลด PDF ต้นฉบับ อายุ 5 นาที (tax-document.ts)
+r.get('/tax/invoices/:id/pdf', async (c) =>
+  taxService.pdf(await c.actor(), c.param('id')),
+);
 
 /* ---------- หลังบ้าน (สิทธิ์ payments.manage) ---------- */
 r.get('/admin/tax/requests', async (c) =>
