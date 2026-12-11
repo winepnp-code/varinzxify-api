@@ -7,6 +7,7 @@ import type {
   CONTACT_TYPES,
   EFFECTS,
   EffectsSettings,
+  HERO_STYLES,
   MOTION_LEVELS,
   MUSIC_PAGES,
   MUSIC_POSITIONS,
@@ -18,6 +19,7 @@ import type {
 
 export type ToastPosition = (typeof TOAST_POSITIONS)[number];
 export type MotionLevel = (typeof MOTION_LEVELS)[number];
+export type HeroStyle = (typeof HERO_STYLES)[number];
 
 /** หน้าตา & การเคลื่อนไหว (ดู settingSchemas.ui) */
 export interface UiSettings {
@@ -199,7 +201,15 @@ export interface StoreSettings {
     default_sort: string;
   };
   legal: { terms_md: string; privacy_md: string };
-  home_text: { hero_title: string; hero_subtitle: string };
+  /** ข้อความ + แบบแบนเนอร์หลักหน้าแรก (แถวเก่าอาจยังไม่มีช่อง hero_* → หน้าเว็บใช้ค่าเริ่มต้น) */
+  home_text: {
+    hero_title: string;
+    hero_subtitle: string;
+    hero_style?: HeroStyle;
+    hero_autoplay?: boolean;
+    hero_interval?: number;
+    hero_caption?: boolean;
+  };
   /** รับรหัสยืนยันจากอีเมล → modules/mail-codes (แถวเก่าอาจยังไม่มี) */
   mail_codes?: {
     enabled: boolean;

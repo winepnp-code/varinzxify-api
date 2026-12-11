@@ -23,6 +23,23 @@ describe('sectionsUpdate', () => {
 });
 
 describe('settingSchemas', () => {
+  it('home_text: แถวเก่า (มีแค่ข้อความ) ได้แบบแบนเนอร์เริ่มต้น และปฏิเสธแบบที่ไม่รู้จัก', () => {
+    const old = { hero_title: 'ร้าน', hero_subtitle: 'ส่งไว' };
+    expect(settingSchemas.home_text.parse(old)).toEqual({
+      ...old,
+      hero_style: 'classic',
+      hero_autoplay: true,
+      hero_interval: 5,
+      hero_caption: true,
+    });
+    expect(
+      settingSchemas.home_text.safeParse({ ...old, hero_style: 'spin' }).success,
+    ).toBe(false);
+    expect(
+      settingSchemas.home_text.safeParse({ ...old, hero_interval: 1 }).success,
+    ).toBe(false);
+  });
+
   it('ui: ส่งค่าว่างได้ค่าเริ่มต้นครบ และปฏิเสธค่าผิด', () => {
     expect(settingSchemas.ui.parse({})).toEqual({
       loader: 'orbit',
