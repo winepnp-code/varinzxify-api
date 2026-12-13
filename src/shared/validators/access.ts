@@ -47,6 +47,7 @@ export const SETTING_KEYS = [
   'product_display',
   'legal',
   'home_text',
+  'home_design',
   'effects',
   'ui',
   'stock_push',
@@ -71,7 +72,7 @@ export function isSettingKey(key: string): key is SettingKey {
 /** สิทธิ์ที่ใช้แก้แต่ละคีย์: กติกาดาวให้ผู้ดูแลรางวัล, เนื้อหาให้ผู้ดูแล CMS, ที่เหลือต้องมีสิทธิ์ตั้งค่าร้าน */
 export function settingPermission(key: string): Permission {
   if (key === 'star_rules') return 'rewards.manage';
-  if (key === 'legal' || key === 'home_text') return 'content.manage';
+  if (key === 'legal' || key === 'home_text' || key === 'home_design') return 'content.manage';
   return 'settings.manage';
 }
 

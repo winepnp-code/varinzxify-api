@@ -1,3 +1,4 @@
+import type { HomeDesign } from '../../../shared/validators/home-design';
 import type { HomeSectionKey, SiteSection } from '../../../database';
 import type { ChannelKey } from '../../channels/channel.registry';
 import type {
@@ -122,6 +123,7 @@ export interface ContactChannel {
 }
 
 export interface StoreSettings {
+  home_design?: HomeDesign;
   /** OAuth providers shown on login and registration pages */
   auth_providers?: {
     google: boolean;
@@ -204,6 +206,7 @@ export interface StoreSettings {
   };
   product_display: {
     page_size: number;
+    home_shelves?: 'separate' | 'bestsellers' | 'featured' | 'combined';
     show_stock: boolean;
     show_sold: boolean;
     default_sort: string;

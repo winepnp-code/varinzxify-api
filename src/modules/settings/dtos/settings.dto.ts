@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { creditRules } from '../../wallet/credit-rules';
 
 import { HOME_SECTIONS } from '../../../database';
+import { homeDesignSchema } from '../../../shared/validators/home-design';
 import { CHANNEL_KEYS } from '../../channels/channel.registry';
 
 export type EffectsSettings = z.infer<typeof settingSchemas.effects>;
@@ -156,6 +157,7 @@ const musicTrack = z.object({
 const musicPlaylist = z.array(musicTrack).max(50).default([]);
 
 export const settingSchemas = {
+  home_design: homeDesignSchema,
   auth_providers: z.object({
     google: z.boolean().default(true),
     discord: z.boolean().default(true),
@@ -422,6 +424,7 @@ export const settingSchemas = {
   }),
   product_display: z.object({
     page_size: z.number().int().min(6).max(60),
+    home_shelves: z.enum(['separate', 'bestsellers', 'featured', 'combined']).default('separate'),
     show_stock: z.boolean(),
     show_sold: z.boolean(),
     default_sort: z.enum([
