@@ -1,4 +1,5 @@
 import { mkdtempSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -81,6 +82,101 @@ const VARIANT = {
 
 let adminToken = '';
 const FIXTURE_BANK = '1234567890';
+
+describe('Discord Gift and manual font email', () => {
+  it('settles a signed Discord Gift once and reveals its link only to the buyer', async () => {
+    const db = await localDb();
+    const account = await browser().auth.signUp({ email: 'discord-gift-buyer@test.local', password: 'discord-gift-fixture' });
+    const user = account.data.user!.id;
+    const token = account.data.session!.access_token;
+    const sku = '991000000000000001';
+    const gift = 'https://discord.gift/FixtureGift2026';
+    const secret = 'fixture-discord-webhook-key';
+    const { receiveDiscordGift, workDiscordGifts } = await import('../../modules/discord-gifts/discord-gifts');
+    await db.query('update public.profiles set balance_satang = 20000 where id = $1', [user]);
+    vi.stubEnv('DISCORD_GIFT_API_KEY', 'fixture-partner-key');
+    vi.stubEnv('DISCORD_GIFT_WEBHOOK_SECRET', secret);
+    vi.stubEnv('DISCORD_GIFT_ENABLED', 'true');
+    let ref = '';
+    const service = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/partner/products') return Response.json({ ok: true, items: [{ skuId: sku, productType: 0,
+        nameTh: 'ของตกแต่งทดสอบ', resellerPriceThb: 55, discordPriceThb: 209 }] });
+      expect(path).toBe('/partner/order');
+      const data = JSON.parse(String(init?.body));
+      expect(data).toMatchObject({ sku_id: sku, qty: 1, allow_manual: false });
+      ref = data.partner_ref;
+      return Response.json({ ok: true, orderNo: 'DG-FIXTURE', partnerRef: ref, status: 'queued', skuId: sku });
+    });
+    try {
+      expect((await call('POST','/admin/discord-gifts/sync', adminToken)).body?.data).toEqual({ updated: 1 });
+      expect((await call('PUT','/admin/discord-gifts/products', adminToken, { sku, sale_satang: 5400, active: true })).status).toBe(400);
+      expect((await call('PUT','/admin/discord-gifts/products', adminToken, { sku, sale_satang: 6500, active: true })).status).toBe(200);
+      const request = { sku, price_satang: 6500, request_id: crypto.randomUUID() };
+      const first = await call('POST','/discord-gifts/orders', token, request);
+      expect(first.status, JSON.stringify(first.body)).toBe(201);
+      expect((await call('POST','/discord-gifts/orders', token, request)).body?.data).toEqual(first.body?.data);
+      const id = (first.body?.data as { order_id: string }).order_id;
+      expect(await workDiscordGifts()).toBe(1);
+      const raw = JSON.stringify({ event: 'order.completed', order: { orderNo: 'DG-FIXTURE', partnerRef: ref, status: 'completed', items: [{ skuId: sku, giftUrl: gift }] } });
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const signature = `sha256=${createHmac('sha256',secret).update(`${timestamp}.${raw}`).digest('hex')}`;
+      const callback = (sig: string) => receiveDiscordGift(new Request('http://localhost:3001/api/webhooks/discord-gift', { method: 'POST', body: raw,
+        headers: { 'X-DiscordGift-Timestamp': timestamp, 'X-DiscordGift-Signature': sig } }));
+      expect(await callback('forged')).toBe(false);
+      expect(await callback(signature)).toBe(true);
+      expect(await callback(signature)).toBe(true);
+      const order = `/discord-gifts/orders/${id}`;
+      expect((await call('GET',order, adminToken)).status).toBe(404);
+      expect((await call('GET',order,token)).body?.data).toMatchObject({ status: 'succeeded', gift_url: gift });
+      expect((await call('GET','/me/profile',token)).body?.data).toMatchObject({ balance_satang: 13500 });
+      expect((await db.query(`select count(*)::int as count from public.inventory where reserved_order_id = $1`,[id])).rows).toEqual([{ count: 1 }]);
+      expect((await call('POST','/discord-gifts/orders', token, { ...request, request_id: crypto.randomUUID(), price_satang: 5500 })).status).toBe(409);
+      const second = await call('POST','/discord-gifts/orders', token, { ...request, request_id: crypto.randomUUID() });
+      expect(second.status).toBe(201);
+      const secondId = (second.body?.data as { order_id: string }).order_id;
+      expect(await workDiscordGifts()).toBe(1);
+      const refundBody = JSON.stringify({ event: 'order.refunded', order: { orderNo: 'DG-FIXTURE', partnerRef: ref, status: 'refunded' } });
+      const refundSignature = `sha256=${createHmac('sha256',secret).update(`${timestamp}.${refundBody}`).digest('hex')}`;
+      const refund = () => receiveDiscordGift(new Request('http://localhost:3001/api/webhooks/discord-gift', { method: 'POST', body: refundBody,
+        headers: { 'X-DiscordGift-Timestamp': timestamp, 'X-DiscordGift-Signature': refundSignature } }));
+      expect(await refund()).toBe(true);
+      expect(await refund()).toBe(true);
+      expect((await call('GET',`/discord-gifts/orders/${secondId}`,token)).body?.data).toMatchObject({ status: 'refunded', gift_url: null });
+      expect((await call('GET','/me/profile',token)).body?.data).toMatchObject({ balance_satang: 13500 });
+    } finally {
+      service.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('confirms a paid font was emailed once and keeps the order email', async () => {
+    const db = await localDb();
+    const account = await browser().auth.signUp({ email: 'font-email-buyer@test.local', password: 'font-email-fixture' });
+    const user = account.data.user!.id;
+    const email = 'font-delivery@test.local';
+    const result = await db.query<{ id: string }>(`with product as (
+      insert into public.products (category_id, slug, name, kind, status)
+        select id, 'fixture-font-email', 'ฟอนต์ทดสอบ', 'font', 'draft' from public.categories limit 1 returning id
+    ), variant as (
+      insert into public.product_variants (product_id, code, name, sale_price_satang, delivery_mode)
+        select id, 'fixture', 'สิทธิ์ทดสอบ', 1000, 'manual' from product returning id
+    ), purchase as (
+      insert into public.orders(user_id, email, subtotal_satang, amount_satang, payment_method, status, paid_at)
+        values ($1,$2,1000,1000,'wallet','processing',now()) returning id
+    ) insert into public.order_items(order_id, variant_id, unit_price_satang, delivery_mode_snapshot)
+      select purchase.id, variant.id, 1000, 'manual' from purchase cross join variant returning id`, [user,email]);
+    const id = result.rows[0]!.id;
+    const path = `/admin/order-items/${id}/font-email-sent`;
+    expect((await call('POST',path,account.data.session!.access_token)).status).toBe(403);
+    expect((await call('POST',path,adminToken)).status).toBe(200);
+    expect((await call('POST',path,adminToken)).status).toBe(200);
+    const state = await db.query(`select o.email,o.status,i.delivery_note,
+      (select count(*)::int from public.notifications n where n.user_id = o.user_id and n.title = 'ร้านส่งฟอนต์ไปทางอีเมลแล้ว') as notices
+      from public.order_items i join public.orders o on o.id = i.order_id where i.id = $1`, [id]);
+    expect(state.rows).toEqual([{ email, status: 'delivered', delivery_note: 'font_email_sent', notices: 1 }]);
+  });
+});
 
 beforeAll(async () => {
   await useMemoryDb();

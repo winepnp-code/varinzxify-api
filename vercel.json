@@ -1,6 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
+    { "path": "/api/cron/discord-gift-catalog", "schedule": "*/5 * * * *" },
+    { "path": "/api/cron/discord-gift-delivery", "schedule": "* * * * *" },
     { "path": "/api/cron/wallet-credit", "schedule": "* * * * *" },
     {
       "path": "/api/cron/release-expired",

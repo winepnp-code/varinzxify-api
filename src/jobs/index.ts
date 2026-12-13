@@ -2,6 +2,7 @@ import { logger } from '../common/logger/logger';
 import { env } from '../config/env.validation';
 import { db } from '../database/supabase.service';
 import { checkSlip } from '../modules/payments/slip-check';
+import { syncDiscordGiftCatalog, workDiscordGifts } from '../modules/discord-gifts/discord-gifts';
 import { runWepayBalance } from '../modules/game-topup/wepay-balance';
 import { runWepaySync } from '../modules/game-topup/wepay-sync';
 import { runGameDelivery } from '../modules/orders/game-delivery';
@@ -22,6 +23,8 @@ import { scanRestockedVariants } from '../modules/site-updates';
  * ทุก job ทำซ้ำได้อย่างปลอดภัย (idempotent) และมี timeout ของ function กำกับ
  */
 export const jobs = {
+  'discord-gift-catalog': syncDiscordGiftCatalog,
+  'discord-gift-delivery': workDiscordGifts,
   'wallet-credit': runCreditWorker,
   'deliver-game': runGameDelivery,
   /** ราคาส่ง/ส่วนลดจาก wePAY → ราคาขายตามกฎกำไร — ทุก 10 นาที (game-topup/wepay-sync.ts) */

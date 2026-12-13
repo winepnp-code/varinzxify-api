@@ -5,6 +5,7 @@ import { db } from '../../database/supabase.service';
 import { cached, invalidate } from '../../shared/cache/cache';
 import { removeOwnedFiles } from '../../shared/storage/files';
 import { settingPermission } from '../../shared/validators/access';
+import { discordGiftEnabled } from '../discord-gifts/discord-gift-config';
 
 import { sectionsUpdate, settingSchemas } from './dtos/settings.dto';
 import type { SettingKey, StoreSettings } from './types/settings.type';
@@ -13,8 +14,8 @@ const PRIVATE_KEYS = new Set(['slip_verify', 'tax']);
 
 export const settingsService = {
   /** ค่าตั้งค่าหน้าร้าน (เฉพาะที่เป็นสาธารณะ) */
-  getPublic: () =>
-    cached('cms:v1:settings', 120, async () => {
+  getPublic: async () => ({
+    ...await cached('cms:v1:settings', 120, async () => {
       const rows = unwrap(
         await db()
           .from('store_settings')
@@ -25,6 +26,8 @@ export const settingsService = {
         rows.map((r) => [r.key, r.value]),
       ) as unknown as StoreSettings;
     }),
+    discord_gift_available: discordGiftEnabled(),
+  }),
 
   /** ไทม์ไลน์ร้าน: ซื้อ (ชื่อปิดบางส่วน) สินค้าใหม่ ปรับราคา เติมสต๊อก — แคชสั้น ใกล้เคียงเรียลไทม์ */
   activity: (limit = 20) =>
