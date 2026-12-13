@@ -1,0 +1,82 @@
+# งานเบื้องหลังที่ต้องรันถี่กว่าวันละครั้ง (varinzxify-api)
+# Vercel แผนฟรี (Hobby) รัน cron ได้แค่วันละครั้ง จึงให้ GitHub Actions (ฟรี) เรียก /api/cron/<job> แทน
+# งานวันละครั้งยังอยู่ใน vercel.json
+#
+# ตั้งค่าครั้งเดียวที่ GitHub → Settings → Secrets and variables → Actions
+#   Variables: API_URL     = URL ของ API บน Vercel เช่น https://varinzxify-api.vercel.app (ไม่มี / ท้าย)
+#   Secrets:   CRON_SECRET = ค่าเดียวกับ CRON_SECRET ใน Vercel
+# ยังไม่ตั้ง = ข้ามเฉยๆ ไม่ขึ้น error
+#
+# ข้อจำกัด: GitHub ตั้งเวลาถี่สุดทุก 5 นาที (งานที่เดิมรันทุกนาทีจึงช้าลงเป็นราว 5 นาที)
+# และอาจเลื่อนไปบ้างช่วงคนใช้เยอะ · repo สาธารณะที่ไม่มีความเคลื่อนไหว 60 วัน GitHub จะปิดตารางนี้เอง
+# schedule ทำงานจาก branch หลัก (main) เท่านั้น
+name: Cron
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'   # งานทุก 1–5 นาที
+    - cron: '*/10 * * * *'  # wepay-sync
+    - cron: '*/15 * * * *'  # premium-expire
+    - cron: '5 * * * *'     # low-stock-alert
+    - cron: '15 * * * *'    # wepay-balance
+    - cron: '20 * * * *'    # premium-reminders
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: 'ชื่องาน คั่นด้วยเว้นวรรค (เช่น release-expired outbox)'
+        required: true
+        default: release-expired
+
+concurrency:
+  group: cron-${{ github.event.schedule || 'manual' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  call:
+    name: เรียกงาน cron
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      API_URL: ${{ vars.API_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      SCHEDULE: ${{ github.event.schedule }}
+      MANUAL_JOBS: ${{ inputs.jobs }}
+    steps:
+      - name: เรียก /api/cron/<job>
+        run: |
+          if [ -z "$API_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::notice::ยังไม่ได้ตั้ง API_URL หรือ CRON_SECRET — ข้าม"
+            exit 0
+          fi
+          case "$SCHEDULE" in
+            '*/5 * * * *')  JOBS="discord-gift-delivery deliver-line-stickers wallet-credit release-expired deliver-game outbox discord-gift-catalog line-sticker-rates premium-fulfil recheck-slips site-restock-updates monitor tax-invoice-pdf" ;;
+            '*/10 * * * *') JOBS="wepay-sync" ;;
+            '*/15 * * * *') JOBS="premium-expire" ;;
+            '5 * * * *')    JOBS="low-stock-alert" ;;
+            '15 * * * *')   JOBS="wepay-balance" ;;
+            '20 * * * *')   JOBS="premium-reminders" ;;
+            *)              JOBS="$MANUAL_JOBS" ;;
+          esac
+          # เรียกทุกงานพร้อมกัน งานหนึ่งพังไม่ขวางงานอื่น แล้วค่อยรายงานรวมตอนท้าย
+          for job in $JOBS; do
+            (
+              code=$(curl -sS -o "out-$job.txt" -w '%{http_code}' --max-time 200 \
+                -H "Authorization: Bearer $CRON_SECRET" "$API_URL/api/cron/$job") || code=000
+              echo "$code" > "code-$job.txt"
+            ) &
+          done
+          wait
+          failed=0
+          for job in $JOBS; do
+            code=$(cat "code-$job.txt")
+            if [ "$code" = "200" ]; then
+              echo "✓ $job"
+            else
+              echo "::error::$job → HTTP $code $(head -c 300 "out-$job.txt" 2>/dev/null)"
+              failed=1
+            fi
+          done
+          exit $failed

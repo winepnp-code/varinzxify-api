@@ -1,78 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
-    { "path": "/api/cron/discord-gift-catalog", "schedule": "*/5 * * * *" },
-    { "path": "/api/cron/discord-gift-delivery", "schedule": "* * * * *" },
-    { "path": "/api/cron/deliver-line-stickers", "schedule": "* * * * *" },
-    { "path": "/api/cron/line-sticker-rates", "schedule": "*/5 * * * *" },
-    { "path": "/api/cron/wallet-credit", "schedule": "* * * * *" },
-    {
-      "path": "/api/cron/release-expired",
-      "schedule": "* * * * *"
-    },
-    {
-      "path": "/api/cron/deliver-game",
-      "schedule": "* * * * *"
-    },
-    {
-      "path": "/api/cron/wepay-sync",
-      "schedule": "*/10 * * * *"
-    },
-    {
-      "path": "/api/cron/wepay-balance",
-      "schedule": "15 * * * *"
-    },
-    {
-      "path": "/api/cron/premium-expire",
-      "schedule": "*/15 * * * *"
-    },
-    {
-      "path": "/api/cron/premium-reminders",
-      "schedule": "20 * * * *"
-    },
-    {
-      "path": "/api/cron/premium-report",
-      "schedule": "0 1 * * *"
-    },
-    {
-      "path": "/api/cron/premium-fulfil",
-      "schedule": "*/5 * * * *"
-    },
-    {
-      "path": "/api/cron/outbox",
-      "schedule": "* * * * *"
-    },
-    {
-      "path": "/api/cron/recheck-slips",
-      "schedule": "*/5 * * * *"
-    },
-    {
-      "path": "/api/cron/low-stock-alert",
-      "schedule": "5 * * * *"
-    },
-    {
-      "path": "/api/cron/site-restock-updates",
-      "schedule": "*/5 * * * *"
-    },
-    {
-      "path": "/api/cron/subscription-reminders",
-      "schedule": "0 2 * * *"
-    },
-    {
-      "path": "/api/cron/expire-stars",
-      "schedule": "30 17 * * *"
-    },
-    {
-      "path": "/api/cron/monitor",
-      "schedule": "*/5 * * * *"
-    },
-    {
-      "path": "/api/cron/cleanup",
-      "schedule": "30 20 * * *"
-    },
-    {
-      "path": "/api/cron/tax-invoice-pdf",
-      "schedule": "*/5 * * * *"
-    }
+    { "path": "/api/cron/premium-report", "schedule": "0 1 * * *" },
+    { "path": "/api/cron/subscription-reminders", "schedule": "0 2 * * *" },
+    { "path": "/api/cron/expire-stars", "schedule": "30 17 * * *" },
+    { "path": "/api/cron/cleanup", "schedule": "30 20 * * *" }
   ]
 }

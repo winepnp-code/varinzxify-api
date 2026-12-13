@@ -43,5 +43,9 @@ npm run dev                    # http://localhost:3001
 
 ## Deploy (Vercel)
 
-สร้างโปรเจกต์จาก repo นี้ ใส่ env ตาม `.env.example` · cron ทุกนาที (`release-expired`) ต้องใช้ Vercel Pro
+สร้างโปรเจกต์จาก repo นี้ ใส่ env ตาม `.env.example`
+
+cron: `vercel.json` มีเฉพาะงานวันละครั้ง (ใช้ได้กับ Vercel แผนฟรี) · งานที่ถี่กว่านั้นรันจาก GitHub Actions
+(`.github/workflows/cron.yml` ทุก 5 นาที) ต้องตั้งใน GitHub → Settings → Secrets and variables → Actions:
+Variable `API_URL` (URL ของ API บน Vercel) และ Secret `CRON_SECRET` (ค่าเดียวกับใน Vercel)
 migration ใหม่ขึ้นฐานข้อมูลจริงผ่าน workflow `Database migrate` (ต้องตั้ง secrets และ Environment `production`)
