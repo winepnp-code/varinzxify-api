@@ -128,6 +128,8 @@ const DB_ERRORS: Record<string, [number, string]> = {
   refund_not_allowed: [409, 'คืนเงินได้เฉพาะรายการที่ยังไม่ได้ส่งของ'],
   refund_needs_account: [422, 'คำสั่งซื้อนี้ไม่มีบัญชีสมาชิก คืนเป็นยอดเงินไม่ได้'],
   provider_incomplete: [502, 'ผู้ให้บริการส่งข้อมูลมาไม่ครบ'],
+  line_sticker_unavailable: [409, 'สติกเกอร์นี้ยังซื้อไม่ได้ กรุณาตรวจสอบรายการและราคาอีกครั้ง'],
+  line_sticker_price_changed: [409, 'ราคาสติกเกอร์เปลี่ยน กรุณาตรวจราคาก่อนยืนยันอีกครั้ง'],
 };
 
 export function fromDbError(

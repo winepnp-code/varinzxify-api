@@ -279,6 +279,7 @@ export const settingSchemas = {
     games: z.boolean().default(true), // เติมเกม /games
     fonts: z.boolean().default(false), // ขายฟอนต์ /fonts
     mobile: z.boolean().default(false), // เติมเงินมือถือ /mobile (wePAY mtopup)
+    'line-stickers': z.boolean().default(true),
     cards: z.boolean().default(false), // บัตรเงินสด/บัตรเกม /cards (wePAY cashcard)
   }),
   store: z.object({
@@ -526,6 +527,10 @@ export const settingSchemas = {
     on_system: z.boolean().default(true), // ระบบมีปัญหา/กลับมาปกติ (admin/system-monitor.ts · migration 20270101000000)
     on_storage: z.boolean().default(true), // พื้นที่เว็บใกล้เต็ม ≥ 80% (admin/storage.service.ts · migration 20261225000100)
     on_game_review: z.boolean().default(true), // งานเติมเกม/มือถือ/บัตรรอทีมงานตรวจ (migration 20270103000000)
+    on_nethinat_balance: z.boolean().default(true),
+    nethinat_low_balance_baht: z.number().int().min(0).max(1_000_000).default(100), // 0 = ปิดการเตือนเครดิต Nethinat ต่ำ
+    on_line_order_paid: z.boolean().default(true),
+    on_line_order_failed: z.boolean().default(true),
     on_wepay_balance: z.boolean().default(true), // ยอดเงิน wePAY ต่ำกว่าที่ตั้ง (game-topup/wepay-balance.ts)
   }),
   // ลบสลิป/ประวัติเก่าอัตโนมัติ (งาน cron cleanup ← admin/retention.service.ts · migration 20261225000200)

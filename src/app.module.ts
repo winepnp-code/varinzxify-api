@@ -10,6 +10,7 @@ import { discordGiftsController } from './modules/discord-gifts/discord-gifts.co
 import { inventoryController } from './modules/inventory/inventory.controller';
 // เติมเกมผ่าน wePAY (ช่องทางแยก /game-topup) → modules/game-topup/README.md
 import { gameTopupController } from './modules/game-topup/game-topup.controller';
+import { lineStickersController } from './modules/line-stickers/line-stickers.controller';
 import { mailCodeController } from './modules/mail-codes/mail-code.controller';
 import { invoiceController } from './modules/invoices/invoice.controller';
 import { membershipController } from './modules/memberships/membership.controller';
@@ -36,6 +37,7 @@ export const ROUTES = [
   ...productController,
   ...channelController,
   ...gameTopupController,
+  ...lineStickersController,
   ...premiumController,
   ...mailCodeController,
   ...reviewController,

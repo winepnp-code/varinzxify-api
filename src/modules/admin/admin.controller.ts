@@ -2,6 +2,7 @@ import { requirePermission } from '../../common/guards/actor.guard';
 import { errors } from '../../common/http/http';
 import { routes } from '../../common/router/router';
 import { inventoryService } from '../inventory';
+import { nethinatConnection } from '../line-stickers/nethinat.connection';
 import { orderService } from '../orders';
 import { gameDeliveryQueue, runGameDelivery } from '../orders/game-delivery';
 import { paymentService } from '../payments';
@@ -27,6 +28,10 @@ import { worklistService } from './worklist.service';
  * hiding menus in the web UI is never what protects these.
  */
 const r = routes('/admin');
+r.get('/line-stickers/connection', async (c) => nethinatConnection.status(await c.actor()));
+r.get('/line-stickers/connection/balance', async (c) => nethinatConnection.balance(await c.actor()), { rate: 'api' });
+r.put('/line-stickers/connection', async (c) => nethinatConnection.save(await c.actor(), await c.body()), { rate: 'write' });
+r.post('/line-stickers/connection/test', async (c) => nethinatConnection.test(await c.actor()), { rate: 'write' });
 r.get('/game-delivery', async (c) =>
   gameDeliveryQueue(await c.actor(), c.query.recent === '1'),
 );

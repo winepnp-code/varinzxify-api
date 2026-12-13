@@ -6,6 +6,8 @@ import { syncDiscordGiftCatalog, workDiscordGifts } from '../modules/discord-gif
 import { runWepayBalance } from '../modules/game-topup/wepay-balance';
 import { runWepaySync } from '../modules/game-topup/wepay-sync';
 import { runGameDelivery } from '../modules/orders/game-delivery';
+import { refreshLineStickerRates } from '../modules/line-stickers/line-stickers.service';
+import { runLineStickerPriceChecks } from '../modules/line-stickers/line-sticker-price-checks';
 import {
   runExpiryReminders,
   runPremiumReport,
@@ -27,6 +29,12 @@ export const jobs = {
   'discord-gift-delivery': workDiscordGifts,
   'wallet-credit': runCreditWorker,
   'deliver-game': runGameDelivery,
+  'line-sticker-rates': async () => {
+    const [rates, priceChecks] = await Promise.allSettled([refreshLineStickerRates({ checkCredit: true }), runLineStickerPriceChecks()]);
+    if (rates.status === 'rejected') throw rates.reason;
+    if (priceChecks.status === 'rejected') throw priceChecks.reason;
+    return { ...rates.value, priceChecks: priceChecks.value };
+  },
   /** ราคาส่ง/ส่วนลดจาก wePAY → ราคาขายตามกฎกำไร — ทุก 10 นาที (game-topup/wepay-sync.ts) */
   'wepay-sync': () => runWepaySync(),
   /** ยอดเงิน wePAY ต่ำกว่าที่ตั้ง → แจ้งทีมงาน + Telegram วันละครั้ง — ทุกชั่วโมง (game-topup/wepay-balance.ts) */

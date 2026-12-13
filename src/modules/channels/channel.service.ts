@@ -18,7 +18,7 @@ function isOn(
   walletOn: boolean,
 ) {
   // เติมเงินผูกกับระบบกระเป๋าเงิน: ปิด wallet ในหน้าเปิด/ปิดระบบ = ปิดช่องทางเติมเงินด้วย
-  if (def.key === 'topup' && !walletOn) return false;
+  if ((def.key === 'topup' || def.key === 'line-stickers') && !walletOn) return false;
   const v = saved?.[def.key];
   return typeof v === 'boolean' ? v : def.defaultOn;
 }

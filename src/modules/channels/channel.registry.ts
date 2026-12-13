@@ -30,6 +30,7 @@ export const CHANNEL_KEYS = [
   'fonts',
   'mobile',
   'cards',
+  'line-stickers',
 ] as const;
 export type ChannelKey = (typeof CHANNEL_KEYS)[number];
 
@@ -107,6 +108,13 @@ export const CHANNELS: ChannelDef[] = [
       'GET /api/v1/game-topup/games/:slug',
       'POST /api/v1/game-topup/orders',
     ],
+  },
+  {
+    key: 'line-stickers',
+    label: 'สติกเกอร์ LINE',
+    href: '/line-stickers',
+    defaultOn: true,
+    api: ['GET /api/v1/line-stickers', 'POST /api/v1/line-stickers/recipient-check', 'POST /api/v1/line-stickers/orders'],
   },
 ];
 

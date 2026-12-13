@@ -280,6 +280,10 @@ export interface PrivateSettings {
     on_topup: boolean;
     on_storage: boolean;
     on_game_review: boolean;
+    on_nethinat_balance: boolean;
+    nethinat_low_balance_baht: number;
+    on_line_order_paid: boolean;
+    on_line_order_failed: boolean;
     on_wepay_balance: boolean;
     on_system: boolean;
   };

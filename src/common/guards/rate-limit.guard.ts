@@ -9,6 +9,7 @@ export interface RateLimitResult {
 export const LIMITS = {
   api: { limit: 60, windowSeconds: 60 },
   checkout: { limit: 10, windowSeconds: 60 },
+  lineRecipient: { limit: 10, windowSeconds: 60 },
   auth: { limit: 5, windowSeconds: 60 },
   claim: { limit: 5, windowSeconds: 600 },
   secretary: { limit: 8, windowSeconds: 60 },

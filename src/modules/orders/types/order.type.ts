@@ -11,6 +11,7 @@ export interface OrderItemView {
   game_delivery?: {
     status: 'queued' | 'processing' | 'succeeded' | 'review';
   } | null;
+  line_sticker_delivery?: { status: 'queued' | 'processing' | 'succeeded' | 'review' | 'refunded' } | null;
   delivered_at: string | null;
   delivery_note: string | null;
   variant: {

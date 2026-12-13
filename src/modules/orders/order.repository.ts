@@ -7,15 +7,17 @@ import type { OrderItemView, OrderView } from './types/order.type';
 export const ORDER_VIEW = `id, order_no, kind, email, status, subtotal_satang, discount_satang, amount_satang, payment_method,
   reserved_until, paid_at, delivered_at, created_at, user_id,
   items:order_items(id, quantity, unit_price_satang, player_uid, player_server, delivered_at, delivery_note,
-    requires_delivery_login, delivery_mode_snapshot, game_delivery:game_delivery_jobs(status),
+    requires_delivery_login, delivery_mode_snapshot, game_delivery:game_delivery_jobs(status), line_sticker_delivery:line_sticker_deliveries(status),
     variant:product_variants(name, duration_days, warranty_days, lead_days_min, lead_days_max, form_template_id, product:products(slug, name, kind))),
   payments(id, method, status, qr_url, authorize_uri, expires_at)`;
 
 type Row = OrderView & { user_id: string | null };
 type GameStatus = NonNullable<OrderItemView['game_delivery']>;
+type LineStatus = NonNullable<OrderItemView['line_sticker_delivery']>;
 type RawRow = Omit<Row, 'items'> & {
-  items: (Omit<OrderItemView, 'game_delivery'> & {
+  items: (Omit<OrderItemView, 'game_delivery' | 'line_sticker_delivery'> & {
     game_delivery: GameStatus | GameStatus[] | null;
+    line_sticker_delivery: LineStatus | LineStatus[] | null;
   })[];
 };
 
@@ -25,6 +27,7 @@ function normalizeOrder(row: RawRow): Row {
     items: row.items.map((item) => ({
       ...item,
       game_delivery: oneGameDelivery(item.game_delivery),
+      line_sticker_delivery: oneGameDelivery(item.line_sticker_delivery),
     })),
   };
 }
