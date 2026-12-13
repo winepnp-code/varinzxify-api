@@ -270,9 +270,9 @@ export const opsService = {
         .from('orders')
         .select(
           `*, customer:profiles(customer_code, display_name),
-          items:order_items(id, quantity, unit_price_satang, unit_cost_satang, player_uid, player_server, delivered_at, delivery_note,
+          items:order_items(id, quantity, unit_price_satang, unit_cost_satang, player_uid, player_server, delivered_at, delivery_note, delivery_mode_snapshot,
             game_delivery:game_delivery_jobs(status, attempts, provider_reference, review_reason),
-            variant:product_variants(name, delivery_mode, product:products(name))),
+            variant:product_variants(name, delivery_mode, product:products(name,kind))),
           payments(id, method, provider, provider_charge_id, status, amount_satang, created_at,
             slips:payment_slips(id, status, storage_path, auto_verified, review_reason, verify_result, created_at)),
           history:order_status_history(from_status, to_status, note, created_at)`,

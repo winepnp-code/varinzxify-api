@@ -183,6 +183,7 @@ r.post('/orders/:id/resend-receipt', async (c) => {
   await opsService.resendReceipt(await c.actor(), c.param('id'));
   return null;
 });
+r.post('/order-items/:id/font-email-sent', async (c) => inventoryService.confirmFontEmailSent(await c.actor(), c.param('id')));
 r.post('/order-items/:id/deliver', async (c) =>
   inventoryService.deliverManually(
     await c.actor(),

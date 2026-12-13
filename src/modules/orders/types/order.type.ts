@@ -22,7 +22,7 @@ export interface OrderItemView {
     lead_days_max: number | null;
     /** มีค่า = แพ็กเกจแอปพรีเมียม (ข้อมูลรับสินค้าอยู่ที่ /premium/orders/:id/delivery) */
     form_template_id?: string | null;
-    product: { slug: string; name: string };
+    product: { slug: string; name: string; kind?: string };
   };
 }
 

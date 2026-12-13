@@ -163,6 +163,13 @@ export const inventoryService = {
     };
   },
 
+  async confirmFontEmailSent(actor: Actor | null, orderItemId: string) {
+    requirePermission(actor, 'orders.manage');
+    const confirmed = unwrap(await db().rpc('confirm_font_email_sent', { p_item: orderItemId }));
+    if (!confirmed) throw errors.conflict('cannot_deliver', 'รายการนี้ยังบันทึกการส่งอีเมลไม่ได้');
+    return { ok: true };
+  },
+
   /** แอดมินส่งมอบด้วยตนเอง (โหมด manual) — เข้ารหัสข้อความแล้วผูกกับรายการ */
   async deliverManually(
     actor: Actor | null,
