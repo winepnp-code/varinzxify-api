@@ -39,6 +39,7 @@ export interface MeView {
 /** Store setting keys editable in the back office */
 export const SETTING_KEYS = [
   'store',
+  'auth_providers',
   'theme',
   'contact',
   'payment_info',

@@ -145,7 +145,8 @@ export const walletService = {
     await assertBankTopupEnabled();
     if (!SLIP_MIME.includes(contentType as (typeof SLIP_MIME)[number]))
       throw errors.badRequest('รองรับเฉพาะไฟล์ PNG, JPG, WEBP');
-    const path = `${a.userId}/topup-${Date.now()}.${EXT[contentType]}`;
+    // กันพาธซ้ำเมื่อขอลิงก์อัปโหลดหลายครั้งในมิลลิวินาทีเดียวกัน
+    const path = `${a.userId}/topup-${crypto.randomUUID()}.${EXT[contentType]}`;
     const res = await db()
       .storage.from('payment-slips')
       .createSignedUploadUrl(path);

@@ -2136,7 +2136,9 @@ describe('local supabase', () => {
       balance_after: number;
     }[];
     expect(
-      ledger.map((t) => [t.reason, t.delta_satang, t.balance_after]),
+      ledger
+        .sort((a, b) => a.reason.localeCompare(b.reason))
+        .map((t) => [t.reason, t.delta_satang, t.balance_after]),
     ).toEqual([
       ['adjust', -10000, 5000],
       ['refund', 15000, 15000],
@@ -2152,9 +2154,13 @@ describe('local supabase', () => {
     const token = su.data.session!.access_token;
     const id = su.data.user!.id;
 
-    const up = await call('POST', '/wallet/topups/upload', token, {
-      content_type: 'image/png',
-    });
+    const requestUpload = () =>
+      call('POST', '/wallet/topups/upload', token, { content_type: 'image/png' });
+    vi.setSystemTime(new Date());
+    const [up, secondUpload] = await Promise.all([
+      requestUpload(),
+      requestUpload(),
+    ]).finally(() => vi.useRealTimers());
     expect(up.status, JSON.stringify(up.body)).toBe(201);
     const { path, token: uploadToken } = up.body!.data as {
       path: string;
@@ -2203,9 +2209,7 @@ describe('local supabase', () => {
       ).status,
     ).toBe(409);
 
-    const secondUpload = await call('POST', '/wallet/topups/upload', token, {
-      content_type: 'image/png',
-    });
+    expect(secondUpload.status, JSON.stringify(secondUpload.body)).toBe(201);
     const second = secondUpload.body!.data as { path: string; token: string };
     expect(second.path).not.toBe(path);
     expect(
@@ -3388,7 +3392,9 @@ describe('local supabase', () => {
     // ค่าเริ่มต้นจาก migration: ฟอนต์ปิด ที่เหลือเปิด
     let ch = await list();
     expect(ch.home).toBe('shop');
-    expect(ch.items.map((c) => c.key)).toEqual(['shop', 'topup', 'games']);
+    expect(ch.items.map((c) => c.key)).toEqual([
+      'shop', 'topup', 'games', 'line-stickers',
+    ]);
     expect((await call('GET', '/channels/fonts/products')).status).toBe(403);
     expect((await call('GET', '/channels/nope/products')).status).toBe(404);
     expect((await call('GET', '/channels/topup/products')).status).toBe(404); // ไม่ใช่แคตตาล็อก
@@ -3456,10 +3462,12 @@ describe('local supabase', () => {
       topup: true,
       games: true,
       fonts: false,
+      'line-stickers': false,
     });
     ch = await list();
     expect(ch.home).toBe('shop');
     expect(ch.items.map((c) => c.key)).toEqual(['shop', 'games']);
+    expect((await call('GET', '/line-stickers')).status).toBe(403);
     await call('PUT', '/admin/settings/features', adminToken, features);
   });
 
