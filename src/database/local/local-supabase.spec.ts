@@ -14,6 +14,7 @@ process.env.LOCAL_ADMIN_EMAIL = 'admin@test.local';
 process.env.LOCAL_ADMIN_PASSWORD = 'admin-pass-1234';
 process.env.STAFF_REQUIRE_MFA = 'false';
 process.env.REDIS_URL = '';
+process.env.WALLET_TOPUP_QR_ONLY = 'false';
 process.env.INVENTORY_ENCRYPTION_KEY ??= Buffer.alloc(32, 7).toString('base64');
 delete process.env.SUPABASE_URL;
 delete process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -441,12 +442,14 @@ describe('local supabase', () => {
       'FEELFREEPAY_UAT_QUERY_URL',
       'FEELFREEPAY_UAT_QUERY_KEY',
       'FEELFREEPAY_UAT_TOKEN',
+      'WALLET_TOPUP_QR_ONLY',
     ] as const;
     const prior = variables.map((key) => process.env[key]);
     process.env.FEELFREEPAY_UAT_QUERY_URL =
       'https://api-test.feelfreepay.com/v1/check_status_txn';
     process.env.FEELFREEPAY_UAT_QUERY_KEY = 'fixture-query';
     process.env.FEELFREEPAY_UAT_TOKEN = 'fixture-token';
+    delete process.env.WALLET_TOPUP_QR_ONLY;
     const { POST: verify } =
       await import('../../app/api/webhooks/feelfreepay/verify/route');
     const { POST: callback } =
@@ -520,6 +523,36 @@ describe('local supabase', () => {
         password: 'test-uat-credit-12',
       });
       const token = user.data.session!.access_token;
+      const methods = await call('GET', '/wallet/topups/methods', token);
+      expect(methods.status).toBe(200);
+      expect(methods.body?.data).toMatchObject({
+        bank: false,
+        promptpay: true,
+        truemoney: false,
+        gift: false,
+      });
+
+      const gift = { gift_url: 'https://gift.truemoney.com/campaign/?v=demoCredit200FixtureGift123' };
+      const blocked = await Promise.all([
+        call('POST', '/wallet/topups/quote', token, { method: 'bank', amount_satang: 20000 }),
+        call('POST', '/wallet/topups/upload', token, { content_type: 'image/png' }),
+        call('POST', '/wallet/topups', token, {
+          amount_satang: 20000,
+          storage_path: `${user.data.user!.id}/topup-1.png`,
+        }),
+        call('POST', '/wallet/topups/gift/preview', token, gift),
+        call('POST', '/wallet/topups/gift', token, gift),
+      ]);
+      for (const result of blocked) {
+        expect(result.status).toBe(403);
+        expect(result.body?.error?.code).toBe('feature_disabled');
+      }
+      const oldMethod = await call('POST', '/wallet/topups/online', token, {
+        method: 'truemoney', amount_satang: 20000,
+      });
+      expect(oldMethod.status).toBe(422);
+      expect(oldMethod.body?.error?.code).toBe('topup_method_unavailable');
+
       const start = async (request_id = crypto.randomUUID()) => {
         const result = await call('POST', '/wallet/topups/online', token, {
           method: 'promptpay',

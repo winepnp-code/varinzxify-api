@@ -8,7 +8,7 @@ import type { OmiseCharge } from '../../shared/payments/omise';
 import { getOmise } from '../../shared/payments/services/omise.service';
 import { settingsService } from '../settings';
 import { createCreditQr, creditQrFields, creditQrReady, creditQrView, qrProviders, reconcileCreditQr, type CreditQr } from './credit-qr';
-import { creditQuote, creditRules } from './credit-rules';
+import { creditQuote, creditRules, walletTopupQrOnly } from './credit-rules';
 
 const startInput = z.object({
   method: z.enum(['promptpay', 'truemoney']),
@@ -50,16 +50,18 @@ async function enabledMethods() {
   const { payment_info: info } = await settingsService.getPublic();
   const ready = Boolean(env().OMISE_SECRET_KEY);
   const rules = creditRules.parse(info?.wallet_credit ?? {});
+  const qrOnly = walletTopupQrOnly();
   const methods = {
+    bank: !qrOnly && info?.bank_transfer !== false,
     promptpay: info?.promptpay === true && (rules.qr_provider === 'omise' ? ready : await creditQrReady(rules)),
-    truemoney: ready && info?.truemoney === true,
+    truemoney: !qrOnly && ready && info?.truemoney === true,
   };
   if (!methods.promptpay && !methods.truemoney) return methods;
   const { error } = await db()
     .from('wallet_gateway_topups')
     .select('id')
     .limit(0);
-  if (missingGatewayTable(error)) return { promptpay: false, truemoney: false };
+  if (missingGatewayTable(error)) return { ...methods, promptpay: false, truemoney: false };
   if (error) throw error;
   return methods;
 }

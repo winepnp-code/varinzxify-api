@@ -18,6 +18,11 @@ export const creditRules = z.object({
 
 export type CreditRules = z.infer<typeof creditRules>;
 
+// จำกัดเฉพาะการเติมเครดิต เปิดช่องทางอื่นคืนได้จากค่าตั้งของ API
+export function walletTopupQrOnly() {
+  return process.env.WALLET_TOPUP_QR_ONLY !== 'false';
+}
+
 export function creditQuote(rules: CreditRules, method: 'bank' | 'promptpay' | 'gift', amount: number) {
   if (!Number.isSafeInteger(amount) || amount < rules.min_satang || amount > rules.max_satang)
     throw errors.badRequest('ยอดเติมเงินอยู่นอกช่วงที่ร้านกำหนด');
