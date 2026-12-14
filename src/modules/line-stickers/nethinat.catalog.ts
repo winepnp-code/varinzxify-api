@@ -6,6 +6,8 @@ import { lineEmojiId, lineGiftShop, linePartnerProductId, lineThemeProductCode }
 
 const PRODUCT_CODE = /^[1-9]\d{0,11}$/;
 const STORE_LINK = /^https:\/\/store\.line\.me\/stickershop\/product\/([1-9]\d{0,11})(?:\/[a-z-]{2,8})?\/?(?:[?#][^\s]*)?$/i;
+// จำกัดเวลารอแคตตาล็อกภายนอก เพื่อไม่ให้หน้าแรกค้างเมื่อ Partner API ช้า
+const catalogTimeout = 4_000;
 const sticker = z.object({
   shopId: z.literal('stickershop'),
   productId: z.union([z.string(), z.number()]).transform(String).pipe(z.string().regex(PRODUCT_CODE)),
@@ -49,7 +51,7 @@ async function load(query: string, shop: ReturnType<typeof lineGiftShop> = 'stic
     url.searchParams.set('shop', shop);
     url.searchParams.set('q', query);
   }
-  const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(6500), redirect: 'error' });
+  const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(catalogTimeout), redirect: 'error' });
   if (!res.ok) throw new Error(`nethinat_catalog_${res.status}`);
   return response.parse(await res.json());
 }

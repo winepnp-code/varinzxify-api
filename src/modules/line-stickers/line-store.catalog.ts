@@ -7,6 +7,8 @@ export type LineStickerPreview = Omit<PublicLineSticker, 'coins'> & { coins: num
 type LineStickerDetail = LineStickerPreview & { gift_available: boolean; images: string[]; fallback_images: Record<string, string> };
 
 const origin = 'https://store.line.me';
+// จำกัดเวลารอแคตตาล็อกภายนอก เพื่อให้หน้าร้านมีโอกาสใช้ข้อมูลสำรองได้เร็วขึ้น
+const catalogTimeout = 4_000;
 const listings = [
   ['top', 'bestseller'], ['top_creators', 'bestseller'], ['new', 'new'], ['new_creators', 'new'],
 ] as const;
@@ -45,7 +47,7 @@ function imageUrl(value: string | undefined, code: string) {
 async function request(path: string, params?: URLSearchParams, headers?: HeadersInit) {
   const url = new URL(path, origin);
   if (params) url.search = params.toString();
-  const result = await fetch(url, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(6500), headers });
+  const result = await fetch(url, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(catalogTimeout), headers });
   if (result.status === 404) return null;
   if (!result.ok) throw new Error(`line_store_catalog_${result.status}`);
   return result;

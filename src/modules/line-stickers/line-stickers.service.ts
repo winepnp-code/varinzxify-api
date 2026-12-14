@@ -188,11 +188,23 @@ async function browseLineStoreCatalog(search: string, code: string | undefined, 
 }
 
 async function browseStorefront(search: string, code: string | undefined, page: number, group?: 'bestseller' | 'new'): Promise<BrowseResult> {
-  const [line, partner] = await Promise.all([
+  // แยกผลจาก LINE Store และ Nethinat เพื่อให้ต้นทางหนึ่งล่มแล้วอีกต้นทางยังแสดงสินค้าได้
+  const [lineResult, partnerResult] = await Promise.allSettled([
     browseLineStoreCatalog(search, code, page, group),
-    (code ? lookupNethinatSticker(code).then(product => [product]) : browseNethinatStickers(search)).catch(() => null),
+    code ? lookupNethinatSticker(code).then(product => [product]) : browseNethinatStickers(search),
   ]);
-  const coins = new Map(partner?.map(item => [item.product_code, item.coins]));
+  const line = lineResult.status === 'fulfilled' ? lineResult.value : null;
+  const partner = partnerResult.status === 'fulfilled' ? partnerResult.value : null;
+
+  // ถ้า LINE Store ล่มแต่ Nethinat ยังตอบ ให้ใช้ข้อมูล Partner เป็นรายการสำรองทันที
+  if (!line) {
+    if (partner?.length) return { products: partner, hasMore: false };
+    throw new Error('line_sticker_catalog_unavailable');
+  }
+  if (!line.products.length && partner?.length) return { products: partner, hasMore: false };
+  // ถ้า Nethinat ล่ม ยังแสดงชื่อและรูปจาก LINE Store ได้ ส่วนราคาจะตรวจเมื่อเลือกชุด
+  if (!partner) return line;
+  const coins = new Map(partner.map(item => [item.product_code, item.coins]));
   const checked = await queuedStickerCoins(line.products.map(item => item.product_code), coins,
     new Map(line.products.map(item => [item.product_code, item.name])));
   return { products: line.products.map(item => ({ ...item, coins: coins.get(item.product_code) ?? checked.get(item.product_code) ?? null })), hasMore: line.hasMore };
@@ -307,7 +319,8 @@ export const lineStickers = {
     if (code) request = request.eq('product_code', code);
     else if (search) request = request.ilike('name', `%${search.replace(/[\\_%]/g, '\\$&')}%`);
     const [products, availableRates, keys, previews, settings] = await Promise.all([
-      storefront ? [] : request.then(result => unwrap<Sticker[]>(result)),
+      // เก็บรายการที่ผู้ดูแลเคยบันทึกไว้ไว้เป็น fallback เมื่อแคตตาล็อกภายนอกไม่ตอบ
+      request.then(result => unwrap<Sticker[]>(result)),
       db().from('line_sticker_rates').select(RATE_FIELDS),
       db().from('nethinat_credentials').select('id').limit(1),
       loadPreviews().catch(() => null),
@@ -356,15 +369,17 @@ export const lineStickers = {
       if (local) return local.active ? [toCard(local, remote)] : [];
       return [toCard({ ...remote, active: storefront && remote.coins !== null, linked_catalog: true, catalog_auto: false }, remote)];
     });
-    if (!storefront && page === 1 && (!group || search)) cards.push(...[...manual.values()].filter(product => product.active).map(product => toCard(product)));
+    if (page === 1 && (!group || search) && (!storefront || !feed?.length)) {
+      cards.push(...[...manual.values()].filter(product => product.active).map(product => toCard(product)));
+    }
     return {
       reseller,
-      catalog_available: !browse || previews !== null,
+      catalog_available: !browse || previews !== null || (storefront && products.length > 0),
       checkout_status: checkoutStatus(settings, configured, storefront),
       page,
       has_more: page < 9999 && (previews?.hasMore ?? false),
-      products: storefront ? cards.filter(card => card.price_status === 'priced')
-        : group ? cards : cards.toSorted((a, b) => Number(b.price_satang !== null) - Number(a.price_satang !== null)),
+      // แสดงชุดที่ยังไม่มีราคาไว้ด้วย เพื่อให้ลูกค้าเห็นรูป/ชื่อและลองตรวจราคาเมื่อเลือก
+      products: storefront ? cards : group ? cards : cards.toSorted((a, b) => Number(b.price_satang !== null) - Number(a.price_satang !== null)),
     };
   },
 
