@@ -4,7 +4,7 @@ import { env } from '../../config/env.validation';
 
 const globalForRedis = globalThis as unknown as { vzxRedis?: Redis | null };
 
-/** คืน null เมื่อไม่ได้ตั้ง REDIS_URL — ผู้เรียกต้องทำงานต่อได้ (fail-open) */
+/** คืน null เมื่อไม่ได้ตั้ง REDIS_URL — rate-limit.guard ตัดสิน fail-open/closed ตาม bucket */
 export function getRedis(): Redis | null {
   if (globalForRedis.vzxRedis !== undefined) return globalForRedis.vzxRedis;
   if (!env().REDIS_URL) {

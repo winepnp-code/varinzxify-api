@@ -238,6 +238,16 @@ function configChecks(): Check[] {
         : 'เชื่อม Supabase แล้ว',
     },
     {
+      key: 'config_redis',
+      label: 'Redis จำกัดความถี่',
+      level: e.REDIS_URL ? 'ok' : local ? 'warn' : 'fail',
+      detail: e.REDIS_URL
+        ? 'ตั้ง Redis แล้ว'
+        : local
+          ? 'ยังไม่ตั้ง Redis — local/test จะปล่อยผ่าน rate limit'
+          : 'ยังไม่ตั้ง REDIS_URL — การเข้าสู่ระบบจะถูกหยุดเพื่อป้องกัน brute-force',
+    },
+    {
       key: 'config_cron',
       label: 'งานตั้งเวลา (cron)',
       level: e.CRON_SECRET ? 'ok' : 'warn',

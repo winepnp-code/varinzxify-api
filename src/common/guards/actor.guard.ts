@@ -15,8 +15,9 @@ export interface Actor {
   aal?: 'aal1' | 'aal2' | null;
 }
 
-/** ค่าเริ่มต้นบังคับ 2FA สำหรับพนักงาน (ปิดได้ชั่วคราวด้วย STAFF_REQUIRE_MFA=false ตอนตั้งค่าครั้งแรก) */
-const staffMfa = () => process.env.STAFF_REQUIRE_MFA !== 'false';
+/** ค่าเริ่มต้นบังคับ 2FA สำหรับพนักงาน (ปิดได้ชั่วคราวเฉพาะ local/test ด้วย STAFF_REQUIRE_MFA=false) */
+const staffMfa = () =>
+  process.env.NODE_ENV === 'production' || process.env.STAFF_REQUIRE_MFA !== 'false';
 
 export async function loadActor(
   userId: string,

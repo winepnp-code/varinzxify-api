@@ -1,6 +1,6 @@
 # auth
 
-ระบบสมาชิกใช้ **Supabase Auth** (อีเมล/รหัสผ่าน, Google/Discord/Facebook OAuth, ยืนยันอีเมล, ลืม/รีเซ็ตรหัสผ่าน, session แบบ httpOnly cookie, MFA แบบ TOTP)
+ระบบสมาชิกใช้ **Supabase Auth** (อีเมล/รหัสผ่าน, Google/Discord/Facebook OAuth, ยืนยันอีเมล, ลืม/รีเซ็ตรหัสผ่าน, session cookie ผ่าน Supabase SSR, MFA แบบ TOTP)
 
 - เปิด/ปิดปุ่มผู้ให้บริการได้ที่หลังบ้าน → ตั้งค่า → สมัครสมาชิกและเข้าสู่ระบบ (`/admin/settings/auth_providers`)
 - ตั้งค่า Client ID/Secret และ URL callback ของแต่ละ provider ที่ Supabase → Authentication → Sign In / Providers ก่อนเปิดปุ่มในหลังบ้าน

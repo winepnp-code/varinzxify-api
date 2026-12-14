@@ -262,7 +262,7 @@ export const userService = {
   /**
    * POST /auth/login-username — เข้าสู่ระบบด้วยชื่อผู้ใช้ (หน้าเว็บ login-form.tsx → server action loginWithUsername)
    * หาอีเมลจากชื่อผู้ใช้ฝั่ง API เท่านั้น (ไม่ส่งอีเมลกลับไป กันคนเดาอีเมลจากชื่อ)
-   * ตรวจรหัสด้วย client แยกตัว (แบบ changePassword) แล้วคืน token ให้หน้าเว็บตั้ง session เป็นคุกกี้ httpOnly
+   * ตรวจรหัสด้วย client แยกตัว (แบบ changePassword) แล้วคืน token ให้ server action ตั้ง session ผ่าน Supabase SSR
    * ผิดทุกกรณีตอบข้อความเดียวกัน (ไม่บอกว่ามีชื่อนี้ไหม) · จำกัดครั้งต่อ IP และต่อชื่อ กันสุ่มรหัส
    */
   async loginWithUsername(input: unknown, ip: string) {
