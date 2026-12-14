@@ -2,7 +2,8 @@
 -- ราคาและข้อความเป็นค่าสมมติ — ขายเฉพาะแพ็กเกจ/สิทธิ์ที่ร้านได้รับอนุญาตให้จำหน่าย
 
 insert into public.roles (code, name, rank) values
-  ('super_admin', 'Super Admin', 1), ('admin', 'Admin', 2), ('staff', 'Staff', 3), ('customer', 'Customer', 4);
+  ('super_admin', 'Super Admin', 1), ('admin', 'Admin', 2), ('staff', 'Staff', 3), ('customer', 'Customer', 4)
+on conflict (code) do nothing;
 
 insert into public.permissions (code, description) values
   ('products.manage', 'สินค้า หมวดหมู่ แพ็กเกจ'),
