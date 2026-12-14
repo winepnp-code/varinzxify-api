@@ -34,12 +34,34 @@ async function readFeelFreePayConfig() {
   return { row: stored.parse(data?.value ?? {}), updatedAt: data?.updated_at as string | undefined };
 }
 
+// ใช้เงื่อนไขเดียวกันตอนแสดงสถานะหลังบ้านและตอนออก QR เติมเครดิต
+// ต้องอ่านคีย์ตรวจยอดได้ด้วย จึงจะรับรายการใหม่ได้
+function walletSetup(row: z.infer<typeof stored>) {
+  const issues: string[] = [];
+  const backgroundUrl = callbackUrl();
+  if (!row.token_enc) issues.push('ยังไม่ได้บันทึก Merchant Token');
+  if (!row.query_key_enc) issues.push('ยังไม่ได้บันทึก Secret Key สำหรับ Query');
+  if (new URL(backgroundUrl).protocol !== 'https:')
+    issues.push('ต้องตั้ง API_URL เป็น URL สาธารณะ HTTPS เพื่อรับผลการชำระเงิน');
+  if (!row.token_enc || !row.query_key_enc) return { issues, config: null };
+  try {
+    const key = requireEnv('INVENTORY_ENCRYPTION_KEY');
+    const token = decryptSecret(row.token_enc, key);
+    decryptSecret(row.query_key_enc, key);
+    return { issues, config: issues.length ? null : { token, backgroundUrl } };
+  } catch {
+    issues.push('อ่านคีย์ FeelFreePay ไม่ได้ โปรดตรวจสอบคีย์เข้ารหัสบนเซิร์ฟเวอร์');
+    return { issues, config: null };
+  }
+}
+
 function publicStatus(row: z.infer<typeof stored>) {
   const url = callbackUrl();
   return {
     enabled: row.enabled,
     has_token: Boolean(row.token_enc),
     has_query_key: Boolean(row.query_key_enc),
+    wallet_issues: walletSetup(row).issues,
     callback_url: url,
     verify_url: `${url}/verify`,
   };
@@ -94,8 +116,7 @@ export async function feelFreePayForCheckout() {
 
 export async function feelFreePayWalletConfig() {
   const { row } = await readFeelFreePayConfig();
-  if (!row.token_enc || !row.query_key_enc || new URL(callbackUrl()).protocol !== 'https:') return null;
-  return { token: decryptSecret(row.token_enc, requireEnv('INVENTORY_ENCRYPTION_KEY')), backgroundUrl: callbackUrl() };
+  return walletSetup(row).config;
 }
 
 export async function feelFreePayQueryKey() {
