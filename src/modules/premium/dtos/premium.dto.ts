@@ -80,6 +80,7 @@ export const variantSetupInput = z.object({
   rule_set_ids: z.array(z.uuid()).max(20).default([]),
   expiry_mode: z.enum(['none', 'fixed', 'from_paid']).default('none'),
   claim_days: z.number().int().min(0).max(365).nullable().default(null),
+  claim_replacement_limit: z.number().int().min(1).max(10).nullable().optional(),
   // ระยะ 3: ราคาตัวแทน (ว่าง = ใช้ราคาปลีก) + โควตาตัวแทนต่อวัน/เดือน (ว่าง = ไม่จำกัด)
   reseller_price_satang: z.number().int().min(0).max(100_000_000).nullable().optional(),
   reseller_quota: z.number().int().min(1).max(100_000).nullable().optional(),

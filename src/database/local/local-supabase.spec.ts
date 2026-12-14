@@ -7334,6 +7334,7 @@ describe('local supabase', () => {
 
   it('system monitor: /health/ready, admin status, stuck queue → alert state → recovered', async () => {
     const { runMonitor } = await import('../../modules/admin/system-monitor');
+    const { outboxHandlers } = await import('../../modules/premium/premium.outbox');
     const ready = await call('GET', '/health/ready');
     expect(ready.status).toBe(200);
     expect(ready.body!.data).toMatchObject({ checks: { database: 'ok' } });
@@ -7352,21 +7353,44 @@ describe('local supabase', () => {
       'warn',
     );
 
-    // งานในคิวค้างเกิน 10 นาที → fail · ล้างแล้ว → กลับมา ok
+    const customer = browser();
+    const signup = await customer.auth.signUp({ email: 'system-customer@test.local', password: 'customer-pass-1234' });
+    expect(signup.error).toBeNull();
+    const token = signup.data.session!.access_token;
+    expect((await call('GET', '/admin/system/status', token)).status).toBe(403);
+
+    // งานในคิวค้างเกิน 10 นาที → แจ้งผู้ดูแล แล้วประมวลผลผ่าน worker เดิม
     const database = await localDb();
     await database.query(
       `insert into public.outbox (kind, ref_id, status, next_at, payload)
        values ('telegram', gen_random_uuid(), 'pending', now() - interval '30 minutes', '{"text":"x"}')`,
     );
-    expect(await runMonitor()).toMatchObject({
-      level: 'fail',
-      issues: ['queue'],
-      alerted: true,
-    });
-    expect(await runMonitor()).toMatchObject({ level: 'fail', alerted: false }); // ไม่แจ้งซ้ำก่อนครบ 1 ชม.
-    await database.query(
-      `update public.outbox set status = 'done' where status = 'pending'`,
-    );
+    const send = vi.spyOn(outboxHandlers, 'telegram').mockResolvedValue(undefined);
+    try {
+      expect(await runMonitor()).toMatchObject({ level: 'fail', issues: ['queue'], alerted: true, recovery_attempted: true });
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      send.mockRestore();
+    }
     expect(await runMonitor()).toMatchObject({ level: 'ok', alerted: true }); // แจ้งกลับมาปกติ
+    expect(await runMonitor()).toMatchObject({ level: 'ok', alerted: false });
+    const notices = await call('GET', '/me/notifications', adminToken);
+    expect(notices.body!.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'system_monitor', link: '/admin/system' }),
+    ]));
+    const customerNotices = await call('GET', '/me/notifications', token);
+    expect(customerNotices.body!.data).toEqual([]);
+
+    await database.query(`insert into public.notifications (user_id, type, title) values ($1, 'system_monitor', 'ทดสอบสิทธิ์')`, [signup.data.user!.id]);
+    const direct = await database.transaction(async (tx) => {
+      await tx.exec('grant usage on schema auth to authenticated; grant select on public.notifications, public.user_roles to authenticated');
+      await tx.exec('set local role authenticated');
+      await tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [signup.data.user!.id]);
+      const result = await tx.query("select id from public.notifications where type = 'system_monitor'");
+      await tx.rollback();
+      return result;
+    });
+    expect(direct.rows).toEqual([]);
+    expect((await call('GET', '/me/notifications', token)).body!.data).toEqual([]);
   });
 });

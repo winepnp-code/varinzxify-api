@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { creditRules } from '../../wallet/credit-rules';
 
 import { HOME_SECTIONS } from '../../../database';
-import { homeDesignSchema } from '../../../shared/validators/home-design';
 import { CHANNEL_KEYS } from '../../channels/channel.registry';
+import { homeDesignSchema } from '../../../shared/validators/home-design';
+import { DEFAULT_BODY_FONT, DEFAULT_HEADING_FONT, THEME_FONTS } from '../../../shared/validators/theme-fonts';
 
 export type EffectsSettings = z.infer<typeof settingSchemas.effects>;
 
@@ -279,8 +280,8 @@ export const settingSchemas = {
     games: z.boolean().default(true), // เติมเกม /games
     fonts: z.boolean().default(false), // ขายฟอนต์ /fonts
     mobile: z.boolean().default(false), // เติมเงินมือถือ /mobile (wePAY mtopup)
-    'line-stickers': z.boolean().default(true),
     cards: z.boolean().default(false), // บัตรเงินสด/บัตรเกม /cards (wePAY cashcard)
+    'line-stickers': z.boolean().default(true),
   }),
   store: z.object({
     name: z.string().min(1).max(60),
@@ -295,6 +296,8 @@ export const settingSchemas = {
     background: hex,
     mode: z.enum(['light', 'dark']),
     radius: z.number().min(0).max(2).default(1.25),
+    heading_font: z.enum(THEME_FONTS).default(DEFAULT_HEADING_FONT),
+    body_font: z.enum(THEME_FONTS).default(DEFAULT_BODY_FONT),
   }),
   contact: z.object({
     hours: z.string().max(80).nullable(),
@@ -524,14 +527,14 @@ export const settingSchemas = {
     on_report: z.boolean().default(true),
     on_tax_request: z.boolean().default(true), // คำขอใบกำกับภาษี (migration 20261224000000)
     on_topup: z.boolean().default(true), // สลิปรอตรวจ + เงินเข้ากระเป๋า
-    on_system: z.boolean().default(true), // ระบบมีปัญหา/กลับมาปกติ (admin/system-monitor.ts · migration 20270101000000)
+    on_system: z.boolean().default(true), // ค่าตั้งเดิมสำหรับความเข้ากันได้ การแจ้งเตือนระบบใช้กล่องข้อความผู้ดูแล
     on_storage: z.boolean().default(true), // พื้นที่เว็บใกล้เต็ม ≥ 80% (admin/storage.service.ts · migration 20261225000100)
     on_game_review: z.boolean().default(true), // งานเติมเกม/มือถือ/บัตรรอทีมงานตรวจ (migration 20270103000000)
+    on_wepay_balance: z.boolean().default(true), // ยอดเงิน wePAY ต่ำกว่าที่ตั้ง (game-topup/wepay-balance.ts)
     on_nethinat_balance: z.boolean().default(true),
     nethinat_low_balance_baht: z.number().int().min(0).max(1_000_000).default(100), // 0 = ปิดการเตือนเครดิต Nethinat ต่ำ
     on_line_order_paid: z.boolean().default(true),
     on_line_order_failed: z.boolean().default(true),
-    on_wepay_balance: z.boolean().default(true), // ยอดเงิน wePAY ต่ำกว่าที่ตั้ง (game-topup/wepay-balance.ts)
   }),
   // ลบสลิป/ประวัติเก่าอัตโนมัติ (งาน cron cleanup ← admin/retention.service.ts · migration 20261225000200)
   //   ขั้นต่ำกันตั้งพลาด: สลิป 30 วัน · ประวัติทีมงาน 90 วัน · บันทึกอื่น 7 วัน (ฐานข้อมูลบังคับขั้นต่ำซ้ำอีกชั้น)

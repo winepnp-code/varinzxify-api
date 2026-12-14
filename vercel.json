@@ -3,9 +3,9 @@
   "crons": [
     { "path": "/api/cron/discord-gift-catalog", "schedule": "*/5 * * * *" },
     { "path": "/api/cron/discord-gift-delivery", "schedule": "* * * * *" },
+    { "path": "/api/cron/wallet-credit", "schedule": "* * * * *" },
     { "path": "/api/cron/deliver-line-stickers", "schedule": "* * * * *" },
     { "path": "/api/cron/line-sticker-rates", "schedule": "*/5 * * * *" },
-    { "path": "/api/cron/wallet-credit", "schedule": "* * * * *" },
     {
       "path": "/api/cron/release-expired",
       "schedule": "* * * * *"

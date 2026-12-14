@@ -16,6 +16,7 @@ export function getRedis(): Redis | null {
     maxRetriesPerRequest: 2,
     enableOfflineQueue: false,
     connectTimeout: 2_000,
+    commandTimeout: 1000,
   });
   redis.on('error', (err) => console.error('[redis]', err.message));
   globalForRedis.vzxRedis = redis;

@@ -368,7 +368,7 @@
 ---
 
 ## 5. แจ้งเตือน Telegram ✅ (ทำพร้อมแอปพรีเมียมระยะ 3)
-- ตั้งค่าในหลังบ้าน (key `telegram`, **private**): `{ enabled, chat_id, on_order_paid, on_low_stock, on_claim, on_delivery_failed, on_paid_no_stock, on_report, on_tax_request, on_topup, on_storage, on_system }` (`on_system` = ระบบมีปัญหา/กลับมาปกติ ส่งตรงไม่ผ่านคิว ← `admin/system-monitor.ts`)
+- ตั้งค่า Telegram ในหลังบ้านสำหรับเหตุงานร้าน เช่น ออเดอร์ สต๊อก และรายงาน ระบบเฝ้าระวังส่งเหตุขัดข้องและการกลับมาปกติผ่านการแจ้งเตือนในบัญชีผู้ดูแล
 - **Bot token** กรอกได้จากหลังบ้าน ตรวจสอบกับ Telegram และเก็บแบบเข้ารหัสในข้อมูลส่วนตัว ระบบใช้ `TELEGRAM_BOT_TOKEN` จาก environment เมื่อยังไม่มีค่าที่บันทึก API ตอบกลับเพียงสถานะ
 - ส่งแบบเบื้องหลัง: `src/shared/notify/telegram.ts` + คิวตาราง `outbox` เดิม (kind `telegram`, ข้อความอยู่ใน `payload`) · ฐานข้อมูลใส่คิวผ่าน `queue_telegram()` · งาน `outbox` (ทุก 1 นาที, `premium/premium.outbox.ts`) ส่งออก (รวมข้อความที่รอเป็นก้อนเดียว กัน Telegram จำกัด ~20 ข้อความ/นาที)
 - API: `GET/PUT /admin/settings/telegram` · `GET/PUT /admin/telegram/token` · `POST /admin/telegram/test` (ส่งข้อความทดสอบ)
@@ -423,7 +423,7 @@
 | บีบอัดรูป / Telegram / PDF / อีเมล | ทำเบื้องหลัง | 🟡 Telegram ผ่านคิว outbox แล้ว · อีเมลยังส่งตรงตอนทำรายการ (ส่งไม่ได้ = แค่ลง log ไม่ทำให้รายการล้ม) · PDF ยังไม่มี |
 | กันขายซ้ำ / ตัดเงินซ้ำ | ล็อกแถวในฐานข้อมูล + idempotency key | ✅ `place_order`, `wallet_apply`, `approve_tax_request` |
 | ผู้ใช้พร้อมกัน | ทดสอบ 100 / 500 / 1,000 / 5,000 | ⬜ เขียนสคริปต์ k6 ใน `varinzxify-api/load/` |
-| ระบบล่ม | Monitoring + Recovery | ✅ `GET /api/v1/health/ready` (ฐานข้อมูล + คิวงาน · ล่ม = 503 ให้ตัวเช็ก uptime ภายนอก) · งาน cron `monitor` ทุก 5 นาทีแจ้ง Telegram ตรง (เริ่มเสีย / ซ้ำทุก 1 ชม. / กลับมาปกติ) · หน้า `/admin/system` + ความพร้อมก่อนเปิดขาย · ⬜ เจ้าของต้องสมัคร UptimeRobot/Better Stack เอง (กรณี API ดับทั้งตัว) |
+| ระบบล่ม | Monitoring + Recovery | ✅ `/health/ready` ตรวจฐานข้อมูลและคิว · Cron `monitor` ตรวจเวลาตอบกลับหน้าร้านและแจ้งในเว็บเฉพาะ superadmin/admin · ลองระบายคิวค้างหรืออุ่นแคชสาธารณะโดยเว้นระยะ · ดูผลที่ `/admin/system` · กรณีโฮสต์หรือฐานข้อมูลหยุดตอบ ต้องเชื่อมตัวตรวจภายนอกและกำหนดผู้รับให้เป็นผู้ดูแล |
 | ฐานข้อมูล | Backup + ทดสอบ Restore | ⬜ ใช้ backup ของ Supabase + ซ้อม restore เดือนละครั้ง |
 
 ---

@@ -59,6 +59,7 @@ type Variant = {
   rule_set_ids: string[];
   expiry_mode: 'none' | 'fixed' | 'from_paid';
   claim_days: number | null;
+  claim_replacement_limit: number | null;
   duration_days: number | null;
   delivery_mode: string;
   sale_type: string;
@@ -78,7 +79,7 @@ type Rule = {
 };
 
 const VARIANT_COLUMNS =
-  'id, name, product_id, form_template_id, rule_set_ids, expiry_mode, claim_days, duration_days, delivery_mode, sale_type, renewable, reseller_price_satang, reseller_quota, reseller_quota_period, provider_connector_id';
+  'id, name, product_id, form_template_id, rule_set_ids, expiry_mode, claim_days, claim_replacement_limit, duration_days, delivery_mode, sale_type, renewable, reseller_price_satang, reseller_quota, reseller_quota_period, provider_connector_id';
 
 async function variantById(id: string) {
   return unwrap(
@@ -233,6 +234,8 @@ async function prepareBuy(data: { variant_id: string; inputs: Record<string, str
   }
   const rules = await rulesFor(v.rule_set_ids);
   const snapshot = {
+    claim_replacement_limit: v.claim_replacement_limit,
+    invite_accept_hours: v.form_template_id === 'b8a44000-0000-4000-8000-000000000003' ? 24 : null,
     rules: rules.map(({ id, title, body, phase, version }) => ({ id, title, body, phase, version })),
     display: fields
       .filter((f) => f.audience === 'stock' && f.deliver)
@@ -544,7 +547,8 @@ export const premiumService = {
   // ตั้งค่าแพ็กเกจแบบพรีเมียม (แม่แบบ + กฎหลายชุดเรียงลำดับ + วันหมดอายุ)
   // ===================================================================
   async variantSetup(actor: Actor | null, variantId: string) {
-    requirePermission(actor, 'products.manage');
+    const staff = requireActor(actor);
+    if (!staff.permissions.has('products.manage') && !staff.permissions.has('inventory.manage')) throw errors.forbidden();
     const v = await variantById(variantId);
     const [rules, templates] = await Promise.all([
       db().from('rule_sets').select('id, title, phase, active, version').order('sort').order('title'),
@@ -572,11 +576,21 @@ export const premiumService = {
       throw errors.unprocessable('delivery_mode', 'แพ็กเกจแบบพรีเมียมต้องใช้วิธีส่ง "สต๊อก" (inventory)');
     if (data.form_template_id && v.sale_type !== 'instant')
       throw errors.unprocessable('sale_type', 'แพ็กเกจแบบพรีเมียมต้องเป็นแบบ "ส่งทันที"');
+    if ((await rulesFor(data.rule_set_ids)).length !== new Set(data.rule_set_ids).size)
+      throw errors.badRequest('ชุดกฎบางรายการถูกลบหรือปิดใช้งาน กรุณาเลือกใหม่');
     unwrap(
       await db().from('product_variants').update(data).eq('id', variantId).select('id'),
     );
     logger.info('premium.variant_setup', { actor: a.userId, variant: variantId });
     return { ok: true };
+  },
+
+  async ruleUsage(actor: Actor | null, id: string) {
+    requirePermission(actor, 'products.manage');
+    if (!UUID.test(id)) throw errors.notFound('ชุดกฎ');
+    const variants = unwrap(await db().from('product_variants')
+      .select('name,product:products(name)').contains('rule_set_ids', [id]).order('name'));
+    return variants.map(row => [Array.isArray(row.product) ? row.product[0]?.name : (row.product as { name: string } | null)?.name, row.name].filter(Boolean).join(' · '));
   },
 
   // ===================================================================
@@ -1437,6 +1451,8 @@ export const premiumService = {
         product_name: string;
         variant_name: string;
         claim_days: number | null;
+        claim_replacement_limit?: number | null;
+        invite_accept_hours?: number | null;
         renew_until?: string;
         renew_slot?: number | null;
         rules: { title: string; body: string; phase: string; version: number }[];
@@ -1456,7 +1472,7 @@ export const premiumService = {
           const { data: units } = delivered
             ? await db()
                 .from('inventory')
-                .select('id, slot, status, secret_ciphertext, account_expires_at, set_id')
+                .select('id, slot, status, secret_ciphertext, account_expires_at, set_id, delivered_at')
                 .eq('delivered_order_item_id', it.id)
                 .in('status', ['delivered', 'review'])
                 .order('slot', { ascending: true })
@@ -1484,6 +1500,8 @@ export const premiumService = {
           // จอเดิมที่เปลี่ยนแล้ว = ไม่แสดงเป็นชิ้นที่ใช้งาน (อยู่ในประวัติแทน)
           const replacedOld = new Set(claims.filter((c) => c.status === 'replaced').map((c) => c.unit_id));
           const replacements = new Set(claims.map((c) => c.replacement_unit_id).filter(Boolean));
+          const priorClaims = new Map(claims.filter(c => c.status === 'replaced' && c.replacement_unit_id)
+            .map(c => [c.replacement_unit_id!, c.unit_id]));
           const secretKeys = new Set(it.snapshot.display.filter((d) => d.secret).map((d) => d.key));
           const rc = renewCtx.get(it.variant_id);
           const setRows = units?.length
@@ -1528,7 +1546,7 @@ export const premiumService = {
             ),
             // หน่วยที่ใช้งานได้ก่อน · หน่วยที่แจ้งเคลมแล้ว (review) ไว้ท้าย ไม่แสดงค่าเดิม
             units: (
-              (units ?? []) as { id: string; slot: number | null; status: string; secret_ciphertext: string; account_expires_at: string | null; set_id: string | null }[]
+              (units ?? []) as { id: string; slot: number | null; status: string; secret_ciphertext: string; account_expires_at: string | null; set_id: string | null; delivered_at: string | null }[]
             )
               .filter((u) => !replacedOld.has(u.id))
               .sort((x, y) => Number(x.status === 'review') - Number(y.status === 'review'))
@@ -1537,6 +1555,15 @@ export const premiumService = {
                 const p = review
                   ? { fields: [] as { key?: string; kind?: string; label: string; value: string }[] }
                   : premiumUnitPayload.parse(JSON.parse(decryptSecret(u.secret_ciphertext, key())));
+                const seenClaims = new Set<string>();
+                let current = u.id;
+                while (priorClaims.has(current) && !seenClaims.has(current)) {
+                  seenClaims.add(current);
+                  current = priorClaims.get(current)!;
+                }
+                const actualExpiry = Date.parse(p.fields.find(f => f.kind === 'link_expires_at')?.value ?? '');
+                const acceptBy = it.snapshot.invite_accept_hours && u.delivered_at && p.fields.some(f => f.kind === 'invite_link')
+                  ? Date.parse(u.delivered_at) + it.snapshot.invite_accept_hours * 3_600_000 : null;
                 return {
                   unit_id: u.id,
                   no: n + 1,
@@ -1544,6 +1571,8 @@ export const premiumService = {
                   under_review: review,
                   // ชิ้นที่ทีมงานส่งแทนชิ้นที่แจ้งเคลม
                   replacement: replacements.has(u.id),
+                  claim_limit_reached: it.snapshot.claim_replacement_limit != null && seenClaims.size >= it.snapshot.claim_replacement_limit,
+                  invite_accept_by: acceptBy === null ? null : new Date(Number.isFinite(actualExpiry) ? Math.min(acceptBy, actualExpiry) : acceptBy).toISOString(),
                   account_expires_at: u.account_expires_at,
                   renew: review ? null : renewOption(rc, u, u.set_id ? setOf.get(u.set_id) : undefined),
                   fields: p.fields.map((f) => ({

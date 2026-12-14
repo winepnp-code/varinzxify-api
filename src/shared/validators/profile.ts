@@ -56,7 +56,7 @@ export const BANNED_USERNAME_PARTS = [
   'root',
 ];
 
-/** กติกาชื่อผู้ใช้ทีละข้อ — หน้าสมัครใช้แสดง ✓/✗ แบบสด (register-form.tsx) */
+/** กติกาชื่อผู้ใช้ทีละข้อ — หน้า register และ username setup ใช้กติกาชุดเดียวกัน */
 export const USERNAME_RULES: { label: string; ok: (v: string) => boolean }[] = [
   { label: 'ยาว 4–20 ตัว', ok: (v) => v.length >= 4 && v.length <= 20 },
   {

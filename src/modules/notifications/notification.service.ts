@@ -6,16 +6,23 @@ import {
 import { unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
+const canSeeSystemAlerts = (actor: Actor) =>
+  !actor.mfaRequired &&
+  actor.roles.some((role) => role === 'super_admin' || role === 'admin');
+
 export const notificationService = {
   async listMine(actor: Actor | null, limit = 30) {
     const a = requireActor(actor);
+    const query = db()
+      .from('notifications')
+      .select('id, type, title, body, link, read_at, created_at')
+      .eq('user_id', a.userId)
+      .order('created_at', { ascending: false })
+      .limit(Math.min(limit, 100));
     return unwrap(
-      await db()
-        .from('notifications')
-        .select('id, type, title, body, link, read_at, created_at')
-        .eq('user_id', a.userId)
-        .order('created_at', { ascending: false })
-        .limit(Math.min(limit, 100)),
+      await (canSeeSystemAlerts(a)
+        ? query
+        : query.neq('type', 'system_monitor')),
     ) as {
       id: string;
       type: string;
@@ -29,21 +36,25 @@ export const notificationService = {
 
   async unreadCount(actor: Actor | null) {
     const a = requireActor(actor);
-    const { count } = await db()
+    const query = db()
       .from('notifications')
       .select('id', { count: 'exact', head: true })
       .eq('user_id', a.userId)
       .is('read_at', null);
+    const { count } = await (canSeeSystemAlerts(a)
+      ? query
+      : query.neq('type', 'system_monitor'));
     return count ?? 0;
   },
 
   async markAllRead(actor: Actor | null) {
     const a = requireActor(actor);
-    await db()
+    const query = db()
       .from('notifications')
       .update({ read_at: new Date().toISOString() })
       .eq('user_id', a.userId)
       .is('read_at', null);
+    await (canSeeSystemAlerts(a) ? query : query.neq('type', 'system_monitor'));
   },
 
   async broadcast(

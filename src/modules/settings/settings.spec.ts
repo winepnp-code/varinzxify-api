@@ -23,6 +23,53 @@ describe('sectionsUpdate', () => {
 });
 
 describe('settingSchemas', () => {
+  it('theme validates independent heading and body fonts and defaults existing themes', () => {
+    const colors = { primary: '#b83e78', background: '#fffbfc', mode: 'light' };
+    expect(settingSchemas.theme.parse(colors)).toMatchObject({
+      heading_font: 'kanit',
+      body_font: 'prompt',
+    });
+    expect(settingSchemas.theme.parse({ ...colors, heading_font: 'anuphan', body_font: 'sarabun' })).toMatchObject({
+      heading_font: 'anuphan',
+      body_font: 'sarabun',
+    });
+    expect(settingSchemas.theme.safeParse({ ...colors, body_font: 'unlisted' }).success).toBe(false);
+  });
+
+  it('home_design accepts original, presets and ordered overrides', () => {
+    const schema = settingSchemas.home_design;
+    expect(schema.parse({ template: 'original' })).toEqual({
+      template: 'original',
+    });
+    expect(schema.parse({ template: 'mint', blocks: [] })).toEqual({
+      template: 'mint',
+      blocks: [],
+    });
+    expect(
+      schema.parse({
+        template: 'rose',
+        primary: '#8a315d',
+        blocks: ['fonts', 'apps'],
+      }),
+    ).toEqual({
+      template: 'rose',
+      primary: '#8a315d',
+      blocks: ['fonts', 'apps'],
+    });
+  });
+
+  it('home_design rejects unknown templates, invalid colors, and duplicate or unknown blocks', () => {
+    const schema = settingSchemas.home_design;
+    for (const value of [
+      { template: 'unknown' },
+      { template: 'mint', primary: 'var(--primary)' },
+      { template: 'mint', blocks: ['apps', 'apps'] },
+      { template: 'mint', blocks: ['hero'] },
+      { template: 'original', card: 'compact' },
+    ]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
+  });
   it('auth_providers: enables all social providers by default and rejects non-boolean toggles', () => {
     expect(settingSchemas.auth_providers.parse({})).toEqual({
       google: true,
