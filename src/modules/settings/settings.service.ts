@@ -12,9 +12,28 @@ import type { SettingKey, StoreSettings } from './types/settings.type';
 
 const PRIVATE_KEYS = new Set(['slip_verify', 'tax']);
 
+// ฐานที่รันเฉพาะ migrations อาจยังไม่มีแถวจาก seed.sql
+// ให้ layout หน้าร้านและหน้าเติมเงินอ่านค่าได้ โดยไม่เขียนทับค่าร้านหรือเปิดรับเงินเอง
+const publicDefaults: StoreSettings = {
+  store: { name: 'varinzxify', tagline: '', logo_path: null, favicon_path: null },
+  theme: { primary: '#b83e78', background: '#fffbfc', mode: 'light' },
+  contact: { hours: null, channels: [], floating: false },
+  home_text: { hero_title: 'varinzxify', hero_subtitle: '' },
+  product_display: { page_size: 24, show_stock: true, show_sold: true, default_sort: 'popular' },
+  legal: { terms_md: '', privacy_md: '' },
+  star_rules: { satang_per_star: 1000, expire_days: 365, review_stars: 2, referral_stars: 10, card_slots: 10 },
+  // ตรงกับ featureOn() สำหรับร้านเก่าที่ยังไม่เคยตั้งค่าสวิตช์
+  features: { reviews: true, rewards: true, membership: true, referrals: true, coupons: true, flash_sale: true },
+  payment_info: {
+    bank_name: '', account_name: '', account_no: '', accounts: [],
+    promptpay: false, truemoney: false, bank_transfer: false, wallet_gift: false,
+  },
+};
+
 export const settingsService = {
   /** ค่าตั้งค่าหน้าร้าน (เฉพาะที่เป็นสาธารณะ) */
   getPublic: async () => ({
+    ...publicDefaults,
     ...await cached('cms:v1:settings', 120, async () => {
       const rows = unwrap(
         await db()
@@ -23,8 +42,8 @@ export const settingsService = {
           .eq('is_public', true),
       ) as { key: SettingKey; value: unknown }[];
       return Object.fromEntries(
-        rows.map((r) => [r.key, r.value]),
-      ) as unknown as StoreSettings;
+        rows.filter((r) => r.value != null).map((r) => [r.key, r.value]),
+      ) as Partial<StoreSettings>;
     }),
     discord_gift_available: discordGiftEnabled(),
   }),
