@@ -9,12 +9,14 @@ import { AppError, errors, unwrap } from '../../common/http/http';
 import { isLocalSupabase } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
 import { invalidate } from '../../shared/cache/cache';
-import { adminService } from '../admin/admin.service';
 import { worklistService } from '../admin/worklist.service';
 import { settingsService } from '../settings';
 
 import { askProvider, type Provider, providers, providerStatus } from './secretary-provider';
 import { aiUsageToday, releaseAiQuota, takeAiQuota } from './secretary-quota';
+import {
+  modelRequest, reportInstruction, salesPeriod, salesSummary, storeReply, storeRequest,
+} from './secretary-reports';
 
 // ค่าตั้งเลขา (store_settings key "secretary" ไม่เปิดหน้าร้าน)
 //   ค่าเริ่มต้น = โหมดไม่ใช้ AI (คู่มือร้าน) · เพดาน AI ต่อบัญชี/ต่อร้านต่อวัน → secretary-quota.ts
@@ -142,6 +144,7 @@ async function summarizeWork(actor: Actor) {
 
 const clean = (input: string) =>
   input
+    .replace(/vzx[\w-]+/gi, '[รหัสร้าน]')
     .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[อีเมล]')
     .replace(/(?:\d[\s-]?){8,}/g, '[หมายเลข]')
     .replace(/(?:bearer\s+[\w.-]+|\b(?:sk-|AIza)[\w-]{12,})/gi, '[ข้อมูลลับ]');
@@ -240,15 +243,13 @@ export const secretaryService = {
 
   async financialPreview(actor: Actor | null, input: unknown) {
     const a = requirePermission(backOffice(actor), 'reports.financial');
-    z.object({ confirmed: z.literal(true) }).parse(input);
+    const { period } = z.object({
+      confirmed: z.literal(true),
+      period: salesPeriod.default('today'),
+    }).parse(input);
     if (a.aal !== 'aal2')
       throw new AppError(403, 'mfa_required', 'ยืนยัน 2FA ก่อนเปิดข้อมูลการเงิน');
-    const stats = await adminService.dashboard(a);
-    return {
-      sales: stats.sales_satang,
-      profit: stats.gross_profit_satang,
-      orders: stats.orders,
-    };
+    return salesSummary(a, period);
   },
 
   async chat(actor: Actor | null, input: unknown, admin: boolean) {
@@ -256,7 +257,9 @@ export const secretaryService = {
     const { message, previous, allowAi } = messageSchema.parse(input);
     const config = await getSettings();
     if (!admin && !config.customer_enabled) throw errors.forbidden();
-    if (admin && /คิวงาน|งานค้าง|จัดการก่อน|รอส่งมอบ|สต๊อกใกล้หมด/.test(message)) {
+    const request = admin && storeRequest(message);
+    if (request) return storeReply(a, request);
+    if (admin && /คิวงาน|งานค้าง|จัดการก่อน/.test(message)) {
       return {
         answer: await summarizeWork(a),
         sources: ['คิวงานหลังบ้าน'],
@@ -279,7 +282,7 @@ export const secretaryService = {
       keywords.some((word) => message.includes(word)),
     );
     const fallback = admin
-      ? 'เปิดตัวอย่างงานค้างเพื่อดูงานจริงตามสิทธิ์ หรือเลือกเมนูจากสารบัญหลังบ้านได้เลยค่ะ'
+      ? 'ลองถามว่า “สรุปยอดขายวันนี้” “เช็กออเดอร์รอส่ง” หรือ “สินค้าไหนใกล้หมด” ได้เลยค่ะ'
       : 'ขอรายละเอียดเพิ่มได้ไหมคะ เช่น เกิดปัญหาตอนชำระเงินหรือตอนเปิดสินค้า ถ้ายังติดขัด ส่งเรื่องให้ทีมงานผ่านแบบฟอร์มได้เลยค่ะ';
     const answer = matches.length
       ? matches
@@ -307,29 +310,26 @@ export const secretaryService = {
           answer: clean(answer).slice(0, 800),
         }),
       ),
-      previous: previous.map(clean),
+      // คำถามหลังบ้านก่อนหน้าอาจมีเลขออเดอร์ จึงไม่ส่งต่อให้ผู้ให้บริการ
+      previous: admin ? [] : previous.map(clean),
       message: clean(message),
     });
-    try {
-      const generated = await askProvider(
-        config.provider,
-        instructions,
-        material,
-      );
-      if (generated) {
-        const { mine } = await aiUsageToday(a.userId);
-        return {
-          answer: generated,
-          sources,
-          mode: 'ai' as const,
-          remaining: Math.max(0, config.user_daily_limit - mine),
-        };
-      }
-    } catch {
-      // เลี่ยงบันทึก prompt หรือคีย์ลง log และกลับไปใช้คู่มือเมื่อ provider ล่ม
+    const generated = await askProvider(
+      config.provider,
+      admin ? instructions + reportInstruction : instructions,
+      material,
+    ).catch(() => null);
+    if (!generated) {
+      // คืนโควตาเฉพาะเมื่อโมเดลตอบไม่ได้ ไม่กลบข้อผิดพลาดจากบริการรายงาน
+      await releaseAiQuota(a.userId).catch(() => undefined);
+      return { answer, sources, mode: 'guide' as const, unavailable: true };
     }
-    // โมเดลตอบไม่ได้ → คืนโควตาครั้งนี้ แล้วใช้คู่มือร้าน
-    await releaseAiQuota(a.userId).catch(() => undefined);
-    return { answer, sources, mode: 'guide' as const, unavailable: true };
+    const { mine } = await aiUsageToday(a.userId);
+    const remaining = Math.max(0, config.user_daily_limit - mine);
+    const report = admin && modelRequest(generated);
+    if (report) {
+      return { ...(await storeReply(a, report)), routedByAi: true, remaining };
+    }
+    return { answer: generated, sources, mode: 'ai' as const, remaining };
   },
 };

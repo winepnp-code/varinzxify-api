@@ -1,4 +1,4 @@
-import { type Actor, requireActor } from '../../common/guards/actor.guard';
+import { type Actor, requireActor, requirePermission } from '../../common/guards/actor.guard';
 import { errors, unwrap } from '../../common/http/http';
 import type { SaleType } from '../../database';
 import { db } from '../../database/supabase.service';
@@ -127,6 +127,19 @@ type WaitingRow = {
 };
 
 export const worklistService = {
+  // เลขาหลังบ้านใช้เกณฑ์เดียวกับ Dashboard โดยไม่ต้องโหลดคิวอนุมัติและรายการขาย
+  async lowStockExamples(actor: Actor) {
+    requirePermission(actor, 'inventory.manage');
+    const variants = await stockVariants();
+    return lowStockRows(variants)
+      .slice(0, 5)
+      .map(({ v, n }) => ({
+        name: `${v.product.name} · ${v.name}`,
+        available: n,
+        preorder: v.sale_type === 'preorder',
+      }));
+  },
+
   /** จำนวนงานค้าง (ป้ายตัวเลขบนเมนู) — คิวที่ไม่มีสิทธิ์เป็น 0 */
   async counts(actor: Actor | null): Promise<WorkCounts> {
     const a = requireStaff(actor);
@@ -247,14 +260,8 @@ export const worklistService = {
     }
 
     if (variants) {
-      const avail = (v: VariantRow) =>
-        v.delivery_mode === 'inventory'
-          ? (variants.available.get(v.id) ?? 0)
-          : v.stock_counter;
       const productHref = (v: VariantRow) => `/admin/products/${v.product.id}`;
-      const sellable = variants.rows.filter((v) =>
-        ['active', 'out_of_stock'].includes(v.product.status),
-      );
+      const { sellable, avail } = variants;
 
       if (can('products.manage') || can('orders.manage')) {
         const queue = new Map<string, number>();
@@ -293,14 +300,7 @@ export const worklistService = {
       }
 
       if (can('inventory.manage')) {
-        const low = sellable
-          .filter((v) => v.sale_type !== 'made_to_order')
-          .map((v) => ({ v, n: avail(v) }))
-          .filter(
-            (x): x is { v: VariantRow; n: number } =>
-              x.n !== null && x.n <= x.v.low_stock_threshold,
-          )
-          .sort((x, y) => x.n - y.n);
+        const low = lowStockRows(variants);
         sections.push({
           key: 'low_stock',
           title: 'สต๊อกใกล้หมด / หมด',
@@ -672,10 +672,24 @@ async function stockVariants() {
       .filter((r) => r.delivery_mode === 'inventory')
       .map((r) => [r.variant_id, Number(r.available ?? 0)]),
   );
+  const all = (unwrap(rows) ?? []) as unknown as VariantRow[];
   return {
-    rows: (unwrap(rows) ?? []) as unknown as VariantRow[],
-    available,
+    rows: all,
+    sellable: all.filter((v) => ['active', 'out_of_stock'].includes(v.product.status)),
+    avail: (v: VariantRow) =>
+      v.delivery_mode === 'inventory' ? (available.get(v.id) ?? 0) : v.stock_counter,
   };
+}
+
+function lowStockRows({ sellable, avail }: Awaited<ReturnType<typeof stockVariants>>) {
+  return sellable
+    .filter((v) => v.sale_type !== 'made_to_order')
+    .map((v) => ({ v, n: avail(v) }))
+    .filter(
+      (x): x is { v: VariantRow; n: number } =>
+        x.n !== null && x.n <= x.v.low_stock_threshold,
+    )
+    .sort((x, y) => x.n - y.n);
 }
 
 /** รายการขายที่ชำระแล้วในช่วง N วัน (ใช้หาตัวขายดีและสินค้าค้างสต๊อก) */
