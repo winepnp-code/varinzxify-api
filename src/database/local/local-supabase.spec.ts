@@ -14,6 +14,7 @@ process.env.LOCAL_ADMIN_EMAIL = 'admin@test.local';
 process.env.LOCAL_ADMIN_PASSWORD = 'admin-pass-1234';
 process.env.STAFF_REQUIRE_MFA = 'false';
 process.env.REDIS_URL = '';
+process.env.WALLET_TOPUP_QR_ONLY = 'false';
 process.env.INVENTORY_ENCRYPTION_KEY ??= Buffer.alloc(32, 7).toString('base64');
 delete process.env.SUPABASE_URL;
 delete process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -82,6 +83,31 @@ const VARIANT = {
 
 let adminToken = '';
 const FIXTURE_BANK = '1234567890';
+const LINE_RECIPIENT = 'https://line.me/ti/p/FixtureRecipient';
+const LINE_VERIFIER = 'https://line-verifier.test/recipient';
+
+function lineStoreStickerPage(name: string, canGift = true) {
+  return new Response(`<p data-test="sticker-name-title">${name}</p>`
+    + (canGift ? '<button data-trigger-target="ModalWindowPresent">ส่งของขวัญ</button>' : ''));
+}
+
+function mockLineVerifier() {
+  vi.stubEnv('LINE_RECIPIENT_VERIFY_URL', LINE_VERIFIER);
+  vi.stubEnv('LINE_RECIPIENT_VERIFY_TOKEN', 'fixture-recipient-token');
+}
+
+function lineRecipientProfile() {
+  return Response.json({ eligible: true, display_name: 'ผู้รับทดสอบ', delivery_recipient: LINE_RECIPIENT });
+}
+
+async function checkLineRecipient(productCode: string, token: string) {
+  const check = await call('POST', '/line-stickers/recipient-check', token, {
+    product_code: productCode, method: 'link', recipient: LINE_RECIPIENT,
+  });
+  expect(check.status, JSON.stringify(check.body)).toBe(200);
+  expect(check.body?.data).toMatchObject({ display_name: 'ผู้รับทดสอบ' });
+  return (check.body!.data as { recipient_token: string }).recipient_token;
+}
 
 describe('Discord Gift and manual font email', () => {
   it('settles a signed Discord Gift once and reveals its link only to the buyer', async () => {
@@ -204,6 +230,874 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('local supabase', () => {
+  it('activates planned LINE prices only when the provider cost fits, then keeps the markup as the cost changes', async () => {
+    const database = await localDb();
+    const coins = 169;
+    const pending = await call('PUT', '/admin/line-stickers/planned-price', adminToken, {
+      coins, pending_retail_satang: 7000, pending_reseller_satang: 6500,
+    });
+    expect(pending.status).toBe(200);
+    const sync = (cost: number) => database.query('select public.sync_line_sticker_costs($1::jsonb)', [JSON.stringify([{ coins, cost_satang: cost }])]);
+    const rate = async () => (await database.query("select cost_satang::integer,previous_cost_satang::integer,cost_changed_at::text,retail_markup_satang,reseller_markup_satang,pending_retail_satang,pending_reseller_satang from public.line_sticker_rates where coins = $1", [coins])).rows[0];
+    try {
+      await sync(6600);
+      expect(await rate()).toMatchObject({ cost_satang: 6600, pending_retail_satang: 7000, pending_reseller_satang: 6500,
+        retail_markup_satang: null, reseller_markup_satang: null });
+      await sync(6100);
+      expect(await rate()).toMatchObject({ cost_satang: 6100, previous_cost_satang: 6600, pending_retail_satang: null,
+        pending_reseller_satang: null, retail_markup_satang: 900, reseller_markup_satang: 400 });
+      await sync(6200);
+      const changed = await rate();
+      expect(changed).toMatchObject({ cost_satang: 6200, previous_cost_satang: 6100,
+        cost_changed_at: expect.any(String), retail_markup_satang: 900, reseller_markup_satang: 400 });
+      await sync(6200);
+      expect(await rate()).toEqual(changed);
+    } finally {
+      await database.query('delete from public.line_sticker_rates where coins = $1', [coins]);
+    }
+  });
+
+  it('returns theme and emoji previews from LINE without sending checkout data or accepting other image origins', async () => {
+    const theme = { kind: 'theme', shop: 'themeshop', id: '08c2a8cf-a45b-4ee5-8680-3ee9061fd05a',
+      asset: 'https://shop.line-scdn.net/themeshop/v1/products/08/c2/a8/08c2a8cf-a45b-4ee5-8680-3ee9061fd05a/1/ANDROID/th/preview_002_720x1232.png' };
+    const emoji = { kind: 'emoji', shop: 'emojishop', id: '6ae3009c1402c31fe189042b',
+      asset: 'https://stickershop.line-scdn.net/sticonshop/v1/sticon/6ae3009c1402c31fe189042b/iPhone/001.png?v=1' };
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      expect(init?.body).toBeUndefined();
+      if (url.origin === 'https://api.nethinatservice.com') return new Response(null, { status: 503 });
+      expect(url.origin).toBe('https://store.line.me');
+      const fixture = url.pathname.startsWith('/themeshop/') ? theme : emoji;
+      if (url.pathname.includes('/product/')) {
+        return new Response(`<meta property="og:title" content="แมว"><meta property="og:description" content="ลองดู">`
+          + `<img src="${fixture.asset}"><img src="https://example.org/${fixture.id}.png">`);
+      }
+      return new Response(`<div class="MdCMN02List"><a href="/${fixture.shop}/product/${fixture.id}/th">`
+        + `<img src="https://static.line-scdn.net/premium.svg" alt="Premium"><img src="${fixture.asset}">`
+        + '<p class="mdCMN05Ttl" data-test="item-name">แมว</p></a></div><a href="?page=2">2</a>');
+    });
+    try {
+      for (const fixture of [theme, emoji]) {
+        const response = await call('GET', `/line-stickers/previews/${fixture.kind}?item=${fixture.id}`);
+        expect(response.status).toBe(200);
+        expect(response.body?.data).toMatchObject({ has_more: true, products: [{ id: fixture.id, name: 'แมว' }],
+          selected: { id: fixture.id, description: 'ลองดู', images: [fixture.asset] } });
+        if (fixture.kind === 'theme') expect(response.body?.data).toMatchObject({
+          products: [{ image_url: fixture.asset, chart: { kind: 'official', rank: 1 } }],
+        });
+      }
+      expect(provider.mock.calls.filter(([url]) => new URL(String(url)).origin === 'https://store.line.me')).toHaveLength(6);
+      const invalid = await call('GET', '/line-stickers/previews/theme?item=not-a-theme');
+      expect(invalid.body?.data).toMatchObject({ selected: null });
+      expect(provider.mock.calls.some(([url]) => String(url).includes('/product/not-a-theme'))).toBe(false);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  it('prices LINE theme cards for each account before opening their details', async () => {
+    const database = await localDb();
+    const listed = '30000000-0000-4000-8000-000000000001';
+    const queued = '30000000-0000-4000-8000-000000000002';
+    const coins = 921;
+    const query = 'ธีมทดสอบราคา';
+    const reseller = await browser().auth.signUp({ email: 'line-theme-reseller@test.local', password: 'theme-fixture-4321' });
+    await database.query("insert into public.user_roles (user_id, role_code) values ($1, 'reseller')", [reseller.data.user!.id]);
+    expect((await call('PUT', '/admin/line-stickers/connection', adminToken, { api_key: 'fixture_theme_card_key' })).status).toBe(200);
+    await database.query(`insert into public.line_sticker_rates
+      (coins, cost_satang, retail_markup_satang, reseller_markup_satang, checked_at)
+      values ($1, 6000, 900, 400, now())`, [coins]);
+
+    const theme = (productId: string) => ({ shopId: 'themeshop', productId, title: query, coinPrice: coins });
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      expect(init?.body).toBeUndefined();
+      if (url.origin === 'https://store.line.me') {
+        if (url.pathname === '/api/search/theme') return Response.json({ totalCount: 2,
+          items: [listed, queued].map(id => ({ id, type: 'THEME', title: query })) });
+        return new Response('<div class="MdCMN02List"></div>');
+      }
+      const term = url.searchParams.get('q');
+      if (term === query) return Response.json({ ok: true, items: [], sections: { theme: [theme(listed)] } });
+      if (term === `https://store.line.me/themeshop/product/${queued}/th`) {
+        return Response.json({ ok: true, items: [theme(queued)], isDirectProduct: true });
+      }
+      return Response.json({ ok: true, items: [] });
+    });
+    try {
+      const path = `/line-stickers/previews/theme?q=${encodeURIComponent(query)}`;
+      expect((await call('GET', path)).body?.data).toMatchObject({ reseller: false, products: [
+        { id: listed, product_code: listed, price_status: 'priced', price_satang: 6900 },
+        { id: queued, price_status: 'verify_on_select', price_satang: null },
+      ] });
+      expect((await call('GET', path, reseller.data.session!.access_token)).body?.data).toMatchObject({ reseller: true, products: [
+        { id: listed, price_satang: 6400 }, { id: queued, price_satang: null },
+      ] });
+      const { runLineStickerPriceChecks } = await import('../../modules/line-stickers/line-sticker-price-checks');
+      await runLineStickerPriceChecks();
+      expect((await call('GET', path)).body?.data).toMatchObject({ products: [
+        { id: listed, price_satang: 6900 }, { id: queued, price_status: 'priced', price_satang: 6900 },
+      ] });
+    } finally {
+      provider.mockRestore();
+      await database.query('delete from public.nethinat_credentials');
+      await database.query('delete from public.line_sticker_rates where coins = $1', [coins]);
+      await database.query('delete from public.line_sticker_price_checks where product_code in ($1, $2)', [listed, queued]);
+    }
+  });
+
+  it('buys a verified LINE theme once and sends its UUID using the theme shop', async () => {
+    const database = await localDb();
+    const account = await browser().auth.signUp({ email: 'line-theme-buyer@test.local', password: 'theme-fixture-1234' });
+    const userId = account.data.user!.id;
+    const token = account.data.session!.access_token;
+    const code = '08c2a8cf-a45b-4ee5-8680-3ee9061fd05a';
+    const coins = 150;
+    const title = 'ธีมสำหรับทดสอบ';
+    const price = 6900;
+    await database.query('update public.profiles set balance_satang = 10000 where id = $1', [userId]);
+    expect((await call('PUT', '/admin/line-stickers/connection', adminToken, { api_key: 'fixture_line_theme_key' })).status).toBe(200);
+    await database.query('select public.sync_line_sticker_costs($1::jsonb)', [JSON.stringify([{ coins, cost_satang: 6000 }])]);
+    expect((await call('PUT', '/admin/line-stickers/markup', adminToken, {
+      coins, retail_markup_satang: 900, reseller_markup_satang: null,
+    })).status).toBe(200);
+    mockLineVerifier();
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.href === LINE_VERIFIER) {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ shop_id: 'themeshop', product_code: code });
+        return lineRecipientProfile();
+      }
+      expect(url.origin).toBe('https://api.nethinatservice.com');
+      if (url.pathname === '/partner/order') {
+        const body = JSON.parse(String(init?.body));
+        expect(body).toMatchObject({ shop_id: 'themeshop', product_id: code, recipient: LINE_RECIPIENT });
+        return Response.json({ ok: true, status: 'completed', partnerRef: body.partner_ref, orderNo: 'THEME-FIXTURE' });
+      }
+      expect(url.pathname).toBe('/catalog/search');
+      expect(url.searchParams.get('shop')).toBe('themeshop');
+      expect(url.searchParams.get('q')).toBe(`https://store.line.me/themeshop/product/${code}/th`);
+      return Response.json({ ok: true, isDirectProduct: true, items: [{ shopId: 'themeshop', productId: code, title, coinPrice: coins }] });
+    });
+    try {
+      expect((await call('GET', `/line-stickers/quote/${code}`, token)).body?.data).toMatchObject({ price_satang: price, coins });
+      const order = { product_code: code, price_satang: price, request_id: crypto.randomUUID() };
+      expect((await call('POST', '/line-stickers/orders', token, order)).body?.error?.code).toBe('line_recipient_check_required');
+      const recipient_token = await checkLineRecipient(code, token);
+      expect((await call('POST', '/line-stickers/orders', token, { ...order, recipient_token, price_satang: price - 100 })).body?.error?.code)
+        .toBe('line_sticker_price_changed');
+      const buy = () => call('POST', '/line-stickers/orders', token, { ...order, recipient_token });
+      const [first, retry] = await Promise.all([buy(), buy()]);
+      expect(first.status, JSON.stringify(first.body)).toBe(201);
+      expect(retry.body?.data).toEqual(first.body?.data);
+      const { order_id: id } = first.body!.data as { order_id: string };
+      const { runLineStickerDelivery } = await import('../../modules/line-stickers/line-sticker-delivery');
+      await runLineStickerDelivery(id);
+      await runLineStickerDelivery(id);
+      expect(provider.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/partner/order')).toHaveLength(1);
+      expect((await call('GET', `/line-stickers/orders/${id}`, token)).body?.data).toMatchObject({ status: 'succeeded', shop_id: 'themeshop' });
+      expect((await call('GET', '/me/profile', token)).body?.data).toMatchObject({ balance_satang: 3100 });
+      const stickerCatalog = await call('GET', '/line-stickers', token);
+      expect((stickerCatalog.body?.data as { products: { product_code: string }[] }).products.some(row => row.product_code === code)).toBe(false);
+    } finally {
+      provider.mockRestore();
+      vi.unstubAllEnvs();
+      await database.query('delete from public.nethinat_credentials');
+    }
+  });
+
+  it('searches public LINE melodies and exposes only official preview audio', async () => {
+    const sample = 'https://melody-assets.line-scdn.net/music_files/public/66653-100-low-prv.m4a';
+    const song = { shopId: 'melodyshop', productId: '66653', title: 'Melody fixture', author: 'DICE', soundUrl: sample };
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      expect(String(input)).toBe('https://api.nethinatservice.com/catalog/search?shop=melodyshop&q=DICE');
+      return Response.json({ ok: true, items: [song, { ...song, shopId: 'stickershop' },
+        { ...song, productId: '66654', soundUrl: 'https://example.org/music_files/public/music-prv.m4a' }] });
+    });
+    try {
+      const result = await call('GET', '/line-stickers/melodies?q=DICE');
+      expect(result.status).toBe(200);
+      expect(result.body?.data).toMatchObject({ catalog_available: true, products: [
+        { id: '66653', name: 'Melody fixture', author: 'DICE', preview_url: sample },
+        { id: '66654', preview_url: null },
+      ] });
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  it('paginates and prices LINE gifts, takes friend links for emoji and melody, and settles both without charging twice', async () => {
+    const database = await localDb();
+    const account = await browser().auth.signUp({ email: 'line-extra-buyer@test.local', password: 'line-buyer-1234' });
+    const { user, session } = account.data;
+    const token = session!.access_token;
+    const userId = user!.id;
+    await database.query("insert into public.user_roles (user_id, role_code) values ($1, 'reseller')", [userId]);
+    await database.query('update public.profiles set balance_satang = 15000 where id = $1', [userId]);
+    expect((await call('PUT', '/admin/line-stickers/connection', adminToken, { api_key: 'fixture_extra_line_gift_key' })).status).toBe(200);
+    await database.query('select public.sync_line_sticker_costs($1::jsonb)', [JSON.stringify([{ coins: 170, cost_satang: 2200 }, { coins: 185, cost_satang: 2700 }])]);
+    for (const coins of [170, 185]) {
+      expect((await call('PUT', '/admin/line-stickers/markup', adminToken, {
+        coins, retail_markup_satang: 600, reseller_markup_satang: 300,
+      })).status).toBe(200);
+    }
+    const emojiId = '65f1a2b3c4d5e6f7a8b9c0d1';
+    const songId = '775531';
+    const emojiUrl = `https://store.line.me/emojishop/product/${emojiId}/th`;
+    const songUrl = `https://melody.line.me/songs/${songId}`;
+    const emoji = { shopId: 'emojishop', productId: emojiId, title: 'Emoji gift fixture', coinPrice: 170 };
+    const songs = Array.from({ length: 30 }, (_, index) => ({ shopId: 'melodyshop', productId: String(Number(songId) + index), title: `Song gift fixture ${index}`, coinPrice: 185 }));
+    const submitted: { shop_id: string; product_id: string; recipient: string; partner_ref: string }[] = [];
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.origin === 'https://store.line.me') return new Response('<div class="MdCMN02List"></div>');
+      expect(url.origin).toBe('https://api.nethinatservice.com');
+      if (url.pathname === '/catalog/home') return Response.json({ ok: true, items: [emoji, songs[0]] });
+      if (url.pathname === '/catalog/search') {
+        const query = url.searchParams.get('q');
+        const shop = url.searchParams.get('shop');
+        if (shop === 'emojishop') return Response.json({ ok: true, items: [emoji, emoji], isDirectProduct: query === emojiUrl });
+        if (shop === 'melodyshop') return query === songId
+          ? Response.json({ ok: true, items: [songs[0]], isDirectProduct: true })
+          : Response.json({ ok: true, items: songs });
+      }
+      if (url.pathname === '/partner/order') {
+        const request = JSON.parse(String(init?.body)) as (typeof submitted)[number];
+        submitted.push(request);
+        return request.shop_id === 'emojishop'
+          ? Response.json({ ok: true, status: 'completed', partnerRef: request.partner_ref })
+          : Response.json({ ok: false, ambiguous: true, partnerRef: request.partner_ref }, { status: 422 });
+      }
+      if (url.pathname === '/partner/order_status') {
+        expect(JSON.parse(String(init?.body))).toEqual({ partner_ref: submitted[1]?.partner_ref });
+        return Response.json({ ok: true, status: 'failed', refunded: true, partnerRef: submitted[1]?.partner_ref });
+      }
+      throw new Error(`Unexpected fixture request: ${url.pathname}`);
+    });
+    const balance = async () => Number((await database.query<{ balance_satang: string }>(
+      'select balance_satang from public.profiles where id = $1', [userId],
+    )).rows[0]?.balance_satang);
+    const { rows: [telegram] } = await database.query<{ value: unknown }>("select value from public.store_settings where key = 'telegram'");
+    await database.query("update public.store_settings set value = value || '{\"enabled\":true,\"chat_id\":\"-1001\"}'::jsonb where key = 'telegram'");
+    vi.stubEnv('LINE_RECIPIENT_VERIFY_URL', '');
+    try {
+      const emojiPath = `/line-stickers/previews/emoji?q=${encodeURIComponent(emojiUrl)}`;
+      expect((await call('GET', emojiPath)).body?.data).toMatchObject({
+        products: [{ id: emojiId, product_code: `emoji-${emojiId}`, price_satang: 2800 }],
+      });
+      expect((await call('GET', emojiPath, token)).body?.data).toMatchObject({
+        reseller: true, checkout_status: 'open', products: [{ price_satang: 2500 }],
+      });
+      const listPath = '/line-stickers/melodies';
+      const first = (await call('GET', listPath, token)).body?.data as { page: number; has_more: boolean; products: { id: string }[] };
+      const second = (await call('GET', `${listPath}?page=2`, token)).body?.data as typeof first;
+      expect([first.page, first.products.length, first.has_more, second.page, second.products.length, second.has_more]).toEqual([1, 24, true, 2, 6, false]);
+      expect(new Set([...first.products, ...second.products].map(product => product.id)).size).toBe(30);
+      expect((await call('GET', `${listPath}?q=${encodeURIComponent(songUrl)}`)).body?.data).toMatchObject({
+        products: [{ id: songId, product_code: `melody-${songId}`, price_satang: 3300 }],
+      });
+
+      const order = { product_code: `emoji-${emojiId}`, recipient_link: LINE_RECIPIENT, price_satang: 2500, request_id: crypto.randomUUID() };
+      const buy = (payload: typeof order) => call('POST', '/line-stickers/orders', token, payload);
+      expect((await call('GET', `/line-stickers/quote/${order.product_code}`, token)).body?.data).toMatchObject({
+        price_satang: 2500, recipient_check: { available: true, mode: 'friend_link_at_delivery' },
+      });
+      expect((await buy({ ...order, recipient_link: 'https://line.me/ti/p/~invalid' })).status).toBe(400);
+      expect((await buy({ ...order, product_code: songId, recipient_link: '' })).status).toBe(400);
+      expect((await buy({ ...order, price_satang: 2200 })).body?.error?.code).toBe('line_sticker_price_changed');
+      expect(await balance()).toBe(15000);
+      const paid = await buy(order);
+      expect(paid.status, JSON.stringify(paid.body)).toBe(201);
+      expect((await buy(order)).body?.data).toEqual(paid.body?.data);
+      const emojiOrder = (paid.body!.data as { order_id: string }).order_id;
+      const melody = await buy({ ...order, product_code: `melody-${songId}`, price_satang: 3000, request_id: crypto.randomUUID() });
+      expect(melody.status, JSON.stringify(melody.body)).toBe(201);
+      const melodyOrder = (melody.body!.data as { order_id: string }).order_id;
+      expect(await balance()).toBe(9500);
+      const { runLineStickerDelivery } = await import('../../modules/line-stickers/line-sticker-delivery');
+      await runLineStickerDelivery(emojiOrder);
+      await runLineStickerDelivery(melodyOrder);
+      expect(await balance()).toBe(9500);
+      await database.query('update public.line_sticker_deliveries set available_at = now() where order_id = $1', [melodyOrder]);
+      await runLineStickerDelivery(melodyOrder);
+      await runLineStickerDelivery(melodyOrder);
+      expect(await balance()).toBe(12500);
+      expect(submitted).toMatchObject([
+        { shop_id: 'emojishop', product_id: emojiId, recipient: LINE_RECIPIENT },
+        { shop_id: 'melodyshop', product_id: songId, recipient: LINE_RECIPIENT },
+      ]);
+      expect((await call('GET', `/line-stickers/orders/${emojiOrder}`, token)).body?.data).toMatchObject({ shop_id: 'emojishop', status: 'succeeded' });
+      expect((await call('GET', `/line-stickers/orders/${melodyOrder}`, token)).body?.data).toMatchObject({ shop_id: 'melodyshop', status: 'refunded' });
+      const { rows: alerts } = await database.query<{ event: string; text: string }>(
+        "select payload->>'event' as event, payload->>'text' as text from public.outbox where payload->>'event' in ('line_order_paid','line_order_failed') order by id",
+      );
+      expect(alerts.filter(alert => alert.event === 'line_order_paid' && (alert.text.includes(`emoji-${emojiId}`) || alert.text.includes(`melody-${songId}`)))).toHaveLength(2);
+      expect(alerts.some(alert => alert.text.includes(`melody-${songId}`) && alert.text.includes('คืนเงินแล้ว'))).toBe(true);
+      expect(alerts.every(alert => !alert.text.includes(LINE_RECIPIENT))).toBe(true);
+    } finally {
+      provider.mockRestore();
+      vi.unstubAllEnvs();
+      await database.query('delete from public.nethinat_credentials');
+      await database.query("update public.store_settings set value = $1::jsonb where key = 'telegram'", [JSON.stringify(telegram!.value)]);
+      await database.query("delete from public.outbox where payload->>'event' in ('line_order_paid','line_order_failed')");
+    }
+  });
+
+  it('browses, searches and opens LINE Store previews without using LINE Store prices for checkout', async () => {
+    const code = '38517745';
+    const image = `https://stickershop.line-scdn.net/stickershop/v1/product/${code}/LINEStorePC/main.png?v=1`;
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe('https://store.line.me');
+      if (url.pathname === '/api/search/sticker') {
+        expect(url.searchParams.get('query')).toBe('แมว');
+        expect(url.searchParams.get('offset')).toBe('36');
+        return Response.json({ totalCount: 37, items: [{ id: code, type: 'STICKER', title: 'แมว LINE Store', priceAmount: '31' }] });
+      }
+      if (url.pathname === `/stickershop/product/${code}/th`) {
+        return new Response(`<meta property="og:image" content="${image}"><p data-test="sticker-name-title">แมวจาก LINE Store</p>`);
+      }
+      expect(url.pathname).toMatch(/^\/stickershop\/showcase\//);
+      return new Response(`<div class="MdCMN02List"><a href="/stickershop/product/${code}/th">`
+        + `<img src="${image}"><p class="mdCMN05Ttl">แมว &amp; เพื่อน</p></a></div><a href="?page=2">2</a>`);
+    });
+    try {
+      const catalog = await call('GET', '/line-stickers?source=line-store');
+      expect(catalog.body?.data).toMatchObject({ page: 1, has_more: true, products: [{
+        product_code: code, name: 'แมว & เพื่อน', image_url: image, coins: null, price_satang: null, groups: ['bestseller', 'new'],
+      }] });
+      const search = await call('GET', `/line-stickers?source=line-store&page=2&q=${encodeURIComponent('แมว')}`);
+      expect(search.body?.data).toMatchObject({ page: 2, has_more: false, products: [{ name: 'แมว LINE Store', price_satang: null }] });
+      const detail = await call('GET', `/line-stickers?source=line-store&q=${encodeURIComponent(`https://store.line.me/stickershop/product/${code}/th`)}`);
+      expect(detail.body?.data).toMatchObject({ products: [{ name: 'แมวจาก LINE Store', image_url: image }] });
+      expect(provider).toHaveBeenCalledTimes(6);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  it('previews public Nethinat stickers and blocks linked checkout when the coin tier changes', async () => {
+    mockLineVerifier();
+    const sticker = { shopId: 'stickershop', productId: '87654123', title: 'Fixture Sticker',
+      author: 'Fixture Creator', coinPrice: 50, thumbnailUrl: 'https://stickershop.line-scdn.net/stickershop/test.png' };
+    const direct = { ok: true, isDirectProduct: true, items: [sticker] };
+    const provider = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ ok: true, items: [sticker, { ...sticker, shopId: 'melodyshop' }], sections: { bestseller: [sticker] } }))
+      .mockResolvedValueOnce(Response.json(direct))
+      .mockResolvedValueOnce(Response.json(direct))
+      .mockResolvedValueOnce(lineRecipientProfile())
+      .mockResolvedValueOnce(lineStoreStickerPage('Fixture Sticker'))
+      .mockResolvedValueOnce(Response.json({ ...direct, items: [{ ...sticker, coinPrice: 70 }] }));
+    try {
+      const catalog = await call('GET', '/line-stickers?source=nethinat');
+      expect(catalog.body?.data).toMatchObject({ catalog_available: true, products: [expect.objectContaining({
+        product_code: '87654123', coins: 50, author: 'Fixture Creator', active: false, price_satang: null, groups: ['bestseller'],
+      })] });
+      const lookup = await call('GET', '/admin/line-stickers/lookup?q=87654123', adminToken);
+      expect(lookup.body?.data).toMatchObject({ product_code: '87654123', coins: 50 });
+      const saved = await call('PUT', '/admin/line-stickers/products', adminToken, {
+        product: sticker.productId, name: sticker.title, coins: 50, image_url: sticker.thumbnailUrl,
+        active: true, linked_catalog: true,
+      });
+      expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+      const order = await call('POST', '/line-stickers/orders', adminToken, {
+        product_code: sticker.productId, price_satang: 2500, request_id: crypto.randomUUID(),
+        recipient_token: await checkLineRecipient(sticker.productId, adminToken),
+      });
+      expect(order.body?.error?.code).toBe('line_sticker_price_changed');
+      expect(String(provider.mock.calls[0]?.[0])).toBe('https://api.nethinatservice.com/catalog/home');
+      expect(provider.mock.calls[0]?.[1]).not.toHaveProperty('headers');
+      expect(String(provider.mock.calls[4]?.[0])).toBe('https://store.line.me/stickershop/product/87654123/th');
+      expect(String(provider.mock.calls[5]?.[0])).toBe('https://api.nethinatservice.com/catalog/search?shop=stickershop&q=87654123');
+    } finally {
+      provider.mockRestore();
+      vi.unstubAllEnvs();
+      const database = await localDb();
+      await database.query("delete from public.line_sticker_catalog where product_code = '87654123'");
+    }
+  });
+
+  it('merges storefront stickers by code, keeps LINE pagination and serves only public sticker preview images', async () => {
+    const database = await localDb();
+    expect((await call('PUT', '/admin/line-stickers/connection', adminToken, { api_key: 'fixture_storefront_prices_key' })).status).toBe(200);
+    await database.query('select public.sync_line_sticker_costs($1::jsonb)', [JSON.stringify([{ coins: 287, cost_satang: 3400 }])]);
+    expect((await call('PUT', '/admin/line-stickers/markup', adminToken, { coins: 287, retail_markup_satang: 600, reseller_markup_satang: null })).status).toBe(200);
+    const code = '38517746';
+    const extraCode = '38517747';
+    const image = 'https://stickershop.line-scdn.net/stickershop/v1/sticker/123/android/sticker.png;compress=true';
+    const fallback = 'https://stickershop.line-scdn.net/stickershop/v1/sticker/124/iPhone/sticker@2x.png';
+    const animation = 'https://stickershop.line-scdn.net/stickershop/v1/sticker/123/iPhone/sticker_animation@2x.png?v=1';
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.origin === 'https://api.nethinatservice.com') {
+        const sticker = { shopId: 'stickershop', productId: code, title: 'ชื่อจาก Nethinat', coinPrice: 287 };
+        return Response.json({ ok: true, items: [sticker, { ...sticker, productId: extraCode }], sections: { bestseller: [sticker] } });
+      }
+      expect(url.origin).toBe('https://store.line.me');
+      if (url.pathname === `/stickershop/product/${code}/th`) {
+        return new Response('<p data-test="sticker-name-title">ชุดจาก LINE Store</p>'
+          + `<li class="FnStickerPreviewItem" data-preview='{"staticUrl":"${image}","animationUrl":"${animation}"}'></li>`
+          + `<li class="FnStickerPreviewItem" data-preview="{&quot;staticUrl&quot;:&quot;${image}&quot;,&quot;animationUrl&quot;:&quot;${animation}&quot;}"></li>`
+          + `<li class="FnStickerPreviewItem" data-preview='{"staticUrl":"https://example.org/tracker.png","fallbackStaticUrl":"${fallback}"}'></li>`
+          + '<li class="FnStickerPreviewItem" data-preview=\'not JSON\'></li>'
+          + `<li data-preview='{"staticUrl":"${fallback}?unrelated=1"}'></li>`);
+      }
+      return new Response(`<div class="MdCMN02List"><a href="/stickershop/product/${code}/th">`
+        + '<p class="mdCMN05Ttl">ชุดจาก LINE Store</p></a></div><a href="?page=2">2</a>');
+    });
+    try {
+      const page = await call('GET', '/line-stickers?source=storefront&tab=home');
+      expect(page.body?.data).toMatchObject({ page: 1, has_more: true, products: [
+        { product_code: code, name: 'ชุดจาก LINE Store', coins: 287, price_satang: 4000 },
+      ] });
+      const second = await call('GET', '/line-stickers?source=storefront&tab=home&page=2');
+      expect(second.body?.data).toMatchObject({ page: 2, has_more: false, products: [{ product_code: code, coins: 287 }] });
+      expect(provider.mock.calls.filter(([url]) => String(url).includes('/stickershop/product/'))).toHaveLength(0);
+      const previews = await call('GET', `/line-stickers/products/${code}/preview`);
+      expect(previews.body?.data).toEqual({ images: [animation, fallback], fallback_images: { [animation]: image } });
+      expect((await call('GET', '/line-stickers/products/invalid/preview')).status).toBe(400);
+
+      provider.mockImplementation(async input => {
+        const url = new URL(String(input));
+        return new Response(url.origin === 'https://store.line.me'
+          ? `<div class="MdCMN02List"><a href="/stickershop/product/${code}/th"><p class="mdCMN05Ttl">ชุดจาก LINE Store</p></a></div>`
+          : null, { status: url.origin === 'https://store.line.me' ? 200 : 503 });
+      });
+      const fallbackPage = await call('GET', '/line-stickers?source=storefront&tab=new');
+      expect(fallbackPage.body?.data).toMatchObject({ catalog_available: true, products: [{ product_code: code, price_satang: 4000 }] });
+
+      provider.mockImplementation(async input => {
+        const url = new URL(String(input));
+        if (url.origin === 'https://api.nethinatservice.com') {
+          const lookup = url.searchParams.get('q') === extraCode;
+          return Response.json({ ok: true, isDirectProduct: lookup, items: [{ shopId: 'stickershop', productId: lookup ? extraCode : code, title: 'Nethinat fixture', coinPrice: 287 }] });
+        }
+        return new Response(`<div class="MdCMN02List"><a href="/stickershop/product/${extraCode}/th"><p class="mdCMN05Ttl">ชุดใหม่จาก LINE</p></a></div>`);
+      });
+      const changed = await call('GET', '/line-stickers?source=storefront&tab=new');
+      expect(changed.body?.data).toMatchObject({ products: [] });
+      const { runLineStickerPriceChecks } = await import('../../modules/line-stickers/line-sticker-price-checks');
+      await runLineStickerPriceChecks();
+      expect((await call('GET', '/line-stickers?source=storefront&tab=new')).body?.data).toMatchObject({
+        products: [{ product_code: extraCode, name: 'ชุดใหม่จาก LINE', price_satang: 4000 }],
+      });
+    } finally {
+      provider.mockRestore();
+      await database.query('delete from public.nethinat_credentials');
+    }
+  });
+
+  it('quotes and sells a LINE Store sticker without a staff listing, preserving wallet and staff overrides', async () => {
+    const database = await localDb();
+    const account = await browser().auth.signUp({ email: 'line-catalog-buyer@test.local', password: 'line-catalog-1234' });
+    const userId = account.data.user!.id;
+    const token = account.data.session!.access_token;
+    const code = '87654124';
+    await database.query("insert into public.user_roles (user_id, role_code) values ($1, 'reseller')", [userId]);
+    await database.query('update public.profiles set balance_satang = 6000 where id = $1', [userId]);
+    expect((await call('PUT', '/admin/line-stickers/connection', adminToken, { api_key: 'fixture_line_catalog_key' })).status).toBe(200);
+    await database.query('select public.sync_line_sticker_costs($1::jsonb)', [JSON.stringify([{ coins: 85, cost_satang: 2700 }])]);
+    mockLineVerifier();
+    let giftAvailable = true;
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === LINE_VERIFIER) return lineRecipientProfile();
+      if (url.pathname === '/partner/balance') return new Response(null, { status: 503 });
+      if (url.origin === 'https://store.line.me') return lineStoreStickerPage('Automatic LINE Store fixture', giftAvailable);
+      expect(url.href).toBe(`https://api.nethinatservice.com/catalog/search?shop=stickershop&q=${code}`);
+      return Response.json({ ok: true, isDirectProduct: true, items: [{ shopId: 'stickershop', productId: code,
+        title: 'Automatic sticker fixture', coinPrice: 85 }] });
+    });
+    const catalogRow = async () => (await database.query('select active,catalog_auto from public.line_sticker_catalog where product_code = $1', [code])).rows[0];
+    const balance = async () => Number((await database.query<{ balance_satang: string }>(
+      'select balance_satang from public.profiles where id = $1', [userId],
+    )).rows[0]?.balance_satang);
+    const setMarkup = async (retail: number, reseller: number) => expect((await call('PUT', '/admin/line-stickers/markup', adminToken, {
+      coins: 85, retail_markup_satang: retail, reseller_markup_satang: reseller,
+    })).status).toBe(200);
+    const quote = (who?: string) => call('GET', `/line-stickers/quote/${code}`, who);
+    const catalog = (who?: string) => call('GET', `/line-stickers?source=storefront&q=${code}`, who);
+    try {
+      const order = { product_code: code, price_satang: 3000, recipient_token: await checkLineRecipient(code, token), request_id: crypto.randomUUID() };
+      const buy = (input: Omit<typeof order, 'recipient_token'> & { recipient_token?: string; recipient_link?: string }) =>
+        call('POST', '/line-stickers/orders', token, input);
+      expect((await quote()).body?.error?.code).toBe('line_sticker_unavailable');
+      await setMarkup(900, 300);
+      expect((await quote()).body?.data).toMatchObject({ coins: 85, price_satang: 3600 });
+      expect((await quote(token)).body?.data).toMatchObject({ product_code: code, coins: 85, price_satang: 3000 });
+      expect((await catalog()).body?.data).toMatchObject({ products: [{ product_code: code, name: 'Automatic LINE Store fixture', price_satang: 3600 }] });
+      expect((await catalog(token)).body?.data).toMatchObject({ products: [{ product_code: code, price_satang: 3000 }] });
+      expect(await catalogRow()).toBeUndefined();
+
+      await database.query("update public.line_sticker_rates set checked_at = now() - interval '16 minutes' where coins = 85");
+      expect((await catalog(token)).body?.data).toMatchObject({ products: [] });
+      expect((await quote(token)).body?.error?.code).toBe('line_sticker_unavailable');
+      expect((await buy(order)).body?.error?.code).toBe('line_sticker_unavailable');
+      expect(await catalogRow()).toBeUndefined();
+      await database.query('update public.line_sticker_rates set checked_at = now() where coins = 85');
+      await setMarkup(900, 500);
+      expect((await buy(order)).body?.error?.code).toBe('line_sticker_price_changed');
+      expect(await balance()).toBe(6000);
+      expect(await catalogRow()).toBeUndefined();
+
+      expect((await buy({ ...order, recipient_token: undefined, recipient_link: LINE_RECIPIENT })).body?.error?.code).toBe('line_recipient_check_required');
+      vi.stubEnv('LINE_RECIPIENT_VERIFY_URL', '');
+      expect((await quote(token)).body?.data).toMatchObject({ recipient_check: { available: true, mode: 'friend_link_at_delivery' } });
+      const updated = { ...order, price_satang: 3200, recipient_token: undefined, recipient_link: LINE_RECIPIENT };
+      giftAvailable = false;
+      expect((await buy(updated)).body?.error?.code).toBe('line_sticker_unavailable');
+      expect(await balance()).toBe(6000);
+      giftAvailable = true;
+      const [first, duplicate] = await Promise.all([buy(updated), buy(updated)]);
+      expect(first.status, JSON.stringify(first.body)).toBe(201);
+      expect(duplicate.body?.data).toEqual(first.body?.data);
+      expect(await balance()).toBe(2800);
+      expect(await catalogRow()).toMatchObject({ active: true, catalog_auto: true });
+      const { order_id: id } = first.body!.data as { order_id: string };
+      expect((await call('GET', `/line-stickers/orders/${id}`, token)).body?.data).toMatchObject({ status: 'queued' });
+      expect((await buy({ ...updated, request_id: crypto.randomUUID() })).body?.error?.code).toBe('insufficient_balance');
+
+      expect((await call('PUT', '/admin/line-stickers/products', adminToken, {
+        product: code, name: 'Staff fixture', coins: 85, active: false, image_url: null, linked_catalog: true,
+      })).status).toBe(200);
+      expect(await catalogRow()).toMatchObject({ active: false, catalog_auto: false });
+      expect((await catalog(token)).body?.data).toMatchObject({ products: [] });
+      expect((await quote(token)).body?.error?.code).toBe('line_sticker_unavailable');
+      expect((await buy({ ...updated, request_id: crypto.randomUUID() })).body?.error?.code).toBe('line_sticker_unavailable');
+      expect(await balance()).toBe(2800);
+
+      const partnerRef = `VZX-LINE-${id}`;
+      provider.mockResolvedValueOnce(Response.json({ ok: false, code: 'DELIVERY_FAILED_REFUNDED', refunded: true, partnerRef }, { status: 422 }));
+      const { runLineStickerDelivery } = await import('../../modules/line-stickers/line-sticker-delivery');
+      await runLineStickerDelivery(id);
+      await runLineStickerDelivery(id);
+      expect(provider).toHaveBeenLastCalledWith('https://api.nethinatservice.com/partner/order', expect.objectContaining({
+        body: JSON.stringify({ shop_id: 'stickershop', product_id: code, recipient: LINE_RECIPIENT, partner_ref: partnerRef }),
+      }));
+      expect((await call('GET', `/line-stickers/orders/${id}`, token)).body?.data).toMatchObject({ status: 'refunded' });
+      expect(await balance()).toBe(6000);
+    } finally {
+      provider.mockRestore();
+      vi.unstubAllEnvs();
+      await database.query('delete from public.nethinat_credentials');
+    }
+  });
+
+  it('reports why sticker prices are missing and recommends priced alternatives for each account', async () => {
+    const database = await localDb();
+    const selected = '88540001';
+    const directOnly = '88540002';
+    const priced = '88540003';
+    const related = '88540004';
+    const bestseller = '88540005';
+    const noMarkup = '88540006';
+    const stale = '88540007';
+    const waiting = '88540008';
+    const product = (productId: string, coinPrice = 251, extras: { author?: string; hasAnimation?: boolean } = {}) => ({
+      shopId: 'stickershop', productId, title: `ชุด ${productId}`, coinPrice, ...extras,
+    });
+    const catalogItems = [product(selected, 251, { author: 'Fixture Creator', hasAnimation: true }),
+      product(priced, 251, { hasAnimation: true }), product(related, 251, { author: 'Fixture Creator' }),
+      product(bestseller), product(noMarkup, 252), product(stale, 253), product(waiting, 254)];
+    const account = await browser().auth.signUp({ email: 'line-recommendations-reseller@test.local', password: 'line-choices-1234' });
+    await database.query("insert into public.user_roles (user_id, role_code) values ($1, 'reseller')", [account.data.user!.id]);
+    expect((await call('PUT', '/admin/line-stickers/connection', adminToken, { api_key: 'fixture_price_status_key' })).status).toBe(200);
+    await database.query(`insert into public.line_sticker_rates
+        (coins, cost_satang, retail_markup_satang, reseller_markup_satang, checked_at, pending_retail_satang, pending_reseller_satang)
+      values (251, 4900, 1000, 500, now(), null, null), (252, 4900, null, null, now(), null, null),
+      (253, 4900, 1000, null, now() - interval '16 minutes', null, null), (254, 4900, null, null, now(), 7000, 6500)`);
+    vi.stubEnv('LINE_RECIPIENT_VERIFY_URL', '');
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.origin === 'https://store.line.me') {
+        if (url.pathname.includes('/product/')) return lineStoreStickerPage('ตรวจราคาเมื่อเปิด');
+        const onChart = url.pathname.includes('/showcase/top');
+        const items = onChart ? [catalogItems[3]!] : catalogItems.filter(item => item.productId !== bestseller);
+        return new Response('<div class="MdCMN02List">' + items.map(item => `<a href="/stickershop/product/${item.productId}/th">`
+          + `<p class="mdCMN05Ttl">${item.title}</p>${item.hasAnimation ? '<img alt="Animation only icon">' : ''}`
+          + `${item.author ? `<span data-test="sticker-author">${item.author}</span>` : ''}</a>`).join('')
+          + `<a href="/stickershop/product/${directOnly}/th"><p class="mdCMN05Ttl">ตรวจราคาเมื่อเปิด</p></a></div>`);
+      }
+      if (url.pathname === '/catalog/home') {
+        return Response.json({ ok: true, items: catalogItems, sections: { bestseller: [product(bestseller)] } });
+      }
+      expect(url.searchParams.get('q')).toBe(directOnly);
+      return Response.json({ ok: true, items: [product(directOnly)], isDirectProduct: true });
+    });
+    try {
+      const listing = await call('GET', '/line-stickers?source=storefront');
+      expect(listing.body?.data).toMatchObject({ checkout_status: 'open', products: [bestseller, selected, priced, related]
+        .map(product_code => expect.objectContaining({ product_code, price_status: 'priced', price_satang: 5900 })) });
+      const diagnostics = await call('GET', '/admin/line-stickers', adminToken);
+      expect(diagnostics.body?.data).toMatchObject({ price_checks: expect.arrayContaining([
+        expect.objectContaining({ product_code: directOnly, price_status: 'pending' }),
+        expect.objectContaining({ product_code: noMarkup, price_status: 'awaiting_markup' }),
+        expect.objectContaining({ product_code: stale, price_status: 'awaiting_cost' }),
+        expect.objectContaining({ product_code: waiting, price_status: 'price_review' }),
+      ]) });
+      const checkPath = `/admin/line-stickers/price-checks/${directOnly}/recheck`;
+      const queuePath = '/admin/line-stickers/price-checks';
+      expect((await call('GET', queuePath, account.data.session!.access_token)).status).toBe(403);
+      expect((await call('POST', checkPath, account.data.session!.access_token)).status).toBe(403);
+      expect((await call('GET', `${queuePath}?q=${directOnly}&filter=waiting`, adminToken)).body?.data).toMatchObject({
+        total: 1, items: [{ product_code: directOnly, kind: 'sticker', price_status: 'pending', name: 'ตรวจราคาเมื่อเปิด' }],
+      });
+      expect((await call('GET', `${queuePath}?filter=attention`, adminToken)).body?.data).toMatchObject({ items: expect.arrayContaining([
+        expect.objectContaining({ product_code: noMarkup, price_status: 'awaiting_markup' }),
+        expect.objectContaining({ product_code: stale, price_status: 'awaiting_cost' }),
+      ]) });
+      const before = provider.mock.calls.length;
+      const checks = await Promise.all([call('POST', checkPath, adminToken), call('POST', checkPath, adminToken)]);
+      expect(checks.map(result => result.status)).toEqual([200, 200]);
+      expect(checks.map(result => result.body?.data)).toContainEqual(expect.objectContaining({ outcome: 'checked', item: expect.objectContaining({
+        product_code: directOnly, coins: 251, price_status: 'priced', checked_at: expect.any(String),
+      }) }));
+      expect(provider.mock.calls.slice(before)).toHaveLength(1);
+      expect((await call('GET', `${queuePath}?q=${directOnly}&filter=waiting`, adminToken)).body?.data).toMatchObject({ total: 0, items: [] });
+      const detail = await call('GET', `/line-stickers/quote/${directOnly}`);
+      expect(detail.body?.data).toMatchObject({ price_satang: 5900, recipient_check: { available: true, mode: 'friend_link_at_delivery' } });
+
+      const suggestions = `/line-stickers/recommendations/${selected}`;
+      for (const [viewer, price] of [[undefined, 5900], [account.data.session!.access_token, 5400]] as const) {
+        expect((await call('GET', suggestions, viewer)).body?.data).toMatchObject([
+          { product_code: related, price_satang: price }, { product_code: priced, price_satang: price },
+          { product_code: bestseller, price_satang: price }, { product_code: directOnly, price_satang: price },
+        ]);
+      }
+      const previewOnly = await call('GET', '/line-stickers?source=nethinat');
+      expect(previewOnly.body?.data).toMatchObject({ products: expect.arrayContaining([
+        expect.objectContaining({ product_code: priced, price_status: 'not_for_sale' }),
+      ]) });
+      await database.query('delete from public.nethinat_credentials');
+      const offline = await call('GET', '/line-stickers?source=storefront');
+      expect(offline.body?.data).toMatchObject({ checkout_status: 'provider_unavailable', products: [] });
+    } finally {
+      provider.mockRestore();
+      vi.unstubAllEnvs();
+      await database.query('delete from public.nethinat_credentials');
+      await database.query('delete from public.line_sticker_rates where coins between 251 and 254');
+    }
+  });
+
+  it('sells verified LINE stickers at the account price and resolves delivery without submitting twice', async () => {
+    const database = await localDb();
+    const account = await browser().auth.signUp({ email: 'line-buyer@test.local', password: 'line-buyer-1234' });
+    const userId = account.data.user!.id;
+    const token = account.data.session!.access_token;
+    await database.query("insert into public.user_roles (user_id, role_code) values ($1, 'reseller')", [userId]);
+    await database.query('update public.profiles set balance_satang = 10000 where id = $1', [userId]);
+    const configured = await call('PUT', '/admin/line-stickers/connection', adminToken, { api_key: 'fixture_line_checkout_key' });
+    expect(configured.status).toBe(200);
+    await database.query('select public.sync_line_sticker_costs($1::jsonb)', [JSON.stringify([{ coins: 50, cost_satang: 1600 }])]);
+    expect((await call('PUT', '/admin/line-stickers/markup', adminToken, {
+      coins: 50, retail_markup_satang: 900, reseller_markup_satang: 500,
+    })).status).toBe(200);
+    const listing = await call('PUT', '/admin/line-stickers/products', adminToken, {
+      product: 'https://store.line.me/stickershop/product/7654321/th',
+      name: 'LINE Checkout Fixture', coins: 50, image_url: null, active: true,
+    });
+    expect(listing.status, JSON.stringify(listing.body)).toBe(200);
+    const search = '/line-stickers?q=' + encodeURIComponent('https://store.line.me/stickershop/product/7654321/th');
+    expect((await call('GET', search)).body?.data).toMatchObject({ reseller: false, products: [{ price_satang: 2500 }] });
+    expect((await call('GET', search, token)).body?.data).toMatchObject({ reseller: true, products: [{ price_satang: 2100 }] });
+    mockLineVerifier();
+    const verifier = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(lineRecipientProfile());
+    const recipientToken = await checkLineRecipient('7654321', token).finally(() => verifier.mockRestore());
+    const request = { product_code: '7654321', price_satang: 2100, recipient_token: recipientToken,
+      present_message: 'สุขสันต์วันเกิด 🎉', request_id: crypto.randomUUID() };
+    const checkout = (input: typeof request) => call('POST', '/line-stickers/orders', token, input);
+    const balance = async () => Number((await database.query<{ balance_satang: string }>(
+      'select balance_satang from public.profiles where id = $1', [userId],
+    )).rows[0]?.balance_satang);
+    expect(await balance()).toBe(10000);
+    expect((await checkout({ ...request, recipient_token: '' })).body?.error?.code).toBe('line_recipient_check_required');
+    expect((await checkout({ ...request, product_code: '7654322' })).body?.error?.code).toBe('line_recipient_check_required');
+    expect((await call('POST', '/line-stickers/orders', adminToken, request)).body?.error?.code).toBe('line_recipient_check_required');
+    expect((await checkout({ ...request, present_message: 'example.com' })).status).toBe(400);
+    vi.stubEnv('LINE_RECIPIENT_VERIFY_URL', '');
+    expect((await checkout(request)).status).toBe(400);
+    mockLineVerifier();
+    expect(await balance()).toBe(10000);
+    const { rows: [telegram] } = await database.query<{ value: unknown }>("select value from public.store_settings where key = 'telegram'");
+    await database.query("update public.store_settings set value = value || '{\"enabled\":true,\"chat_id\":\"-1001\"}'::jsonb where key = 'telegram'");
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.origin === 'https://store.line.me') return lineStoreStickerPage('LINE Checkout Fixture');
+      expect(url.href).toBe('https://api.nethinatservice.com/catalog/search?shop=stickershop&q=7654321');
+      return Response.json({ ok: true, isDirectProduct: true, items: [{ shopId: 'stickershop', productId: '7654321', title: 'Fixture', coinPrice: 50 }] });
+    });
+    const badPrice = await checkout({ ...request, price_satang: 2000 });
+    expect(badPrice.body?.error?.code).toBe('line_sticker_price_changed');
+    expect((await checkout({ ...request, price_satang: 2000 })).body?.error?.code).toBe('line_sticker_price_changed');
+    const bought = await checkout(request);
+    expect(bought.status, JSON.stringify(bought.body)).toBe(201);
+    expect((await checkout(request)).body?.data).toEqual(bought.body?.data);
+    const { order_id: orderId } = bought.body!.data as { order_id: string };
+    expect(await balance()).toBe(7900);
+    const status = async () => (await call('GET', `/line-stickers/orders/${orderId}`, token)).body?.data;
+    expect(await status()).toMatchObject({ status: 'queued', product_code: request.product_code });
+    expect((await call('GET', `/orders/${orderId}`, token)).body?.data).toMatchObject({
+      items: [{ line_sticker_delivery: { status: 'queued' } }],
+    });
+    expect((await call('GET', `/line-stickers/orders/${orderId}`, adminToken)).status).toBe(404);
+    const { runLineStickerDelivery } = await import('../../modules/line-stickers/line-sticker-delivery');
+    const partnerRef = `VZX-LINE-${orderId}`;
+    provider.mockClear().mockResolvedValueOnce(Response.json({ code: 'DELIVERY_PENDING_VERIFICATION', refunded: false }, { status: 422 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, status: 'completed', partnerRef, orderNo: 'FIXTURE-1', ambiguous: false }));
+    try {
+      await runLineStickerDelivery(orderId);
+      expect(await status()).toMatchObject({ status: 'processing' });
+      expect(await balance()).toBe(7900);
+      await database.query('update public.line_sticker_deliveries set available_at = now() where order_id = $1', [orderId]);
+      await runLineStickerDelivery(orderId);
+      expect(provider).toHaveBeenNthCalledWith(1, 'https://api.nethinatservice.com/partner/order', expect.objectContaining({
+        body: JSON.stringify({ shop_id: 'stickershop', product_id: '7654321', recipient: LINE_RECIPIENT,
+          present_message: request.present_message, partner_ref: partnerRef }),
+      }));
+      expect(provider).toHaveBeenNthCalledWith(2, 'https://api.nethinatservice.com/partner/order_status', expect.objectContaining({
+        body: JSON.stringify({ partner_ref: partnerRef }),
+      }));
+      expect(await status()).toMatchObject({ status: 'succeeded' });
+      const refunded = await checkout({ ...request, request_id: crypto.randomUUID() });
+      const refundId = (refunded.body?.data as { order_id: string }).order_id;
+      provider.mockResolvedValueOnce(Response.json({
+        ok: true, partnerRef: 'unexpected-reference',
+      }));
+      await runLineStickerDelivery(refundId);
+      expect((await call('GET', `/line-stickers/orders/${refundId}`, token)).body?.data).toMatchObject({ status: 'review' });
+      expect((await call('POST', `/admin/line-stickers/orders/${refundId}/recheck`, adminToken)).status).toBe(200);
+      provider.mockResolvedValueOnce(Response.json({
+        ok: true, status: 'failed', refunded: true, partnerRef: `VZX-LINE-${refundId}`,
+      }));
+      await runLineStickerDelivery(refundId);
+      await runLineStickerDelivery(refundId);
+      expect((await call('GET', `/line-stickers/orders/${refundId}`, token)).body?.data).toMatchObject({ status: 'refunded' });
+      expect(await balance()).toBe(7900);
+      const rejected = await checkout({ ...request, request_id: crypto.randomUUID() });
+      const rejectedId = (rejected.body?.data as { order_id: string }).order_id;
+      provider.mockResolvedValueOnce(Response.json({ ok: false, code: 'LINE_ID_SEARCH_DISABLED' }, { status: 400 }));
+      await runLineStickerDelivery(rejectedId);
+      expect((await call('GET', `/line-stickers/orders/${rejectedId}`, token)).body?.data).toMatchObject({
+        status: 'refunded', note: 'กรุณาสั่งใหม่โดยใช้ลิงก์เพิ่มเพื่อนจาก QR ใน LINE แบบไม่มี ~',
+      });
+      expect(await balance()).toBe(7900);
+
+      const { runLocalLineOrderAlerts } = await import('../../modules/line-stickers/line-order-alerts');
+      const { outboxHandlers } = await import('../../modules/premium/premium.outbox');
+      const send = vi.spyOn(outboxHandlers, 'telegram').mockResolvedValue();
+      try {
+        await runLocalLineOrderAlerts();
+        const texts = send.mock.calls.map(([job]) => String(job.payload?.text));
+        expect(texts.filter(text => text.includes('ออเดอร์ LINE ใหม่'))).toHaveLength(3);
+        expect(texts.filter(text => text.includes('ราคาสินค้าเปลี่ยนก่อนชำระ'))).toHaveLength(1);
+        expect(texts.filter(text => text.includes('ต้องตรวจสอบการส่ง'))).toHaveLength(1);
+        expect(texts.filter(text => text.includes('ส่งไม่สำเร็จ คืนเงินแล้ว'))).toHaveLength(2);
+        expect(texts.join('\n')).not.toContain(LINE_RECIPIENT);
+        expect(texts.join('\n')).not.toContain(request.present_message);
+        expect(texts.join('\n')).not.toContain('line-buyer@test.local');
+        await runLocalLineOrderAlerts();
+        expect(send).toHaveBeenCalledTimes(7);
+      } finally {
+        send.mockRestore();
+      }
+    } finally {
+      provider.mockRestore();
+      vi.unstubAllEnvs();
+      await database.query('delete from public.nethinat_credentials');
+      await database.query("update public.store_settings set value = $1::jsonb where key = 'telegram'", [JSON.stringify(telegram!.value)]);
+      await database.query("delete from public.outbox where payload->>'event' in ('line_order_paid', 'line_order_failed')");
+    }
+  });
+
+  it('stores Nethinat credentials encrypted and lets only super admins verify balance', async () => {
+    const endpoint = '/admin/line-stickers/connection';
+    const fakeKey = 'fixture_nethinat_key_only';
+    expect((await call('GET', endpoint, adminToken)).body?.data).toEqual({ configured: false, low_balance_baht: 100 });
+    expect((await call('POST', `${endpoint}/test`, adminToken)).status).toBe(409);
+
+    const account = await browser().auth.signUp({ email: 'line-connection-admin@test.local', password: 'line-admin-pass-1234' });
+    const token = account.data.session!.access_token;
+    const database = await localDb();
+    await database.query("insert into public.user_roles (user_id, role_code) values ($1, 'admin')", [account.data.user!.id]);
+    expect((await call('GET', endpoint, token)).status).toBe(403);
+    expect((await call('GET', `${endpoint}/balance`, token)).status).toBe(403);
+    expect((await call('PUT', endpoint, token, { api_key: fakeKey })).status).toBe(403);
+    expect((await call('POST', `${endpoint}/test`, token)).status).toBe(403);
+
+    const save = await call('PUT', endpoint, adminToken, { api_key: fakeKey });
+    expect(save.status).toBe(200);
+    expect(save.body?.data).toMatchObject({ configured: true });
+    expect(JSON.stringify(save.body)).not.toContain(fakeKey);
+    expect((await call('GET', endpoint, adminToken)).body?.data).toEqual({ configured: true, low_balance_baht: 100 });
+    const { rows } = await database.query<{ api_key_enc: string }>('select api_key_enc from public.nethinat_credentials');
+    expect(rows[0]?.api_key_enc).toBeTruthy();
+    expect(rows[0]?.api_key_enc).not.toContain(fakeKey);
+
+    const provider = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({
+      ok: true, balance: 1250, currency: 'THB', resellerRates: { 50: 16, 130: 42.5 },
+    }));
+    try {
+      expect((await call('POST', `${endpoint}/test`, adminToken)).body?.data).toEqual({
+        balance: 1250, currency: 'THB', rates: [{ coins: 50, cost_satang: 1600 }, { coins: 130, cost_satang: 4250 }],
+      });
+      expect(provider).toHaveBeenCalledWith('https://api.nethinatservice.com/partner/balance', expect.objectContaining({
+        headers: { 'X-API-Key': fakeKey }, redirect: 'error',
+      }));
+      provider.mockResolvedValueOnce(Response.json({ ok: true, balance: 0, currency: 'THB' }));
+      expect((await call('GET', `${endpoint}/balance`, adminToken)).body?.data).toEqual({ balance: 0, currency: 'THB', rates: [] });
+      provider.mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'EACCES' } }));
+      expect((await call('GET', `${endpoint}/balance`, adminToken)).body?.error?.code).toBe('nethinat_network_blocked');
+      provider.mockResolvedValueOnce(new Response(null, { status: 403 }));
+      expect((await call('GET', `${endpoint}/balance`, adminToken)).body?.error?.code).toBe('nethinat_access_denied');
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  it('queues the latest Nethinat credit amount once per 24 hours and respects Telegram settings', async () => {
+    const { refreshLineStickerRates } = await import('../../modules/line-stickers/line-stickers.service');
+    const database = await localDb();
+    const { rows: [previous] } = await database.query<{ value: unknown }>("select value from public.store_settings where key = 'telegram'");
+    const { rows: [credential] } = await database.query('select id from public.nethinat_credentials');
+    if (!credential) {
+      expect((await call('PUT', '/admin/line-stickers/connection', adminToken, { api_key: 'fixture_nethinat_key_only' })).status).toBe(200);
+    }
+    const setTelegram = (settings: object) => database.query(
+      "update public.store_settings set value = value || $1::jsonb where key = 'telegram'", [JSON.stringify(settings)],
+    );
+    const check = async (balance: number) => {
+      const provider = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ok: true, balance, currency: 'THB' }));
+      try {
+        return await refreshLineStickerRates({ checkCredit: true });
+      } finally {
+        provider.mockRestore();
+      }
+    };
+    try {
+      await setTelegram({ enabled: true, chat_id: '-1001', on_nethinat_balance: true, nethinat_low_balance_baht: 100 });
+      expect((await check(100.01)).telegramRef).toBeNull();
+      const { telegramRef } = await check(45.25);
+      expect(telegramRef).toBeTruthy();
+      expect((await check(35)).telegramRef).toBe(telegramRef);
+      const { rows } = await database.query<{ text: string }>(
+        "select payload->>'text' as text from public.outbox where kind = 'telegram' and payload->>'event' = 'nethinat_balance'",
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.text).toContain('เหลือ 45.25 บาท');
+      await database.query("update public.outbox set created_at = now() - interval '25 hours' where ref_id = $1", [telegramRef]);
+      await setTelegram({ on_nethinat_balance: false });
+      expect((await check(0)).telegramRef).toBeNull();
+      await setTelegram({ on_nethinat_balance: true, nethinat_low_balance_baht: 0 });
+      expect((await check(0)).telegramRef).toBeNull();
+      await setTelegram({ nethinat_low_balance_baht: 100 });
+      expect((await check(0)).telegramRef).toEqual(expect.any(String));
+    } finally {
+      await database.query("update public.store_settings set value = $1::jsonb where key = 'telegram'", [JSON.stringify(previous!.value)]);
+      await database.query("delete from public.outbox where kind = 'telegram' and payload->>'event' = 'nethinat_balance'");
+      if (!credential) await database.query('delete from public.nethinat_credentials');
+    }
+  });
+
   it('publishes scoped site updates, tracks member reads, and deduplicates restock transitions', async () => {
     const publicUpdate = await call(
       'POST',
@@ -441,12 +1335,14 @@ describe('local supabase', () => {
       'FEELFREEPAY_UAT_QUERY_URL',
       'FEELFREEPAY_UAT_QUERY_KEY',
       'FEELFREEPAY_UAT_TOKEN',
+      'WALLET_TOPUP_QR_ONLY',
     ] as const;
     const prior = variables.map((key) => process.env[key]);
     process.env.FEELFREEPAY_UAT_QUERY_URL =
       'https://api-test.feelfreepay.com/v1/check_status_txn';
     process.env.FEELFREEPAY_UAT_QUERY_KEY = 'fixture-query';
     process.env.FEELFREEPAY_UAT_TOKEN = 'fixture-token';
+    delete process.env.WALLET_TOPUP_QR_ONLY;
     const { POST: verify } =
       await import('../../app/api/webhooks/feelfreepay/verify/route');
     const { POST: callback } =
@@ -520,6 +1416,36 @@ describe('local supabase', () => {
         password: 'test-uat-credit-12',
       });
       const token = user.data.session!.access_token;
+      const methods = await call('GET', '/wallet/topups/methods', token);
+      expect(methods.status).toBe(200);
+      expect(methods.body?.data).toMatchObject({
+        bank: false,
+        promptpay: true,
+        truemoney: false,
+        gift: false,
+      });
+
+      const gift = { gift_url: 'https://gift.truemoney.com/campaign/?v=demoCredit200FixtureGift123' };
+      const blocked = await Promise.all([
+        call('POST', '/wallet/topups/quote', token, { method: 'bank', amount_satang: 20000 }),
+        call('POST', '/wallet/topups/upload', token, { content_type: 'image/png' }),
+        call('POST', '/wallet/topups', token, {
+          amount_satang: 20000,
+          storage_path: `${user.data.user!.id}/topup-1.png`,
+        }),
+        call('POST', '/wallet/topups/gift/preview', token, gift),
+        call('POST', '/wallet/topups/gift', token, gift),
+      ]);
+      for (const result of blocked) {
+        expect(result.status).toBe(403);
+        expect(result.body?.error?.code).toBe('feature_disabled');
+      }
+      const oldMethod = await call('POST', '/wallet/topups/online', token, {
+        method: 'truemoney', amount_satang: 20000,
+      });
+      expect(oldMethod.status).toBe(422);
+      expect(oldMethod.body?.error?.code).toBe('topup_method_unavailable');
+
       const start = async (request_id = crypto.randomUUID()) => {
         const result = await call('POST', '/wallet/topups/online', token, {
           method: 'promptpay',
@@ -1492,6 +2418,9 @@ describe('local supabase', () => {
         if (url === 'https://wepay.test/comp_export.php?json') {
           return Promise.resolve(Response.json({ data: { gtopup: [] } }));
         }
+        if (url === 'https://api.nethinatservice.com/partner/balance') {
+          return Promise.resolve(Response.json({ ok: true, balance: 100, currency: 'THB' }));
+        }
         return realFetch(input, init);
       });
     clearWepayCatalogCache();
@@ -1797,7 +2726,7 @@ describe('local supabase', () => {
       expect(refreshed.error).toBeNull();
       expect(refreshed.data.session).toBeTruthy();
     } finally {
-      vi.setSystemTime(new Date(currentTime));
+      vi.useRealTimers();
     }
   });
 
@@ -2152,9 +3081,14 @@ describe('local supabase', () => {
     const token = su.data.session!.access_token;
     const id = su.data.user!.id;
 
-    const up = await call('POST', '/wallet/topups/upload', token, {
-      content_type: 'image/png',
-    });
+    const requestUpload = () =>
+      call('POST', '/wallet/topups/upload', token, { content_type: 'image/png' });
+    // จำลองการขอลิงก์สองครั้งในมิลลิวินาทีเดียวกัน
+    vi.setSystemTime(new Date());
+    const [up, secondUpload] = await Promise.all([
+      requestUpload(),
+      requestUpload(),
+    ]).finally(() => vi.useRealTimers());
     expect(up.status, JSON.stringify(up.body)).toBe(201);
     const { path, token: uploadToken } = up.body!.data as {
       path: string;
@@ -2203,9 +3137,7 @@ describe('local supabase', () => {
       ).status,
     ).toBe(409);
 
-    const secondUpload = await call('POST', '/wallet/topups/upload', token, {
-      content_type: 'image/png',
-    });
+    expect(secondUpload.status, JSON.stringify(secondUpload.body)).toBe(201);
     const second = secondUpload.body!.data as { path: string; token: string };
     expect(second.path).not.toBe(path);
     expect(
@@ -3388,7 +4320,7 @@ describe('local supabase', () => {
     // ค่าเริ่มต้นจาก migration: ฟอนต์ปิด ที่เหลือเปิด
     let ch = await list();
     expect(ch.home).toBe('shop');
-    expect(ch.items.map((c) => c.key)).toEqual(['shop', 'topup', 'games']);
+    expect(ch.items.map((c) => c.key)).toEqual(['shop', 'topup', 'games', 'line-stickers']);
     expect((await call('GET', '/channels/fonts/products')).status).toBe(403);
     expect((await call('GET', '/channels/nope/products')).status).toBe(404);
     expect((await call('GET', '/channels/topup/products')).status).toBe(404); // ไม่ใช่แคตตาล็อก
@@ -3456,10 +4388,12 @@ describe('local supabase', () => {
       topup: true,
       games: true,
       fonts: false,
+      'line-stickers': false,
     });
     ch = await list();
     expect(ch.home).toBe('shop');
     expect(ch.items.map((c) => c.key)).toEqual(['shop', 'games']);
+    expect((await call('GET', '/line-stickers')).status).toBe(403);
     await call('PUT', '/admin/settings/features', adminToken, features);
   });
 
@@ -5479,6 +6413,12 @@ describe('local supabase', () => {
       'replaced',
       'rejected',
     ]);
+    await database.query(
+      `update public.order_items set snapshot = snapshot || '{"claim_replacement_limit":1}'::jsonb where order_id = $1`,
+      [orderId],
+    );
+    expect((await call('POST', `/premium/units/${replacementId}/claim`, buyer.token, { reason: 'ทดสอบโควตาชิ้นทดแทน' })).body?.error?.code).toBe('claim_limit');
+    expect((await delivery()).items[0]!.units).toEqual([expect.objectContaining({ unit_id: replacementId, under_review: false, claim_limit_reached: true })]);
 
     // ---- อัปเดตหลายรายการ: ตรวจจอเดิมแล้วขายต่อ · พักขาย/เปิดขาย ข้ามจอที่ขายแล้ว ----
     const bulk = (body: unknown) =>
@@ -7293,6 +8233,7 @@ describe('local supabase', () => {
 
   it('system monitor: /health/ready, admin status, stuck queue → alert state → recovered', async () => {
     const { runMonitor } = await import('../../modules/admin/system-monitor');
+    const { outboxHandlers } = await import('../../modules/premium/premium.outbox');
     const ready = await call('GET', '/health/ready');
     expect(ready.status).toBe(200);
     expect(ready.body!.data).toMatchObject({ checks: { database: 'ok' } });
@@ -7311,21 +8252,45 @@ describe('local supabase', () => {
       'warn',
     );
 
-    // งานในคิวค้างเกิน 10 นาที → fail · ล้างแล้ว → กลับมา ok
+    const customer = browser();
+    const signup = await customer.auth.signUp({ email: 'system-customer@test.local', password: 'customer-pass-1234' });
+    expect(signup.error).toBeNull();
+    const token = signup.data.session!.access_token;
+    expect((await call('GET', '/admin/system/status', token)).status).toBe(403);
+
+    // งานในคิวค้างเกิน 10 นาที → แจ้งผู้ดูแล แล้วประมวลผลผ่าน worker เดิม
     const database = await localDb();
     await database.query(
       `insert into public.outbox (kind, ref_id, status, next_at, payload)
        values ('telegram', gen_random_uuid(), 'pending', now() - interval '30 minutes', '{"text":"x"}')`,
     );
-    expect(await runMonitor()).toMatchObject({
-      level: 'fail',
-      issues: ['queue'],
-      alerted: true,
-    });
-    expect(await runMonitor()).toMatchObject({ level: 'fail', alerted: false }); // ไม่แจ้งซ้ำก่อนครบ 1 ชม.
-    await database.query(
-      `update public.outbox set status = 'done' where status = 'pending'`,
-    );
+    const send = vi.spyOn(outboxHandlers, 'telegram').mockResolvedValue(undefined);
+    try {
+      expect(await runMonitor()).toMatchObject({ level: 'fail', issues: ['queue'], alerted: true, recovery_attempted: true });
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      send.mockRestore();
+    }
     expect(await runMonitor()).toMatchObject({ level: 'ok', alerted: true }); // แจ้งกลับมาปกติ
+    expect(await runMonitor()).toMatchObject({ level: 'ok', alerted: false });
+    const notices = await call('GET', '/me/notifications', adminToken);
+    expect(notices.body!.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'system_monitor', link: '/admin/system' }),
+    ]));
+    const customerNotices = await call('GET', '/me/notifications', token);
+    expect(customerNotices.body!.data).toEqual([]);
+
+    // ผู้ใช้ที่ไม่มีสิทธิ์อ่านไม่ได้ แม้มีแถวระบบที่เคยส่งถึงบัญชีนั้น
+    await database.query(`insert into public.notifications (user_id, type, title) values ($1, 'system_monitor', 'ทดสอบสิทธิ์')`, [signup.data.user!.id]);
+    const direct = await database.transaction(async (tx) => {
+      await tx.exec('grant usage on schema auth to authenticated; grant select on public.notifications, public.user_roles to authenticated');
+      await tx.exec('set local role authenticated');
+      await tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [signup.data.user!.id]);
+      const result = await tx.query("select id from public.notifications where type = 'system_monitor'");
+      await tx.rollback();
+      return result;
+    });
+    expect(direct.rows).toEqual([]);
+    expect((await call('GET', '/me/notifications', token)).body!.data).toEqual([]);
   });
 });

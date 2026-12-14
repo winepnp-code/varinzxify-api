@@ -108,6 +108,7 @@ export const retentionService = {
         .select('after, created_at')
         .eq('action', 'retention.cleanup')
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
         .limit(1)
         .maybeSingle(),
     ]);

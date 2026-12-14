@@ -9,7 +9,11 @@ export const topupSubmit = z.object({
     .max(10_000_000, 'เติมได้สูงสุด 100,000 บาทต่อครั้ง'),
   storage_path: z
     .string()
-    .regex(/^[0-9a-f-]{36}\/topup-\d+\.(png|jpe?g|webp)$/i, 'ไฟล์สลิปไม่ถูกต้อง'),
+    // รองรับลิงก์เก่าที่ใช้ timestamp และลิงก์ใหม่ที่ใช้ UUID
+    .regex(
+      /^[0-9a-f-]{36}\/topup-(?:\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(png|jpe?g|webp)$/i,
+      'ไฟล์สลิปไม่ถูกต้อง',
+    ),
   request_id: z.uuid().optional(),
   expected_fee_satang: z.number().int().nonnegative().optional(),
 });

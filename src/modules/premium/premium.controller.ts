@@ -89,6 +89,7 @@ r.delete(
   { rate: 'write' },
 );
 r.get('/admin/premium/variants', async (c) => premiumService.variants(await c.actor()));
+r.get('/admin/premium/rules/:id/usage', async (c) => premiumService.ruleUsage(await c.actor(), c.param('id')));
 r.get('/admin/premium/variants/:id/setup', async (c) =>
   premiumService.variantSetup(await c.actor(), c.param('id')),
 );

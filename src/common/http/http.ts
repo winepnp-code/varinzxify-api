@@ -83,6 +83,8 @@ const DB_ERRORS: Record<string, [number, string]> = {
   bad_reason: [422, 'คืนเครดิตใช้ได้เฉพาะตอนเพิ่มยอดเงิน'],
   forbidden: [403, 'ไม่มีสิทธิ์ทำรายการนี้'],
   order_not_found: [404, 'ไม่พบคำสั่งซื้อ'],
+  line_sticker_unavailable: [409, 'สติกเกอร์นี้ยังซื้อไม่ได้ กรุณาตรวจสอบรายการและราคาอีกครั้ง'],
+  line_sticker_price_changed: [409, 'ราคาสติกเกอร์เปลี่ยน กรุณาตรวจราคาก่อนยืนยันอีกครั้ง'],
   invoice_not_paid: [422, 'ขอใบกำกับภาษีได้หลังชำระเงินสำเร็จ'],
   invoice_disabled: [422, 'ร้านยังไม่เปิดให้ขอใบกำกับภาษีออนไลน์ กรุณาติดต่อร้าน'],
   invoice_window_closed: [422, 'เลยระยะเวลาขอใบกำกับภาษีแล้ว กรุณาติดต่อร้าน'],
@@ -115,6 +117,7 @@ const DB_ERRORS: Record<string, [number, string]> = {
   unit_not_found: [404, 'ไม่พบรายการ'],
   claim_exists: [409, 'รายการนี้แจ้งเคลมไว้แล้ว รอทีมงานตรวจสอบ'],
   claim_closed: [422, 'พ้นระยะแจ้งเคลมของรายการนี้แล้ว'],
+  claim_limit: [409, 'รายการนี้ได้รับชิ้นทดแทนครบตามสิทธิ์แล้ว'],
   // แอดมินตรวจเคลม (premium_replace_claim / premium_reject_claim)
   claim_not_found: [404, 'ไม่พบรายการเคลม'],
   claim_not_pending: [409, 'เคลมนี้ตรวจไปแล้ว'],
@@ -128,8 +131,6 @@ const DB_ERRORS: Record<string, [number, string]> = {
   refund_not_allowed: [409, 'คืนเงินได้เฉพาะรายการที่ยังไม่ได้ส่งของ'],
   refund_needs_account: [422, 'คำสั่งซื้อนี้ไม่มีบัญชีสมาชิก คืนเป็นยอดเงินไม่ได้'],
   provider_incomplete: [502, 'ผู้ให้บริการส่งข้อมูลมาไม่ครบ'],
-  line_sticker_unavailable: [409, 'สติกเกอร์นี้ยังซื้อไม่ได้ กรุณาตรวจสอบรายการและราคาอีกครั้ง'],
-  line_sticker_price_changed: [409, 'ราคาสติกเกอร์เปลี่ยน กรุณาตรวจราคาก่อนยืนยันอีกครั้ง'],
 };
 
 export function fromDbError(

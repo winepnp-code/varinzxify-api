@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { type Check, decideAlert, overall } from './system-monitor';
+import {
+  type Check,
+  decideAlert,
+  overall,
+  probeStorefront,
+} from './system-monitor';
 
 /** กติกาการแจ้ง Telegram ของงาน monitor (system-monitor.ts decideAlert) */
 const ok = (key: string): Check => ({
@@ -8,6 +13,38 @@ const ok = (key: string): Check => ({
   label: key,
   level: 'ok',
   detail: 'ปกติ',
+});
+
+it('confirms slow storefront responses before warning and clears the warning after a fast response', async () => {
+  const fetcher = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => new Response(null, { status: 200 }));
+  const timer = vi.spyOn(performance, 'now');
+  try {
+    timer.mockReturnValueOnce(0).mockReturnValueOnce(1900);
+    const first = await probeStorefront(
+      new URL('https://shop.example.com'),
+      null,
+    );
+    expect(first).toMatchObject({ level: 'ok', ms: 1900, slow_streak: 1 });
+    timer.mockReturnValueOnce(0).mockReturnValueOnce(2000);
+    const slow = await probeStorefront(
+      new URL('https://shop.example.com'),
+      first,
+    );
+    expect(slow).toMatchObject({ level: 'warn', ms: 2000, slow_streak: 2 });
+    timer.mockReturnValueOnce(0).mockReturnValueOnce(200);
+    expect(
+      await probeStorefront(new URL('https://shop.example.com'), slow),
+    ).toMatchObject({ level: 'ok', slow_streak: 0 });
+    fetcher.mockRejectedValueOnce(new Error('timeout'));
+    expect(
+      await probeStorefront(new URL('https://shop.example.com'), null),
+    ).toMatchObject({ level: 'fail', http_status: null });
+  } finally {
+    timer.mockRestore();
+    fetcher.mockRestore();
+  }
 });
 const fail = (key: string): Check => ({
   key,

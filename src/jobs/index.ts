@@ -183,7 +183,7 @@ export const jobs = {
 
   /** ลบรูปสลิปที่ตรวจแล้ว + ประวัติเก่าตามค่าตั้ง retention — วันละครั้ง 03:30 เวลาไทย (admin/retention.service.ts) */
   cleanup: () => runRetention(),
-  /** ตรวจสุขภาพระบบ + แจ้ง Telegram เมื่อมีปัญหา/กลับมาปกติ — ทุก 5 นาที (admin/system-monitor.ts) */
+  /** ตรวจระบบและหน้าร้าน แจ้งผู้ดูแล และช่วยระบายคิวค้าง — ทุก 5 นาที */
   monitor: () => runMonitor(),
   /** ใบกำกับภาษี: สร้าง PDF + ส่งอีเมลแนบไฟล์ที่ยังค้าง (ลองสูงสุด 3 ครั้ง) — ทุก 5 นาที (invoices/tax-document.ts) */
   'tax-invoice-pdf': () => runTaxInvoicePdf(),

@@ -3,17 +3,16 @@ import { logger } from '../../common/logger/logger';
 import { env } from '../../config/env.validation';
 import { isLocalSupabase } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
-import { sendTelegram } from '../../shared/notify/telegram';
-import { readSetting } from '../settings/read-setting';
+import { categoryService } from '../categories/category.service';
+import { runOutbox } from '../premium/premium.outbox';
+import { settingsService } from '../settings/settings.service';
 
 /**
- * ตรวจสุขภาพระบบ + แจ้ง Telegram เมื่อมีปัญหา (ROADMAP §8 "ระบบล่ม" · §10 ระยะใกล้ ข้อ 3)
+ * ตรวจสุขภาพระบบและแจ้งผู้ดูแลในเว็บ (ROADMAP §8 "ระบบล่ม")
  *   GET /api/v1/health/ready       สาธารณะ: ok/ไม่ ok ต่อรายการ + HTTP 503 เมื่อฐานข้อมูลล่ม → ให้บริการ uptime ภายนอกเช็ก
  *                                   (ถ้า API ดับทั้งตัว API แจ้งเองไม่ได้ ต้องพึ่งตัวเช็กภายนอก ดูหน้า /admin/system)
  *   GET /api/v1/admin/system/status หลังบ้าน (settings.manage): รายละเอียด + ความพร้อมของค่าตั้ง
- *   งาน cron "monitor" ทุก 5 นาที (jobs/index.ts · vercel.json): ส่ง Telegram ตรง ไม่ผ่านคิว outbox
- *     (เพราะคิวอาจเป็นตัวที่เสียอยู่) · ส่งเมื่อสถานะเปลี่ยน + ซ้ำทุก 1 ชม. ระหว่างยังเสีย + แจ้ง "กลับมาปกติ"
- *     สวิตช์ telegram.enabled + on_system (/admin/settings/telegram) · สถานะล่าสุดเก็บใน store_settings key monitor_state (ไม่สาธารณะ)
+ *   งาน cron "monitor" ทุก 5 นาที ตรวจหน้าร้านและช่วยระบายคิวค้าง · เก็บผลใน monitor_state (ไม่สาธารณะ)
  */
 
 export type CheckLevel = 'ok' | 'warn' | 'fail';
@@ -22,18 +21,34 @@ export interface Check {
   label: string;
   level: CheckLevel;
   detail: string;
+  pending?: number;
 }
 export interface MonitorState {
   level: CheckLevel;
   /** key ของรายการที่มีปัญหาตอนแจ้งล่าสุด (เปลี่ยน = แจ้งใหม่) */
   issues: string[];
   alerted_at: string | null;
+  storefront?: StorefrontSample | null;
+  last_recovery_at?: string | null;
+  last_recovery_kind?: 'outbox' | 'cache' | null;
+  checked_at?: string;
 }
 
 const STATE_KEY = 'monitor_state';
 const REPEAT_MS = 60 * 60_000; // ยังเสียอยู่ → แจ้งซ้ำทุก 1 ชั่วโมง
 const SLOW_DB_MS = 1500;
 const STUCK_MINUTES = 10; // งานในคิวเลยเวลาเกินนี้ = cron outbox ไม่ทำงาน
+const RECOVERY_COOLDOWN_MS = 15 * 60_000;
+const STOREFRONT_TIMEOUT_MS = 5_000;
+const STOREFRONT_SLOW_MS = 1_600;
+
+export interface StorefrontSample {
+  level: CheckLevel;
+  ms: number;
+  http_status: number | null;
+  slow_streak: number;
+  checked_at: string;
+}
 
 /** รวมระดับ: มี fail = fail · มี warn = warn · นอกนั้น ok */
 export const overall = (checks: Check[]): CheckLevel =>
@@ -44,7 +59,7 @@ export const overall = (checks: Check[]): CheckLevel =>
       : 'ok';
 
 /**
- * ตัดสินว่าจะส่ง Telegram ไหม (ฟังก์ชันล้วน ทดสอบได้ใน system-monitor.spec.ts)
+ * ตัดสินว่าจะแจ้งผู้ดูแลไหม (ทดสอบได้ใน system-monitor.spec.ts)
  *   ปกติ → ปกติ: ไม่ส่ง · ปกติ → มีปัญหา หรือรายการปัญหาเปลี่ยน: ส่ง
  *   ปัญหาเดิมค้าง: ส่งซ้ำเมื่อครบ 1 ชม. · มีปัญหา → ปกติ: ส่ง "กลับมาปกติ"
  */
@@ -71,7 +86,7 @@ export function decideAlert(
   }
 
   const changed =
-    prevLevel === 'ok' || issues.join(',') !== (prev?.issues ?? []).join(',');
+    prevLevel !== level || issues.join(',') !== (prev?.issues ?? []).join(',');
   const due =
     !prev?.alerted_at ||
     now.getTime() - new Date(prev.alerted_at).getTime() >= REPEAT_MS;
@@ -100,7 +115,11 @@ export function decideAlert(
 async function checkDatabase(): Promise<Check> {
   const started = Date.now();
   try {
-    const { error } = await db().from('store_settings').select('key').limit(1);
+    const { error } = await db()
+      .from('store_settings')
+      .select('key')
+      .limit(1)
+      .abortSignal(AbortSignal.timeout(3_000));
     if (error) throw error;
     const ms = Date.now() - started;
     return {
@@ -127,17 +146,20 @@ async function checkQueue(): Promise<Check> {
       Date.now() - STUCK_MINUTES * 60_000,
     ).toISOString();
     const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
+    const timeout = AbortSignal.timeout(3_000);
     const [stuck, failed] = await Promise.all([
       db()
         .from('outbox')
         .select('id', { count: 'exact', head: true })
         .eq('status', 'pending')
-        .lt('next_at', stuckBefore),
+        .lt('next_at', stuckBefore)
+        .abortSignal(timeout),
       db()
         .from('outbox')
         .select('id', { count: 'exact', head: true })
         .eq('status', 'failed')
-        .gte('created_at', hourAgo),
+        .gte('created_at', hourAgo)
+        .abortSignal(timeout),
     ]);
     if (stuck.error || failed.error) throw stuck.error ?? failed.error;
     if (stuck.count)
@@ -146,6 +168,7 @@ async function checkQueue(): Promise<Check> {
         label,
         level: 'fail',
         detail: `ค้าง ${stuck.count} งานเกิน ${STUCK_MINUTES} นาที (cron อาจไม่ทำงาน)`,
+        pending: stuck.count,
       };
     if (failed.count)
       return {
@@ -158,6 +181,47 @@ async function checkQueue(): Promise<Check> {
   } catch {
     return { key: 'queue', label, level: 'fail', detail: 'อ่านคิวไม่ได้' };
   }
+}
+
+export async function probeStorefront(
+  url: URL,
+  previous: StorefrontSample | null | undefined,
+): Promise<StorefrontSample> {
+  const started = performance.now();
+  let status: number | null = null;
+  try {
+    const response = await fetch(new URL('/', url), {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(STOREFRONT_TIMEOUT_MS),
+    });
+    status = response.status;
+    void response.body?.cancel().catch(() => undefined);
+  } catch {
+    // ใช้สถานะว่างแทน timeout หรือเครือข่ายขัดข้อง
+  }
+  const ms = Math.round(performance.now() - started);
+  const failed = status === null || status < 200 || status >= 400;
+  const slow = !failed && ms > STOREFRONT_SLOW_MS;
+  const slowStreak = slow ? Math.min(2, (previous?.slow_streak ?? 0) + 1) : 0;
+  return {
+    level: failed ? 'fail' : slowStreak >= 2 ? 'warn' : 'ok',
+    ms,
+    http_status: status,
+    slow_streak: slowStreak,
+    checked_at: new Date().toISOString(),
+  };
+}
+
+function storefrontCheck(sample: StorefrontSample): Check {
+  return {
+    key: 'storefront',
+    label: 'หน้าร้าน',
+    level: sample.level,
+    detail:
+      sample.http_status === null
+        ? 'หน้าร้านไม่ตอบกลับ'
+        : `HTTP ${sample.http_status} · ตอบกลับ ${sample.ms} ms`,
+  };
 }
 
 /** ค่าตั้งที่ต้องมีก่อนเปิดขายจริง (แสดงในหลังบ้านเท่านั้น ไม่ใช้แจ้งเตือน) */
@@ -228,65 +292,109 @@ export async function readiness() {
 /** GET /admin/system/status */
 export async function systemStatus(actor: Actor | null) {
   requirePermission(actor, 'settings.manage');
-  const [runtime, state, telegram] = await Promise.all([
+  const [checks, state] = await Promise.all([
     runtimeChecks(),
-    readState(),
-    readSetting('telegram'),
+    readState().catch(() => null),
   ]);
+  const runtime = state?.storefront
+    ? [...checks, storefrontCheck(state.storefront)]
+    : checks;
   return {
     status: overall(runtime),
     checked_at: new Date().toISOString(),
     runtime,
     config: configChecks(),
     last_alert_at: state?.alerted_at ?? null,
-    telegram_ready: Boolean(
-      telegram.enabled && telegram.chat_id && telegram.on_system,
-    ),
+    storefront: state?.storefront ?? null,
+    last_recovery_at: state?.last_recovery_at ?? null,
+    last_recovery_kind: state?.last_recovery_kind ?? null,
   };
 }
 
 async function readState(): Promise<MonitorState | null> {
-  const { data } = await db()
+  const { data, error } = await db()
     .from('store_settings')
     .select('value')
     .eq('key', STATE_KEY)
+    .abortSignal(AbortSignal.timeout(3_000))
     .maybeSingle();
+  if (error) throw error;
   return (data?.value as MonitorState | null) ?? null;
 }
 
 /** งาน cron "monitor" (ทุก 5 นาที) */
 export async function runMonitor() {
-  const checks = await runtimeChecks();
-  const database = checks.find((c) => c.key === 'database')!;
-  // ฐานข้อมูลล่ม = อ่าน/เขียนสถานะไม่ได้ → ลง log (ดูใน Vercel) + แจ้งด้วยโทเคน env ถ้ามี
-  const prev =
-    database.level === 'fail' ? null : await readState().catch(() => null);
-  const { text, state } = decideAlert(prev, checks, new Date());
-  if (text) {
-    logger.error('monitor.alert', { level: state.level, issues: state.issues });
-    await notify(text, database.level === 'fail').catch((err) =>
-      logger.error('monitor.telegram_failed', { err }),
-    );
+  const runtime = await runtimeChecks();
+  const [database, queue] = runtime;
+  if (database.level === 'fail') {
+    logger.error('monitor.database_unavailable');
+    return {
+      level: 'fail',
+      issues: runtime
+        .filter((check) => check.level === 'fail')
+        .map((check) => check.key),
+      alerted: false,
+    };
   }
-  if (database.level !== 'fail')
-    await db()
-      .from('store_settings')
-      .upsert({ key: STATE_KEY, value: state, is_public: false })
-      .then(
-        ({ error }) => error && logger.error('monitor.state_failed', { error }),
-      );
-  return { level: state.level, issues: state.issues, alerted: Boolean(text) };
-}
+  const prev = await readState();
+  const shopUrl = new URL(env().SITE_URL);
+  const probeEnabled = !isLocalSupabase() && shopUrl.protocol === 'https:';
+  const storefront = probeEnabled
+    ? await probeStorefront(shopUrl, prev?.storefront)
+    : null;
+  const now = new Date();
+  const canRecover =
+    database.level === 'ok' &&
+    (!prev?.last_recovery_at ||
+      now.getTime() - Date.parse(prev.last_recovery_at) >=
+        RECOVERY_COOLDOWN_MS);
+  const recovery = canRecover
+    ? queue.pending
+      ? 'outbox'
+      : storefront?.level === 'warn' && env().REDIS_URL
+        ? 'cache'
+        : null
+    : null;
+  const checks = storefront
+    ? [...runtime, storefrontCheck(storefront)]
+    : runtime;
+  const { text, state } = decideAlert(prev, checks, now);
 
-async function notify(text: string, databaseDown: boolean) {
-  if (databaseDown) {
-    // อ่านค่าตั้ง telegram จากฐานข้อมูลไม่ได้ → ส่งได้เฉพาะเมื่อมี TELEGRAM_BOT_TOKEN + TELEGRAM_ALERT_CHAT_ID ใน env
-    const chatId = process.env.TELEGRAM_ALERT_CHAT_ID?.trim();
-    if (chatId && env().TELEGRAM_BOT_TOKEN)
-      await sendTelegram(text, { chatId, useEnvToken: true });
-    return;
+  const { data: committed, error } = await db().rpc('save_monitor_result', {
+    p_previous: prev,
+    p_state: {
+      ...state,
+      storefront,
+      checked_at: now.toISOString(),
+      last_recovery_at: recovery
+        ? now.toISOString()
+        : (prev?.last_recovery_at ?? null),
+      last_recovery_kind: recovery ?? prev?.last_recovery_kind ?? null,
+    },
+    p_message: text,
+  });
+  if (error) throw error;
+  if (committed && recovery) {
+    try {
+      if (recovery === 'outbox') {
+        const result = await runOutbox({ limit: 5 });
+        logger.info('monitor.queue_recovery', result);
+      } else {
+        // อุ่นเฉพาะแคชเนื้อหาและหมวดหมู่สาธารณะ ใช้ TTL เดิมและไม่ล้างแคชทั้งระบบ
+        await Promise.all([
+          settingsService.getContent(),
+          categoryService.list(),
+        ]);
+        logger.info('monitor.cache_warmed');
+      }
+    } catch {
+      logger.warn('monitor.recovery_failed', { recovery });
+    }
   }
-  const s = await readSetting('telegram');
-  if (!s.enabled || !s.on_system || !s.chat_id) return;
-  await sendTelegram(text);
+  return {
+    level: state.level,
+    issues: state.issues,
+    alerted: Boolean(committed && text),
+    recovery_attempted: Boolean(committed && recovery),
+  };
 }
