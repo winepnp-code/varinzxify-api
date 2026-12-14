@@ -14,7 +14,7 @@ const thb = new Intl.NumberFormat('th-TH', {
 
 export function formatTHB(satang: Satang): string {
   if (!Number.isSafeInteger(satang) || satang < 0) {
-    throw new RangeError(`ค่าสตางค์ไม่ถูกต้อง: ${satang}`);
+    throw new RangeError('จำนวนเงินไม่ถูกต้อง');
   }
   return thb.format(satang / 100);
 }
