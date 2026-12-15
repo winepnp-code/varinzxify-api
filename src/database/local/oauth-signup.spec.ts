@@ -1,4 +1,4 @@
-import type { PathLike } from 'node:fs';
+import { readFileSync, type PathLike } from 'node:fs';
 import { basename } from 'node:path';
 
 import { expect, it, vi } from 'vitest';
@@ -37,5 +37,32 @@ it('สร้างโปรไฟล์ OAuth พร้อมบทบาทล
     }
   } finally {
     vi.unstubAllEnvs();
+  }
+}, 30_000);
+
+it('มีสิทธิ์หลังบ้านครบโดยไม่ต้องลง seed.sql และไม่คืนสิทธิ์ที่ร้านถอดออก', async () => {
+  const db = await useMemoryDb();
+  try {
+    const grants = async () =>
+      (await db.query(`select role_code, count(*)::int as total
+        from public.role_permissions group by role_code order by role_code`)).rows;
+    expect(await grants()).toEqual([
+      { role_code: 'admin', total: 17 },
+      { role_code: 'staff', total: 6 },
+      { role_code: 'super_admin', total: 19 },
+    ]);
+    expect((await db.query('select * from public.user_roles')).rows).toEqual([]);
+    await db.exec(`delete from public.role_permissions
+      where role_code = 'admin' and permission_code = 'settings.manage'`);
+    const before = await grants();
+    await db.exec(
+      readFileSync(
+        'supabase/migrations/20270105002300_back_office_roles.sql',
+        'utf8',
+      ),
+    );
+    expect(await grants()).toEqual(before);
+  } finally {
+    await db.close();
   }
 }, 30_000);
