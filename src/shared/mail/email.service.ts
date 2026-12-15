@@ -328,9 +328,15 @@ export async function sendPremiumReport(input: {
 }
 
 /** ชนิดอีเมลบัญชีที่ API ส่งเอง (users/auth-email.ts) แทนตัวส่งของ Supabase ที่จำกัดจำนวนต่อชั่วโมง */
-export type AuthEmailKind = 'confirm' | 'recovery' | 'exists';
+export type AuthEmailKind = 'confirm' | 'recovery' | 'exists' | 'invite';
 
 const AUTH_EMAIL: Record<AuthEmailKind, { subject: string; title: string; body: string; button: string }> = {
+  invite: {
+    subject: 'คำเชิญเจ้าของร้าน VARINZXIFY',
+    title: 'เปิดใช้งานบัญชีเจ้าของร้าน',
+    body: 'ใช้ลิงก์นี้ครั้งเดียวเพื่อตั้งรหัสผ่านและเปิดการยืนยันสองขั้นตอน เก็บลิงก์ไว้เป็นความลับ',
+    button: 'รับคำเชิญ',
+  },
   confirm: {
     subject: 'ยืนยันอีเมลเพื่อเปิดใช้งานบัญชี',
     title: 'ยินดีต้อนรับค่ะ',

@@ -7,6 +7,7 @@ import { reviewService } from '../reviews';
 import { subscriptionService } from '../subscriptions';
 
 import { authEmailService } from './auth-email';
+import { acceptOwnerInvitation, dispatchOwnerInvitation } from './owner-invitation';
 import { userService } from './user.service';
 
 /** The signed-in user's own data */
@@ -74,6 +75,8 @@ pub.get('/username-available', async (c) =>
 
 /** สาธารณะ: เข้าสู่ระบบด้วยชื่อผู้ใช้ (หน้า /login → server action loginWithUsername) */
 const auth = routes('/auth');
+auth.post('/owner-invite', async (c) => dispatchOwnerInvitation(await c.body()));
+r.post('/accept-owner-invite', async (c) => acceptOwnerInvitation(await c.actor()));
 auth.post('/login-username', async (c) =>
   userService.loginWithUsername(await c.body(), c.ip),
 );
