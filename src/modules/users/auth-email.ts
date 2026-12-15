@@ -18,7 +18,7 @@ import { usernameTaken } from './user.service';
 /**
  * อีเมลบัญชีที่ API ส่งเอง: สมัครสมาชิก · ส่งอีเมลยืนยันซ้ำ · ลืมรหัสผ่าน
  * เดิมให้ Supabase ส่งเอง → ติดเพดานตัวส่งของ Supabase ("ระบบส่งอีเมลยืนยันถึงขีดจำกัด")
- * ตอนนี้: Supabase แค่ "สร้างลิงก์" (admin.generateLink ไม่ส่งอีเมล ไม่ติดเพดาน) → ส่งผ่าน Resend/SMTP ของร้าน (email.service.ts)
+ * ใช้ Resend/SMTP ของร้านก่อนเสมอ ถ้ายังไม่ตั้งค่าให้ Supabase ส่งอีเมลกู้บัญชีโดยตรง
  * ลิงก์ชี้ไปหน้าเว็บ /auth/confirm (varinzxify-client/src/app/auth/confirm/route.ts) ซึ่งเรียก verifyOtp แล้วตั้ง session
  *
  * กันบอท/สแปม: จำกัดต่อ IP (bucket signup) และต่ออีเมลปลายทาง (bucket authEmail) ไม่มีเพดานรวมทั้งร้าน
@@ -125,7 +125,8 @@ async function accountOf(email: string) {
   if (error) throw error;
   const row = data as { id: string; banned_at: string | null } | null;
   if (!row || row.banned_at) return null;
-  const { data: auth } = await db().auth.admin.getUserById(row.id);
+  const { data: auth, error: lookupError } = await db().auth.admin.getUserById(row.id);
+  if (lookupError && lookupError.status !== 404) throw lookupError;
   if (!auth.user) return null;
   return { confirmed: Boolean(auth.user.email_confirmed_at) };
 }
@@ -195,6 +196,24 @@ export const authEmailService = {
     await guard(ip, email);
     const account = await accountOf(email);
     if (!account) return { status: 'email_sent' };
+    // เลือกช่องทางก่อนสร้างลิงก์ ป้องกันการสร้าง token แล้วส่งไม่ได้
+    if (!isLocalSupabase() && !emailProvider()) {
+      const site = new URL(env().SITE_URL);
+      if (site.protocol !== 'https:') throw errors.forbidden();
+      const { error } = await db().auth.resetPasswordForEmail(email, {
+        redirectTo: new URL('/reset-password', site.origin).href,
+      });
+      if (error) {
+        const code = error.code;
+        if (error.status === 429 || code === 'over_email_send_rate_limit')
+          throw new AppError(429, 'email_rate_limited', 'ส่งอีเมลถึงขีดจำกัด กรุณารอสักครู่แล้วลองใหม่');
+        if (code === 'user_not_found' || code === 'user_banned')
+          return { status: 'email_sent' };
+        logger.error('auth_email.recovery_failed', { code, status: error.status });
+        throw new AppError(502, 'email_send_failed', 'ส่งอีเมลไม่สำเร็จ กรุณาติดต่อร้าน');
+      }
+      return { status: 'email_sent' };
+    }
     const res = await makeLink({ type: 'recovery', email });
     if (res.error) throw res.error;
     return send(

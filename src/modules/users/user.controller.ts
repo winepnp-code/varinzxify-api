@@ -7,7 +7,11 @@ import { reviewService } from '../reviews';
 import { subscriptionService } from '../subscriptions';
 
 import { authEmailService } from './auth-email';
-import { acceptOwnerInvitation, dispatchOwnerInvitation } from './owner-invitation';
+import {
+  acceptOwnerInvitation,
+  dispatchOwnerInvitation,
+  pendingOwnerInvitation,
+} from './owner-invitation';
 import { userService } from './user.service';
 
 /** The signed-in user's own data */
@@ -23,6 +27,7 @@ r.get('', async (c): Promise<MeView> => {
     roles: actor.roles,
     permissions: [...actor.permissions],
     mfaRequired: actor.mfaRequired,
+    ...(actor.invited ? { ownerInvitePending: await pendingOwnerInvitation(actor) } : {}),
   };
 });
 

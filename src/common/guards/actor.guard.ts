@@ -13,6 +13,7 @@ export interface Actor {
   /** พนักงานที่ยังไม่ยืนยัน 2FA ในเซสชันนี้: สิทธิ์หลังบ้านถูกระงับจนกว่าจะยืนยัน */
   mfaRequired: boolean;
   aal?: 'aal1' | 'aal2' | null;
+  invited?: boolean;
 }
 
 /** ค่าเริ่มต้นบังคับ 2FA สำหรับพนักงาน (ปิดได้ชั่วคราวเฉพาะ local/test ด้วย STAFF_REQUIRE_MFA=false) */
@@ -100,7 +101,9 @@ export async function actorFromRequest(
   const token = header.slice(7);
   const { data, error } = await db().auth.getUser(token);
   if (error || !data.user) return null;
-  return loadActor(data.user.id, data.user.email ?? null, aalOf(token));
+  const actor = await loadActor(data.user.id, data.user.email ?? null, aalOf(token));
+  if (data.user.invited_at && data.user.email_confirmed_at) actor.invited = true;
+  return actor;
 }
 
 export function requireActor(actor: Actor | null): Actor {
