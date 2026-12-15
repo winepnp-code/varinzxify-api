@@ -1,3 +1,4 @@
+import { db } from '../../database/supabase.service';
 import { getRedis } from '../../shared/cache/redis';
 
 export interface RateLimitResult {
@@ -51,7 +52,11 @@ export async function rateLimit(
 ): Promise<RateLimitResult> {
   const { limit, windowSeconds } = LIMITS[bucket];
   const redis = getRedis();
-  if (!redis) return unavailable(bucket);
+  // ไม่มี Redis: bucket auth ใช้ตัวนับในฐานข้อมูลแทน (กันสุ่มรหัสได้ และไม่ปิดการเข้าสู่ระบบทั้งระบบ)
+  if (!redis)
+    return bucket === 'auth'
+      ? dbRateLimit(bucket, identifier)
+      : unavailable(bucket);
 
   const key = `rl:${bucket}:${identifier}`;
   const windowStart = now - windowSeconds * 1000;
@@ -80,6 +85,38 @@ export async function rateLimit(
   } catch {
     // ไม่บันทึก error object เพราะบาง client อาจใส่รายละเอียด connection ไว้ในข้อความ
     console.error('[rate-limit] redis unavailable', { bucket });
+    return bucket === 'auth'
+      ? dbRateLimit(bucket, identifier)
+      : unavailable(bucket);
+  }
+}
+
+/**
+ * ตัวนับสำรองในฐานข้อมูล → rpc rate_limit_hit (migration 20270105002200_rate_limit_fallback.sql)
+ * ฐานข้อมูลใช้ไม่ได้ด้วย → กลับไปใช้กติกาเดิม (production fail-closed)
+ */
+async function dbRateLimit(
+  bucket: keyof typeof LIMITS,
+  identifier: string,
+): Promise<RateLimitResult> {
+  const { limit, windowSeconds } = LIMITS[bucket];
+  try {
+    const { data, error } = await db().rpc('rate_limit_hit', {
+      p_key: `${bucket}:${identifier}`,
+      p_limit: limit,
+      p_window_seconds: windowSeconds,
+    });
+    const row = (Array.isArray(data) ? data[0] : data) as
+      | { allowed: boolean; hits: number; retry_after_seconds: number }
+      | null;
+    if (error || !row) throw error ?? new Error('empty');
+    return {
+      ok: row.allowed,
+      remaining: Math.max(0, limit - Number(row.hits)),
+      retryAfterSeconds: row.allowed ? 0 : Number(row.retry_after_seconds),
+    };
+  } catch {
+    console.error('[rate-limit] database fallback unavailable', { bucket });
     return unavailable(bucket);
   }
 }

@@ -2049,6 +2049,34 @@ describe('local supabase', () => {
     expect(kindList.body!.data).toEqual([]);
   });
 
+  it('without Redis: username login is limited by the database counter instead of failing closed', async () => {
+    const b = browser();
+    const su = await b.auth.signUp({
+      email: 'rl-user@test.local',
+      password: 'limit-pass-1',
+      options: { data: { display_name: 'RL', username: 'ratelimit_me' } },
+    });
+    expect(su.error).toBeNull();
+    // ไม่มี Redis (REDIS_URL ว่าง) → ใช้ตัวนับในฐานข้อมูล rate_limit_hit (เดิม production ตอบ 429 ทุกครั้ง)
+    const ok = await call('POST', '/auth/login-username', undefined, {
+      username: 'ratelimit_me',
+      password: 'limit-pass-1',
+    });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i++)
+      statuses.push(
+        (
+          await call('POST', '/auth/login-username', undefined, {
+            username: 'ratelimit_me',
+            password: 'wrong-pass-1',
+          })
+        ).status,
+      );
+    // ครั้งที่ 1 สำเร็จ + ผิด 4 ครั้ง = 5 ครั้งในโควตา · ครั้งที่ 6 ต้องถูกกัน
+    expect(statuses).toEqual([401, 401, 401, 401, 429]);
+  });
+
   it('username rules v2 + suggestions + login with username + set balance', async () => {
     // กติกาใหม่: ขึ้นต้นตัวอักษร · ห้าม _ หัว/ท้าย/ติดกัน · ห้ามคำต้องห้ามปนในชื่อ
     for (const bad of [
