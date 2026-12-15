@@ -2077,6 +2077,74 @@ describe('local supabase', () => {
     expect(statuses).toEqual([401, 401, 401, 401, 429]);
   });
 
+  it('signup, resend and password reset emails come from the API (no Supabase mailer limit)', async () => {
+    const res = await call('POST', '/auth/signup', undefined, {
+      email: 'Own-Mail@test.local',
+      password: 'OwnMail123',
+      username: 'own_mailer',
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const link = (res.body!.data as { status: string; dev_link?: string })
+      .dev_link!;
+    expect(link).toMatch(/\/auth\/confirm\?token_hash=.+&type=signup&next=%2Faccount$/);
+
+    // หน้าเว็บ /auth/confirm เรียก verifyOtp(token_hash) → ได้ session · ลิงก์ใช้ได้ครั้งเดียว
+    const tokenHash = new URL(link).searchParams.get('token_hash')!;
+    const v = await browser().auth.verifyOtp({ token_hash: tokenHash, type: 'signup' });
+    expect(v.error).toBeNull();
+    const me = (await call('GET', '/me/profile', v.data.session!.access_token))
+      .body!.data as { username: string; email: string };
+    expect(me).toMatchObject({ username: 'own_mailer', email: 'own-mail@test.local' });
+    const reuse = await browser().auth.verifyOtp({ token_hash: tokenHash, type: 'signup' });
+    expect(reuse.error).not.toBeNull();
+
+    // ชื่อผู้ใช้ซ้ำ = 409 · อีเมลซ้ำ = ตอบเหมือนสำเร็จ (ส่งอีเมลแจ้งเจ้าของแทน ไม่บอกว่ามีบัญชี)
+    const dupName = await call('POST', '/auth/signup', undefined, {
+      email: 'other-mail@test.local',
+      password: 'OwnMail123',
+      username: 'own_mailer',
+    });
+    expect(dupName.status).toBe(409);
+    const dupEmail = await call('POST', '/auth/signup', undefined, {
+      email: 'own-mail@test.local',
+      password: 'OwnMail123',
+      username: 'own_mailer2',
+    });
+    expect(dupEmail.status).toBe(200);
+    expect(
+      (dupEmail.body!.data as { dev_link?: string }).dev_link,
+    ).toMatch(/\/login$/);
+
+    // ลืมรหัสผ่าน: ลิงก์ recovery → /reset-password · อีเมลที่ไม่มีบัญชีตอบเหมือนกันแต่ไม่มีลิงก์
+    const reset = await call('POST', '/auth/password-reset', undefined, {
+      email: 'own-mail@test.local',
+    });
+    const resetLink = (reset.body!.data as { dev_link?: string }).dev_link!;
+    expect(resetLink).toMatch(/type=recovery&next=%2Freset-password$/);
+    const rv = await browser().auth.verifyOtp({
+      token_hash: new URL(resetLink).searchParams.get('token_hash')!,
+      type: 'recovery',
+    });
+    expect(rv.error).toBeNull();
+    const ghost = await call('POST', '/auth/password-reset', undefined, {
+      email: 'nobody-here@test.local',
+    });
+    expect(ghost.status).toBe(200);
+    expect(ghost.body!.data).toEqual({ status: 'email_sent' });
+
+    // ส่งเกิน 3 ครั้ง/10 นาที ต่ออีเมลเดียว = 429 (กันยิงอีเมลใส่คนอื่น) — อีเมลอื่นยังส่งได้
+    const resend = () =>
+      call('POST', '/auth/resend', undefined, { email: 'own-mail@test.local' });
+    expect((await resend()).status).toBe(429);
+    expect(
+      (
+        await call('POST', '/auth/resend', undefined, {
+          email: 'someone-else@test.local',
+        })
+      ).status,
+    ).toBe(200);
+  });
+
   it('member deletes own account: personal data cleared, login blocked, email reusable', async () => {
     const b = browser();
     const su = await b.auth.signUp({

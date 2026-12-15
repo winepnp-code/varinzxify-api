@@ -347,6 +347,8 @@
 | POST | `/me/username` | `{ username }` ครั้งเดียว · 409 `username_taken` / `username_locked` |
 | POST | `/me/avatar/upload` | `{ content_type }` → signed upload URL |
 | POST | `/me/password` | `{ current_password, new_password }` · 401 `wrong_password` |
+| POST | `/auth/signup` | สาธารณะ `{ email, password, username, referral_code? }` → API สร้างลิงก์ (admin.generateLink) แล้วส่งอีเมลยืนยันผ่าน Resend/SMTP ของร้านเอง (ไม่ติดเพดานอีเมลของ Supabase) · 409 `username_taken` · อีเมลมีบัญชีแล้ว = ตอบเหมือนสำเร็จแต่ส่งอีเมลแจ้งเจ้าของ · 503 `email_unavailable` ถ้ายังไม่ตั้งค่าอีเมล |
+| POST | `/auth/resend` · `/auth/password-reset` | สาธารณะ `{ email }` ตอบ `{ status: "email_sent" }` เหมือนกันทุกกรณี · จำกัด 10 ครั้ง/10 นาทีต่อ IP และ 3 ฉบับ/10 นาทีต่ออีเมล · ลิงก์ชี้ไป `/auth/confirm` ของหน้าเว็บ (verifyOtp token_hash) |
 | POST | `/me/delete` | `{ confirm: "ลบบัญชี", password? }` ลบบัญชีเอง · 401 `wrong_password` · 422 `balance_remaining` / `orders_open` / `staff_account` |
 | GET | `/me/profile/history` | 20 รายการล่าสุดของตัวเอง |
 | GET | `/users/username-available?username=` | สาธารณะ (หน้าสมัคร) จำกัดความถี่ต่อ IP |

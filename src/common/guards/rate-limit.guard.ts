@@ -22,9 +22,16 @@ export const LIMITS = {
   coupon: { limit: 10, windowSeconds: 300 },
   /** ค้นรหัสยืนยันจากอีเมล (/code) — ทุกครั้งต่อ IMAP ของร้าน + กันสุ่มเดาอีเมล */
   mailcode: { limit: 6, windowSeconds: 60 },
+  /** สมัครสมาชิก/ขอลิงก์อีเมลบัญชี ต่อ IP — กันบอทสมัครรัว (users/auth-email.ts) */
+  signup: { limit: 10, windowSeconds: 600 },
+  /** อีเมลบัญชีต่อ 1 อีเมลปลายทาง — กันยิงอีเมลใส่คนอื่น */
+  authEmail: { limit: 3, windowSeconds: 600 },
 } as const;
 
 const REDIS_UNAVAILABLE_RETRY_SECONDS = 30;
+
+/** bucket ที่ใช้ตัวนับในฐานข้อมูลเมื่อไม่มี Redis (ด่านกันสุ่มรหัส/กันสแปมอีเมล ต้องนับจริงเสมอ) */
+const DB_FALLBACK = new Set<keyof typeof LIMITS>(['auth', 'signup', 'authEmail']);
 
 /**
  * production ต้องหยุดงาน auth เมื่อ Redis ใช้งานไม่ได้ เพราะไม่มีตัวกัน brute-force
@@ -54,7 +61,7 @@ export async function rateLimit(
   const redis = getRedis();
   // ไม่มี Redis: bucket auth ใช้ตัวนับในฐานข้อมูลแทน (กันสุ่มรหัสได้ และไม่ปิดการเข้าสู่ระบบทั้งระบบ)
   if (!redis)
-    return bucket === 'auth'
+    return DB_FALLBACK.has(bucket)
       ? dbRateLimit(bucket, identifier)
       : unavailable(bucket);
 
@@ -85,7 +92,7 @@ export async function rateLimit(
   } catch {
     // ไม่บันทึก error object เพราะบาง client อาจใส่รายละเอียด connection ไว้ในข้อความ
     console.error('[rate-limit] redis unavailable', { bucket });
-    return bucket === 'auth'
+    return DB_FALLBACK.has(bucket)
       ? dbRateLimit(bucket, identifier)
       : unavailable(bucket);
   }

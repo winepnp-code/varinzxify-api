@@ -6,6 +6,7 @@ import { notificationService } from '../notifications';
 import { reviewService } from '../reviews';
 import { subscriptionService } from '../subscriptions';
 
+import { authEmailService } from './auth-email';
 import { userService } from './user.service';
 
 /** The signed-in user's own data */
@@ -75,6 +76,13 @@ pub.get('/username-available', async (c) =>
 const auth = routes('/auth');
 auth.post('/login-username', async (c) =>
   userService.loginWithUsername(await c.body(), c.ip),
+);
+
+/** สาธารณะ: สมัคร / ส่งอีเมลยืนยันซ้ำ / ลืมรหัสผ่าน — API สร้างลิงก์และส่งอีเมลเอง (auth-email.ts) */
+auth.post('/signup', async (c) => authEmailService.signup(await c.body(), c.ip));
+auth.post('/resend', async (c) => authEmailService.resend(await c.body(), c.ip));
+auth.post('/password-reset', async (c) =>
+  authEmailService.passwordReset(await c.body(), c.ip),
 );
 
 export const userController = [...r.list, ...pub.list, ...auth.list];
