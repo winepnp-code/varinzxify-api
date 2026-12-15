@@ -46,6 +46,10 @@ r.post(
 r.post('/password', async (c) =>
   userService.changePassword(await c.actor(), await c.body()),
 );
+/** ลบบัญชีของตัวเอง (ล้างข้อมูลส่วนตัว + ระงับถาวร) — จำกัดความถี่ใน service */
+r.post('/delete', async (c) =>
+  userService.deleteMe(await c.actor(), await c.body()),
+);
 r.get('/profile/history', async (c) => userService.myHistory(await c.actor()));
 r.get('/coupons', async (c) => couponService.mine(await c.actor()));
 r.get('/subscriptions', async (c) =>

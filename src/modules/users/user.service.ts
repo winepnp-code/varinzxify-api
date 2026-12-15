@@ -20,6 +20,7 @@ import { logger } from '../../common/logger/logger';
 import { createAdminClient } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
 import {
+  accountDelete,
   passwordChange,
   profileSelfUpdate,
   usernameRule,
@@ -349,6 +350,115 @@ export const userService = {
       throw error;
     }
     await logProfileEvent(a.userId, a.userId, 'self', 'password', 'เปลี่ยนแล้ว');
+    return { ok: true };
+  },
+
+  /**
+   * POST /me/delete — ลูกค้าลบบัญชีของตัวเอง (หน้าเว็บ account-delete.tsx → server action deleteAccount)
+   * ลบแถวจริงไม่ได้ เพราะคำสั่งซื้อ/บัญชีการเงินอ้างถึงบัญชีนี้และต้องเก็บไว้ตามกฎหมาย
+   * จึง "ลบข้อมูลส่วนตัว" แทน: เปลี่ยนอีเมลเป็นที่อยู่ปิดตาย · ล้างชื่อ/เบอร์/รูป/ข้อมูลภาษี · ระงับการเข้าสู่ระบบถาวร
+   * ข้อห้าม: พนักงานลบเองไม่ได้ · มีเงินในกระเป๋า หรือคำสั่งซื้อที่ยังไม่เสร็จ = ให้จัดการก่อน
+   */
+  async deleteMe(actor: Actor | null, input: unknown) {
+    const a = requireActor(actor);
+    const limit = await rateLimit('auth', `delete:${a.userId}`);
+    if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
+    const data = accountDelete.parse(input);
+    if (a.roles.some((r) => r !== 'customer' && r !== 'reseller'))
+      throw errors.unprocessable(
+        'staff_account',
+        'บัญชีพนักงานลบเองไม่ได้ ให้ Super Admin ถอนสิทธิ์ก่อน',
+      );
+
+    const profile = unwrap(
+      await db()
+        .from('profiles')
+        .select('balance_satang, avatar_path')
+        .eq('id', a.userId)
+        .single(),
+    ) as { balance_satang: number; avatar_path: string | null };
+    if (Number(profile.balance_satang) > 0)
+      throw errors.unprocessable(
+        'balance_remaining',
+        'ยังมีเงินคงเหลือในกระเป๋า กรุณาใช้ให้หมดหรือติดต่อร้านก่อนลบบัญชี',
+      );
+    const { count, error: orderErr } = await db()
+      .from('orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', a.userId)
+      .in('status', ['pending', 'paid', 'processing']);
+    if (orderErr) throw orderErr;
+    if (count)
+      throw errors.unprocessable(
+        'orders_open',
+        'มีคำสั่งซื้อที่ยังดำเนินการไม่เสร็จ กรุณารอให้เสร็จก่อนลบบัญชี',
+      );
+
+    // บัญชีที่มีรหัสผ่าน → ต้องใส่รหัสให้ถูก (ตรวจด้วย client แยกตัวแบบ changePassword)
+    const { data: authUser } = await db().auth.admin.getUserById(a.userId);
+    const providers = (authUser.user?.app_metadata?.providers ?? []) as string[];
+    if (providers.includes('email')) {
+      const check =
+        a.email && data.password
+          ? await createAdminClient().auth.signInWithPassword({
+              email: a.email,
+              password: data.password,
+            })
+          : null;
+      if (!check || check.error || !check.data.user)
+        throw new AppError(401, 'wrong_password', 'รหัสผ่านไม่ถูกต้อง');
+    }
+
+    // 1) ปิดการเข้าสู่ระบบ + เปลี่ยนอีเมลเป็นที่อยู่ปิดตาย (อีเมลเดิมสมัครใหม่ได้)
+    const deletedEmail = `deleted-${a.userId}@deleted.invalid`;
+    const { error: authErr } = await db().auth.admin.updateUserById(a.userId, {
+      email: deletedEmail,
+      email_confirm: true,
+      password: `${randomUUID()}${randomUUID()}`,
+      user_metadata: {},
+      ban_duration: '876000h',
+    });
+    if (authErr) throw authErr;
+
+    // 2) ล้างข้อมูลส่วนตัวในโปรไฟล์ (คำสั่งซื้อ/ยอดเงินเก็บไว้ตามบัญชีร้าน)
+    unwrap(
+      await db()
+        .from('profiles')
+        .update({
+          username: null,
+          display_name: 'บัญชีที่ลบแล้ว',
+          first_name: null,
+          last_name: null,
+          email: deletedEmail,
+          phone: null,
+          birth_date: null,
+          gender: null,
+          line_id: null,
+          facebook_url: null,
+          avatar_path: null,
+          marketing_consent: false,
+          banned_at: new Date().toISOString(),
+          ban_reason: 'ลูกค้าลบบัญชีเอง',
+        })
+        .eq('id', a.userId)
+        .select('id')
+        .single(),
+    );
+    await removeAvatar(profile.avatar_path);
+
+    // 3) ลบข้อมูลที่เก็บค่าส่วนตัวเดิมไว้: ประวัติแก้ไข (มีอีเมล/เบอร์เก่า) · ข้อมูลภาษีที่บันทึก · ของที่ชอบ
+    for (const table of ['profile_history', 'tax_profiles', 'favorites']) {
+      const { error } = await db().from(table).delete().eq('user_id', a.userId);
+      if (error) logger.warn('account_delete.cleanup_failed', { table, err: error });
+    }
+    await logProfileEvent(
+      a.userId,
+      a.userId,
+      'self',
+      'deleted',
+      'ลบบัญชีโดยเจ้าของบัญชี',
+    );
+    logger.info('account.deleted', { userId: a.userId });
     return { ok: true };
   },
 

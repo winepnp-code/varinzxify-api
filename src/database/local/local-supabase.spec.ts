@@ -2077,6 +2077,90 @@ describe('local supabase', () => {
     expect(statuses).toEqual([401, 401, 401, 401, 429]);
   });
 
+  it('member deletes own account: personal data cleared, login blocked, email reusable', async () => {
+    const b = browser();
+    const su = await b.auth.signUp({
+      email: 'del-me@test.local',
+      password: 'delete-pass-1',
+      options: { data: { display_name: 'Del', username: 'delete_me' } },
+    });
+    expect(su.error).toBeNull();
+    const tok = (
+      await browser().auth.signInWithPassword({
+        email: 'del-me@test.local',
+        password: 'delete-pass-1',
+      })
+    ).data.session!.access_token;
+    const me = (await call('GET', '/me/profile', tok)).body!.data as {
+      id: string;
+    };
+    await call('PATCH', '/me/profile', tok, {
+      phone: '0812345678',
+      first_name: 'ลบ',
+    });
+
+    // คำยืนยันผิด = 400 · รหัสผ่านผิด = 401
+    expect(
+      (await call('POST', '/me/delete', tok, { confirm: 'ok', password: 'delete-pass-1' }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await call('POST', '/me/delete', tok, { confirm: 'ลบบัญชี', password: 'nope-1234' }))
+        .status,
+    ).toBe(401);
+
+    // มีเงินในกระเป๋า = ห้ามลบ
+    const setBal = (body: Record<string, unknown>) =>
+      call('POST', `/admin/customers/${me.id}/balance`, adminToken, body);
+    expect(
+      (await setBal({ set_satang: 2000, expected_satang: 0, credit: true }))
+        .status,
+    ).toBe(200);
+    const blocked = await call('POST', '/me/delete', tok, {
+      confirm: 'ลบบัญชี',
+      password: 'delete-pass-1',
+    });
+    expect(blocked.status).toBe(422);
+    expect(blocked.body!.error!.code).toBe('balance_remaining');
+    await setBal({ set_satang: 0, expected_satang: 2000 });
+
+    const done = await call('POST', '/me/delete', tok, {
+      confirm: 'ลบบัญชี',
+      password: 'delete-pass-1',
+    });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+
+    // แอดมินเห็นเป็นบัญชีที่ลบแล้ว ข้อมูลส่วนตัวหายหมด
+    const row = (await call('GET', `/admin/customers/${me.id}`, adminToken))
+      .body!.data as Record<string, unknown>;
+    const p = (row.profile ?? row) as Record<string, unknown>;
+    expect(p).toMatchObject({
+      username: null,
+      phone: null,
+      first_name: null,
+      display_name: 'บัญชีที่ลบแล้ว',
+    });
+    expect(String(p.email)).toMatch(/@deleted\.invalid$/);
+    expect(p.banned_at).toBeTruthy();
+
+    // เข้าสู่ระบบด้วยอีเมลเดิมไม่ได้ และสมัครใหม่ด้วยอีเมลเดิมได้
+    const again = await browser().auth.signInWithPassword({
+      email: 'del-me@test.local',
+      password: 'delete-pass-1',
+    });
+    expect(again.error).not.toBeNull();
+    const fresh = await browser().auth.signUp({
+      email: 'del-me@test.local',
+      password: 'delete-pass-2',
+    });
+    expect(fresh.error).toBeNull();
+    // ชื่อผู้ใช้เดิมว่างให้คนอื่นใช้ได้
+    expect(
+      (await call('GET', '/users/username-available?username=delete_me')).body!
+        .data,
+    ).toMatchObject({ available: true });
+  });
+
   it('username rules v2 + suggestions + login with username + set balance', async () => {
     // กติกาใหม่: ขึ้นต้นตัวอักษร · ห้าม _ หัว/ท้าย/ติดกัน · ห้ามคำต้องห้ามปนในชื่อ
     for (const bad of [

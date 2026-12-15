@@ -184,6 +184,15 @@ export const passwordChange = z
     message: 'รหัสใหม่ต้องไม่ซ้ำกับรหัสเดิม',
   });
 
+/** คำที่ต้องพิมพ์ยืนยันก่อนลบบัญชี (หน้าเว็บ account-delete.tsx และ API POST /me/delete ใช้ค่าเดียวกัน) */
+export const DELETE_CONFIRM_WORD = 'ลบบัญชี';
+
+/** ลบบัญชีของตัวเอง: พิมพ์คำยืนยัน + รหัสผ่าน (บัญชีที่สมัครด้วยโซเชียลอย่างเดียวไม่ต้องใส่) */
+export const accountDelete = z.object({
+  confirm: z.literal(DELETE_CONFIRM_WORD, 'พิมพ์คำยืนยันให้ถูกต้อง'),
+  password: z.string().max(72).optional(),
+});
+
 /** ข้อความภาษาไทยของแต่ละช่อง (ใช้แสดงประวัติการแก้ไข) */
 export const PROFILE_FIELD_LABEL: Record<string, string> = {
   username: 'ชื่อผู้ใช้',
@@ -200,6 +209,7 @@ export const PROFILE_FIELD_LABEL: Record<string, string> = {
   avatar_path: 'รูปโปรไฟล์',
   password: 'รหัสผ่าน',
   banned: 'ระงับบัญชี',
+  deleted: 'ลบบัญชี',
 };
 
 export const GENDER_LABEL: Record<string, string> = {
