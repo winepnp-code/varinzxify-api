@@ -152,6 +152,7 @@ export function cloud(store, plan, email, env) {
       });
     } else
       Object.assign(vars, {
+        RENTAL_TENANT: store.id,
         NEXT_PUBLIC_SUPABASE_URL: url,
         NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: anon,
         NEXT_PUBLIC_SITE_URL: 'https://' + t.site,
