@@ -1,3 +1,4 @@
+import { tenantPolicy } from '../rental/tenant';
 import { z } from 'zod';
 
 import { type Actor, requirePermission } from '../../common/guards/actor.guard';
@@ -52,7 +53,8 @@ export async function readStorageUsage(): Promise<StorageUsage> {
   const files = (raw.files ?? []).map((f) => ({ part: f.part, count: Number(f.count), bytes: Number(f.bytes) }));
   const dbBytes = Number(raw.database_bytes ?? 0);
   const total = files.reduce((s, f) => s + f.bytes, 0) + dbBytes;
-  const limit = storageLimitBytes();
+  const policy = process.env.RENTAL_TENANT ? await tenantPolicy() : null;
+  const limit = policy ? policy.storage_mb * MB : storageLimitBytes();
   return {
     files,
     database: {
@@ -98,7 +100,7 @@ export const storageService = {
 
 /** ใช้ก่อนให้อัปโหลดรูปของร้าน (รูปสินค้า โลโก้ แบนเนอร์) — ไม่มีเพดาน = ผ่านเสมอ */
 export async function assertUploadSpace() {
-  if (storageLimitBytes() === null) return;
+  if (!process.env.RENTAL_TENANT && storageLimitBytes() === null) return;
   const u = await readStorageUsage();
   await alertIfNearlyFull(u).catch((e) => console.error('[storage] telegram', e));
   if (u.remaining_bytes !== null && u.remaining_bytes <= 0)

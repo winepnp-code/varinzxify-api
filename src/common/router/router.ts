@@ -1,3 +1,4 @@
+import { checkTenantRoute } from '../../modules/rental/tenant';
 import { type LIMITS, rateLimit } from '../guards/rate-limit.guard';
 import { errorResponse, errors, json } from '../http/http';
 
@@ -124,6 +125,7 @@ export function createRouter(all: Route[]) {
           );
           if (!r.ok) throw errors.tooMany(r.retryAfterSeconds);
         }
+        if (process.env.RENTAL_TENANT) await checkTenantRoute(route.method,route.pattern);
         const result = await route.handler(ctx);
         if (result instanceof Response) return result;
         const headers = { 'Cache-Control': route.cache ?? NO_STORE };

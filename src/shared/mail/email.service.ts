@@ -357,6 +357,19 @@ const AUTH_EMAIL: Record<AuthEmailKind, { subject: string; title: string; body: 
   },
 };
 
+export async function sendRentalReminder(
+  to: string, slug: string, due: string, amount: number, key: string,
+) {
+  const date = new Date(due).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' });
+  return deliver({
+    to,
+    subject: 'แจ้งต่ออายุร้าน ' + slug + '.vizmi.xyz',
+    html: `<p>ค่าเช่าร้าน ${escapeHtml(slug)}.vizmi.xyz จำนวน ${(amount / 100).toFixed(2)} บาท ครบกำหนด ${date} น. ตามเวลาไทย</p>
+      <p>หลังครบกำหนด 3 วัน ระบบจะพักรับคำสั่งซื้อใหม่จนกว่าจะต่ออายุ</p>
+      <a href="https://rent.vizmi.xyz/rent">ตรวจบิลและต่ออายุ</a>`,
+  }, 'rental/' + key, 'แจ้งต่ออายุ');
+}
+
 /**
  * อีเมลยืนยันสมัคร / ตั้งรหัสใหม่ / แจ้งว่ามีบัญชีแล้ว — ผ่าน deliver() (Resend หรือ SMTP ของร้าน)
  * ส่งไม่ผ่าน = โยนข้อผิดพลาดให้ผู้เรียกแจ้งลูกค้า · ยังไม่ตั้งค่าอีเมล = คืน false

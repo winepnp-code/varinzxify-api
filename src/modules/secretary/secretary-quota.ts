@@ -4,6 +4,7 @@
  *   ใช้ที่: secretary-service.ts chat() ก่อนส่งให้ Gemini/Ollama · adminSettings() แสดงยอดใช้วันนี้
  *   ครบโควตา = ตอบจากคู่มือร้านแทน (ไม่ error) · ไม่เก็บข้อความสนทนา
  */
+import { tenantPolicy } from '../rental/tenant';
 import { unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
@@ -11,6 +12,8 @@ export type QuotaResult = 'ok' | 'user' | 'store';
 
 /** ขอใช้ 1 ครั้ง (นับทันทีถ้าได้) */
 export async function takeAiQuota(userId: string, userLimit: number, storeLimit: number) {
+  const policy = process.env.RENTAL_TENANT ? await tenantPolicy() : null;
+  if (policy) storeLimit = Math.min(storeLimit, policy.ai_daily);
   const r = unwrap(
     await db().rpc('ai_quota_take', { p_user: userId, p_user_limit: userLimit, p_store_limit: storeLimit }),
   ) as QuotaResult;
