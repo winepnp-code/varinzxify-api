@@ -36,6 +36,7 @@ type ImportedRow = {
   product_id: string | null;
 };
 type VariantRow = {
+  wepay_synced_satang: number|null;
   id: string;
   code: string;
   provider_sku: string | null;
@@ -110,7 +111,7 @@ export async function runWepaySync(opts: { ratesLimit?: number } = {}) {
     const { data: vs } = await db()
       .from('product_variants')
       .select(
-        'id, code, provider_sku, sale_price_satang, cost_price_satang, active',
+        'id, code, provider_sku, sale_price_satang, cost_price_satang, active, wepay_synced_satang',
       )
       .eq('product_id', row.product_id);
     for (const v of (vs ?? []) as VariantRow[]) {
@@ -144,13 +145,19 @@ export async function runWepaySync(opts: { ratesLimit?: number } = {}) {
         continue;
       }
       const price = salePrice(pkg.price, discount, rule);
+      const manual=v.wepay_synced_satang!=null && v.sale_price_satang!==v.wepay_synced_satang;
+      if(manual) price.sale_satang=v.sale_price_satang;
       const patch: Record<string, unknown> = {};
-      if (price.sale_satang !== v.sale_price_satang)
+      if (price.sale_satang !== v.sale_price_satang) {
         patch.sale_price_satang = price.sale_satang;
+        patch.wepay_synced_satang = price.sale_satang;
+      }
       if (price.cost_satang !== (v.cost_price_satang ?? -1))
         patch.cost_price_satang = price.cost_satang;
       let reenable = false;
-      if (!v.active) {
+      if(price.sale_satang<price.cost_satang){
+        if(v.active)patch.active=false;
+      } else if (!v.active) {
         // เปิดคืนเฉพาะแพ็กเกจที่ซิงก์เป็นคนปิด (ล็อกล่าสุดของแพ็กเกจนี้ = ปิด)
         const { data: last } = await db()
           .from('price_sync_log')

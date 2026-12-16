@@ -231,7 +231,7 @@ export const productRepository = {
     };
   },
 
-  async upsert(input: ProductUpsert, id?: string) {
+  async upsert(input: ProductUpsert, id?: string, syncPrices?: ReadonlyMap<string,number>) {
     const { variants, ...product } = input;
     const saved = unwrap(
       await (
@@ -243,7 +243,8 @@ export const productRepository = {
         .single(),
       'สินค้า',
     ) as { id: string };
-    const rows = variants.map((v) => ({ ...v, product_id: saved.id }));
+    const rows = variants.map((v) => ({ ...v, product_id: saved.id,
+      ...(syncPrices ? {wepay_synced_satang:syncPrices.get(v.code)} : {}) }));
     unwrap(
       await db()
         .from('product_variants')

@@ -78,10 +78,10 @@ export const productService = {
     });
   },
 
-  async upsert(actor: Actor | null, input: unknown, id?: string) {
+  async upsert(actor: Actor | null, input: unknown, id?: string, syncPrices?: ReadonlyMap<string,number>) {
     productPermissions.manage(actor);
     const data: ProductUpsert = productUpsert.parse(input);
-    const savedId = await productRepository.upsert(data, id);
+    const savedId = await productRepository.upsert(data, id, syncPrices);
     await invalidate('catalog:v1:*'); // หน้าร้านเห็นข้อมูลใหม่โดยไม่ต้อง deploy
     return { id: savedId };
   },

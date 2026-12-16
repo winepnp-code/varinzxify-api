@@ -114,6 +114,6 @@ export const productUpsert = z.object({
   is_featured: z.boolean().default(false),
   api_enabled: z.boolean().default(false),
   sort: z.number().int().default(0),
-  variants: z.array(variantInput).min(1).max(30),
+  variants: z.array(variantInput).min(1).max(1000),
 });
 export type ProductUpsert = z.infer<typeof productUpsert>;

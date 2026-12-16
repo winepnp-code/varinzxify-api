@@ -4708,10 +4708,11 @@ describe('local supabase', () => {
         },
       );
       expect(mobile.status, JSON.stringify(mobile.body)).toBe(200);
+      // ไม่เลือกยอด = นำเข้าครบทุกยอดที่ wePAY ส่งมา (เลิกจำกัด 30 ยอด)
       expect(mobile.body!.data).toMatchObject({
         slug: 'topup-mobile-trmv',
-        packages: 30,
-        skipped: 5,
+        packages: 35,
+        skipped: 0,
       });
       const card = await call('POST', '/admin/game-topup/import', adminToken, {
         type: 'cashcard',
