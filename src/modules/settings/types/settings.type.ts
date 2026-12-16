@@ -16,6 +16,7 @@ import type {
   MUSIC_SOURCES,
   MENU_ICONS,
   MENU_MOTIONS,
+  TAB_BARS,
   TOAST_POSITIONS,
 } from '../dtos/settings.dto';
 
@@ -39,6 +40,8 @@ export interface UiSettings {
   floating_desktop: boolean;
   floating_mobile: boolean;
   floating_hide: boolean;
+  /** หน้าตาแถบเมนูล่างมือถือ (classic / matte / glass) */
+  tab_bar: (typeof TAB_BARS)[number];
 }
 
 /** เพลงหนึ่งเพลง: รหัสวิดีโอ YouTube + ชื่อที่แสดง */

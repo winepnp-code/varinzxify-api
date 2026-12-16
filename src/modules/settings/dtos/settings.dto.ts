@@ -140,6 +140,8 @@ export const CHECK_EFFECTS = [
 ] as const;
 export const MENU_ICONS = ['classic', 'cross', 'offset', 'compact'] as const;
 export const MENU_MOTIONS = ['slide', 'fold', 'pop', 'stagger'] as const;
+/** แถบเมนูล่างมือถือ: classic = แบบเดิม · matte = ทึบ · glass = กระจก (2 แบบหลังมีวงกลมลอยในรอยเว้า) */
+export const TAB_BARS = ['classic', 'matte', 'glass'] as const;
 
 /** กล่องเพลงประจำร้าน (setting key "music") → หน้าเว็บ components/music/ (MusicDock) */
 export const MUSIC_POSITIONS = ['bottom-left', 'bottom-right'] as const;
@@ -186,6 +188,8 @@ export const settingSchemas = {
     floating_desktop: z.boolean().default(true),
     floating_mobile: z.boolean().default(true),
     floating_hide: z.boolean().default(true),
+    // หน้าตาแถบเมนูล่างมือถือ → varinzxify-client components/layout/mobile-bottom-nav.tsx
+    tab_bar: z.enum(TAB_BARS).default('classic'),
   }),
   // กล่องเพลงประจำร้าน: แอดมินวางลิงก์ YouTube ที่ /admin/settings/music
   // → หน้าเว็บ (main)/layout.tsx แสดง MusicDock (components/music/) ปุ่มเล็ก + วิดีโอเด้งตอนเล่น
