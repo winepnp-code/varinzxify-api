@@ -6483,6 +6483,144 @@ describe('local supabase', () => {
     );
   });
 
+  // แอปพรีเมียม: พร้อมส่ง/พรีออเดอร์ (migration 20270105002900_premium_preorder.sql)
+  it('premium preorder: pay in full, wait in paid order, restock delivers first-come first-served, no queue jumping', async () => {
+    const database = await localDb();
+    const { rows: cat } = await database.query<{ id: string }>(
+      "insert into public.categories (slug, name) values ('premium-pre', 'พรีเมียมพรีออเดอร์') returning id",
+    );
+    const { rows: prod } = await database.query<{ id: string }>(
+      "insert into public.products (category_id, slug, name, status) values ($1, 'youtube-pre', 'YouTube จอหาร', 'active') returning id",
+      [cat[0]!.id],
+    );
+    const productId = prod[0]!.id;
+    const { rows: vr } = await database.query<{ id: string }>(
+      `insert into public.product_variants (product_id, code, name, sale_price_satang, duration_days, sale_type, lead_days_min, lead_days_max)
+       values ($1, 'yt30', 'จอหาร 30 วัน', 3000, 30, 'preorder', 1, 3) returning id`,
+      [productId],
+    );
+    const variantId = vr[0]!.id;
+    const tpl = await call('POST', '/admin/premium/templates', adminToken, {
+      name: 'YouTube',
+      fields: [
+        { key: 'email', kind: 'email', label: 'อีเมล', required: true },
+        { key: 'screen', kind: 'slot', label: 'จอ' },
+      ],
+    });
+    const templateId = (tpl.body!.data as { id: string }).id;
+    // หลังบ้านผูกแม่แบบกับแพ็กเกจพรีออเดอร์ได้แล้ว (เดิมบังคับส่งทันที)
+    const setup = await call('PUT', `/admin/premium/variants/${variantId}/setup`, adminToken, {
+      form_template_id: templateId,
+      rule_set_ids: [],
+      expiry_mode: 'from_paid',
+      claim_days: 3,
+    });
+    expect(setup.status, JSON.stringify(setup.body)).toBe(200);
+
+    const addStock = (slots: number[]) =>
+      call('POST', '/admin/premium/stock', adminToken, {
+        variant_id: variantId,
+        receipt: { client_key: crypto.randomUUID(), source: 'ร้านส่ง', cost_satang: 1000 },
+        forms: [{ client_key: crypto.randomUUID(), values: { email: `yt-${crypto.randomUUID().slice(0, 6)}@mail.test` }, slots }],
+      });
+    const member = async (email: string, balance: number) => {
+      const { data } = await browser().auth.signUp({ email, password: 'premium-pass-123' });
+      await database.query('update public.profiles set balance_satang = $2 where id = $1', [data.user!.id, balance]);
+      return { token: data.session!.access_token, id: data.user!.id };
+    };
+    const balanceOf = async (id: string) =>
+      Number((await database.query<{ b: string }>('select balance_satang as b from public.profiles where id = $1', [id])).rows[0]!.b);
+    type Bought = { order_id: string; status: string; queue_position: number | null };
+    const buy = (token: string, quantity: number) =>
+      call('POST', '/premium/buy', token, { variant_id: variantId, quantity, inputs: {}, idempotency_key: crypto.randomUUID() });
+    const unitsOf = async (orderId: string) =>
+      Number(
+        (
+          await database.query<{ n: string }>(
+            "select count(*) as n from public.inventory i join public.order_items it on it.id = i.delivered_order_item_id where it.order_id = $1 and i.status = 'delivered'",
+            [orderId],
+          )
+        ).rows[0]!.n,
+      );
+    const statusOf = async (orderId: string) =>
+      (await database.query<{ status: string }>('select status from public.orders where id = $1', [orderId])).rows[0]!.status;
+    type Info = { sale_type: string; available: number; waiting: number; lead_days_min: number; lead_days_max: number };
+    const info = async () => ((await call('GET', `/premium/products/${productId}`)).body!.data as Info[])[0]!;
+
+    expect(await info()).toMatchObject({ sale_type: 'preorder', available: 0, waiting: 0, lead_days_min: 1, lead_days_max: 3 });
+
+    // ---- ของหมด: สั่งได้ หักเงินเต็ม เข้าคิวตามลำดับ (A ขอ 2 จอ, B, C ขอคนละ 1) ----
+    const a = await member('pre-a@test.local', 10000);
+    const b = await member('pre-b@test.local', 10000);
+    const c = await member('pre-c@test.local', 10000);
+    const ra = await buy(a.token, 2);
+    expect(ra.status, JSON.stringify(ra.body)).toBe(201);
+    const oa = ra.body!.data as Bought;
+    expect(oa).toMatchObject({ status: 'processing', queue_position: 1 });
+    const ob = (await buy(b.token, 1)).body!.data as Bought;
+    const oc = (await buy(c.token, 1)).body!.data as Bought;
+    expect([ob.queue_position, oc.queue_position]).toEqual([2, 3]);
+    expect([await balanceOf(a.id), await balanceOf(b.id), await balanceOf(c.id)]).toEqual([4000, 7000, 7000]);
+    expect(await info()).toMatchObject({ waiting: 3 });
+
+    // ---- เติม 1 จอ: หัวคิว (A) ต้องได้ครบ 2 จึงยังไม่ส่ง และ B/C แซงคิวไม่ได้ ----
+    expect((await addStock([1])).status).toBe(200);
+    expect([await unitsOf(oa.order_id), await unitsOf(ob.order_id), await unitsOf(oc.order_id)]).toEqual([0, 0, 0]);
+    // มีของ 1 จอแต่มีคิวรอ → คนใหม่ต่อท้ายคิว ไม่หยิบของแซง
+    const d = await member('pre-d@test.local', 10000);
+    const od = (await buy(d.token, 1)).body!.data as Bought;
+    expect(od).toMatchObject({ status: 'processing', queue_position: 4 });
+    expect(await unitsOf(od.order_id)).toBe(0);
+
+    // ---- เติมอีก 2 จอ (รวม 3): A ได้ 2 → B ได้ 1 · C, D ยังรอ (คิวขยับเป็น 1, 2) ----
+    expect((await addStock([2, 3])).status).toBe(200);
+    expect([await unitsOf(oa.order_id), await unitsOf(ob.order_id), await unitsOf(oc.order_id)]).toEqual([2, 1, 0]);
+    expect([await statusOf(oa.order_id), await statusOf(ob.order_id)]).toEqual(['delivered', 'delivered']);
+    const waitingItems = async (orderId: string) =>
+      (
+        (await call('GET', `/premium/orders/${orderId}/delivery`, orderId === oc.order_id ? c.token : d.token)).body!
+          .data as { items: { waiting: string | null; queue_position: number | null }[] }
+      ).items[0]!;
+    expect(await waitingItems(oc.order_id)).toMatchObject({ waiting: 'paid_no_stock', queue_position: 1 });
+    expect(await waitingItems(od.order_id)).toMatchObject({ waiting: 'paid_no_stock', queue_position: 2 });
+
+    // ---- คืนเงินคิวของ C ได้ → D ขยับขึ้นเป็นคิวที่ 1 ----
+    const { rows: cItem } = await database.query<{ id: string }>('select id from public.order_items where order_id = $1', [oc.order_id]);
+    const refund = await call('POST', `/admin/premium/items/${cItem[0]!.id}/refund`, adminToken, { note: 'ลูกค้าขอยกเลิก' });
+    expect(refund.status, JSON.stringify(refund.body)).toBe(200);
+    expect(await balanceOf(c.id)).toBe(10000);
+    expect(await waitingItems(od.order_id)).toMatchObject({ queue_position: 1 });
+    expect((await addStock([4])).status).toBe(200);
+    expect(await unitsOf(od.order_id)).toBe(1);
+    expect(await info()).toMatchObject({ waiting: 0, available: 0 });
+
+    // ---- ไม่มีคิวและมีของพอ → พรีออเดอร์ส่งทันทีเหมือนพร้อมส่ง ----
+    expect((await addStock([5])).status).toBe(200);
+    const now = (await buy(b.token, 1)).body!.data as Bought;
+    expect(now).toMatchObject({ status: 'delivered', queue_position: null });
+
+    // ---- ไม่มีจอไหนถูกส่งซ้ำ: เติม 5 จอ ส่งออก 5 จอ = จำนวนที่ส่งให้ A2 + B1 + D1 + B1 พอดี ----
+    const { rows: sent } = await database.query<{ units: number; items: number }>(
+      `select count(*) as units, count(distinct delivered_order_item_id) as items
+         from public.inventory where variant_id = $1 and status = 'delivered'`,
+      [variantId],
+    );
+    expect([Number(sent[0]!.units), Number(sent[0]!.items)]).toEqual([5, 4]);
+
+    // ---- พร้อมส่ง: ของหมดแล้วซื้อไม่ได้ ไม่หักเงิน · แพ็กเกจพรีเมียมตั้งเป็นสั่งทำไม่ได้ ----
+    await database.query("update public.product_variants set sale_type = 'instant' where id = $1", [variantId]);
+    const before = await balanceOf(d.id);
+    const soldOut = await buy(d.token, 1);
+    expect(soldOut.status).toBe(409);
+    expect(soldOut.body?.error?.code).toBe('out_of_stock');
+    expect(await balanceOf(d.id)).toBe(before);
+    await database.query("update public.product_variants set sale_type = 'made_to_order' where id = $1", [variantId]);
+    expect((await buy(d.token, 1)).status).toBeGreaterThanOrEqual(400);
+    expect(await balanceOf(d.id)).toBe(before);
+    await database.query("update public.products set status = 'archived' where id = $1", [productId]);
+  });
+
+
   // Telegram แจ้งคำขอใบกำกับภาษี + เติมเงิน (migration 20261224000000_telegram_tax_topup.sql)
   it('telegram: tax request and top-up alerts follow their switches and carry no personal data', async () => {
     const database = await localDb();
