@@ -1,3 +1,4 @@
+import { isLocalSupabase } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
 import type { Permission, RoleCode } from '../../shared/validators/access';
 import { errors } from '../http/http';
@@ -16,9 +17,14 @@ export interface Actor {
   invited?: boolean;
 }
 
-/** ค่าเริ่มต้นบังคับ 2FA สำหรับพนักงาน (ปิดได้ชั่วคราวเฉพาะ local/test ด้วย STAFF_REQUIRE_MFA=false) */
-const staffMfa = () =>
-  process.env.NODE_ENV === 'production' || process.env.STAFF_REQUIRE_MFA !== 'false';
+/**
+ * ค่าเริ่มต้นบังคับ 2FA สำหรับพนักงาน
+ * ปิดได้ด้วย STAFF_REQUIRE_MFA=false เฉพาะตอนพัฒนา หรือเมื่อใช้ Supabase จำลอง (e2e production build: playwright.flow.config.ts)
+ * เพราะตัวจำลอง (database/local/gotrue.ts) ไม่รองรับ 2FA · Supabase จริงบน production บังคับเสมอ
+ */
+export const staffMfa = () =>
+  process.env.STAFF_REQUIRE_MFA !== 'false' ||
+  (process.env.NODE_ENV === 'production' && !isLocalSupabase());
 
 export async function loadActor(
   userId: string,
