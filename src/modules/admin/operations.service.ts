@@ -105,7 +105,9 @@ export const opsService = {
     alt?: string,
   ) {
     requirePermission(actor, 'products.manage');
-    if (!path.startsWith(`${productId}/`)) throw errors.forbidden();
+    if (path.startsWith('library/')) {
+      unwrap(await db().from('shop_media').select('path').eq('path',path).single(),'รูปในคลัง');
+    } else if (!path.startsWith(`${productId}/`)) throw errors.forbidden();
     unwrap(
       await db()
         .from('product_images')
@@ -127,7 +129,8 @@ export const opsService = {
         .single(),
       'รูป',
     ) as { storage_path: string };
-    await db().storage.from('product-images').remove([img.storage_path]);
+    if (!img.storage_path.startsWith('library/'))
+      await db().storage.from('product-images').remove([img.storage_path]);
     await invalidate('catalog:v1:*');
   },
 
@@ -167,15 +170,16 @@ export const opsService = {
 
   /** URL อัปโหลดรูปโลโก้/favicon/แบนเนอร์ (ฝั่งเว็บย่อเป็น WebP ก่อนอัปโหลด) */
   async assetUpload(actor: Actor | null, kind: unknown, contentType: string) {
-    const k = z.enum(['branding', 'banner']).parse(kind);
-    requirePermission(
+    const k = z.enum(['branding', 'banner', 'library']).parse(kind);
+    const owner = requirePermission(
       actor,
-      k === 'branding' ? 'settings.manage' : 'content.manage',
+      k === 'library' ? 'products.manage' : k === 'branding' ? 'settings.manage' : 'content.manage',
     );
     const ext = IMAGE_EXT[contentType];
     if (!ext) throw errors.badRequest('รองรับ WEBP, AVIF, PNG, JPG');
     await assertUploadSpace(); // พื้นที่เต็ม → 422 storage_full (storage.service.ts)
-    const path = `${k === 'branding' ? 'branding' : 'banners'}/${crypto.randomUUID()}.${ext}`;
+    const prefix = k === 'library' ? `library/${owner.userId}` : k === 'branding' ? 'branding' : 'banners';
+    const path = `${prefix}/${crypto.randomUUID()}.${ext}`;
     const res = await db()
       .storage.from('product-images')
       .createSignedUploadUrl(path);
