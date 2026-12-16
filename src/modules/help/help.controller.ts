@@ -13,7 +13,9 @@ r.get(
 );
 
 // หลังบ้าน: จัดการบทความ (สิทธิ์ content.manage) ← หน้า /admin/help/articles
-r.get('/admin/help/articles', async (c) => helpService.listAll(await c.actor()));
+r.get('/admin/help/articles', async (c) =>
+  helpService.listAll(await c.actor()),
+);
 r.get('/admin/help/articles/:id', async (c) =>
   helpService.get(await c.actor(), c.param('id')),
 );
@@ -24,7 +26,8 @@ r.post(
 );
 r.put(
   '/admin/help/articles/:id',
-  async (c) => helpService.update(await c.actor(), c.param('id'), await c.body()),
+  async (c) =>
+    helpService.update(await c.actor(), c.param('id'), await c.body()),
   { rate: 'write' },
 );
 r.delete(

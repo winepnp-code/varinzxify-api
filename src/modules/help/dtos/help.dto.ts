@@ -13,7 +13,8 @@ const link = z
   .trim()
   .max(300)
   .refine(
-    (v) => (v.startsWith('/') && !v.startsWith('//')) || v.startsWith('https://'),
+    (v) =>
+      (v.startsWith('/') && !v.startsWith('//')) || v.startsWith('https://'),
     'ลิงก์ต้องขึ้นต้นด้วย / หรือ https://',
   );
 
@@ -25,7 +26,10 @@ const target = z
 
 export const helpBlock = z.discriminatedUnion('type', [
   // ย่อหน้าธรรมดา
-  z.object({ type: z.literal('text'), text: z.string().trim().min(1).max(1000) }),
+  z.object({
+    type: z.literal('text'),
+    text: z.string().trim().min(1).max(1000),
+  }),
   // ขั้นตอน (เรียงเลขอัตโนมัติ) · href = หน้าที่ต้องไป · target = ปุ่มที่จะไฮไลต์
   z.object({
     type: z.literal('step'),
@@ -35,8 +39,14 @@ export const helpBlock = z.discriminatedUnion('type', [
   }),
   // กล่องคำแนะนำ / ข้อควรระวัง / ข้อมูลเพิ่ม
   z.object({ type: z.literal('tip'), text: z.string().trim().min(1).max(500) }),
-  z.object({ type: z.literal('warning'), text: z.string().trim().min(1).max(500) }),
-  z.object({ type: z.literal('info'), text: z.string().trim().min(1).max(500) }),
+  z.object({
+    type: z.literal('warning'),
+    text: z.string().trim().min(1).max(500),
+  }),
+  z.object({
+    type: z.literal('info'),
+    text: z.string().trim().min(1).max(500),
+  }),
   // คำถาม-คำตอบสั้น
   z.object({
     type: z.literal('faq'),
@@ -51,7 +61,16 @@ export type HelpAudience = z.infer<typeof helpAudience>;
 
 /** หัวข้อ (ชิปกรองในหน้าคู่มือ) · ชื่อไทยอยู่ที่ varinzxify-client/src/content/guides/topics.ts */
 export const HELP_TOPICS = {
-  admin: ['start', 'sales', 'products', 'channels', 'customers', 'storefront', 'system', 'integrations'],
+  admin: [
+    'start',
+    'sales',
+    'products',
+    'channels',
+    'customers',
+    'storefront',
+    'system',
+    'integrations',
+  ],
   customer: ['buy', 'topup', 'claim', 'account'],
 } as const satisfies Record<HelpAudience, readonly string[]>;
 

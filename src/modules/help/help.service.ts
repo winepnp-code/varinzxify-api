@@ -119,7 +119,10 @@ export const helpService = {
 
   async remove(actor: Actor | null, rawId: string) {
     const current = await helpService.get(actor, rawId);
-    const { error } = await db().from('help_articles').delete().eq('id', current.id);
+    const { error } = await db()
+      .from('help_articles')
+      .delete()
+      .eq('id', current.id);
     if (error) throw error;
     return { id: current.id };
   },
