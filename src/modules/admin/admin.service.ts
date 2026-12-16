@@ -29,7 +29,69 @@ type Many<T> = T | T[] | null;
 const one = <T>(v: Many<T> | undefined): T | null =>
   Array.isArray(v) ? (v[0] ?? null) : (v ?? null);
 
+interface DashboardMoney {
+  holders: number;
+  balance_satang: number;
+  today_satang: number;
+  week_satang: number;
+  month_satang: number;
+  total_satang: number;
+}
+
+interface DashboardCounts {
+  report_day: string;
+  members: number;
+  products: number;
+  in_stock: number;
+}
+
+interface BalanceHolder {
+  id: string;
+  username: string | null;
+  display_name: string | null;
+  customer_code: string;
+  balance_satang: number;
+}
+
 export const adminService = {
+  /** ภาพรวมหน้าร้านและกระเป๋าเงิน แยกจากยอดขายที่เลือกช่วงวันได้ */
+  async dashboardSummary(actor: Actor | null) {
+    const a = requirePermission(actor, 'reports.read');
+    const rows = unwrap(
+      await db().rpc('admin_dashboard_summary'),
+    ) as (DashboardCounts & DashboardMoney)[];
+    const { report_day, members, products, in_stock, ...money } = rows[0]!;
+    return {
+      report_day,
+      members,
+      products,
+      in_stock,
+      money: a.permissions.has('reports.financial') ? money : null,
+    };
+  },
+
+  /** อ่านข้อมูลสมาชิกเฉพาะตอนเปิดรายชื่อ เรียงยอดเท่ากันด้วย id เพื่อให้แบ่งหน้าได้คงที่ */
+  async balanceHolders(actor: Actor | null, params: Record<string, unknown>) {
+    requirePermission(actor, 'reports.read');
+    requirePermission(actor, 'reports.financial');
+    requirePermission(actor, 'customers.read');
+    const page = paginationSchema.parse(params);
+    const { data, error, count } = await db()
+      .from('profiles')
+      .select('id, username, display_name, customer_code, balance_satang', {
+        count: 'exact',
+      })
+      .gt('balance_satang', 0)
+      .order('balance_satang', { ascending: false })
+      .order('id')
+      .range(...rangeOf(page));
+    if (error) throw error;
+    return {
+      items: (data ?? []) as BalanceHolder[],
+      meta: pageMeta(page, count ?? 0),
+    };
+  },
+
   async dashboard(actor: Actor | null, day?: string): Promise<DashboardStats> {
     const a = requirePermission(actor, 'reports.read');
     const rows = unwrap(

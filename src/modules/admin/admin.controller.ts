@@ -66,6 +66,13 @@ r.get('/worklist/counts', async (c) => worklistService.counts(await c.actor()));
 r.get('/dashboard', async (c) =>
   adminService.dashboard(await c.actor(), c.query.day || undefined),
 );
+r.get('/dashboard/summary', async (c) =>
+  adminService.dashboardSummary(await c.actor()),
+);
+r.get('/dashboard/balances', async (c) =>
+  adminService.balanceHolders(await c.actor(), c.query),
+  { paged: true },
+);
 r.get('/sales-series', async (c) =>
   adminService.salesSeries(
     await c.actor(),
