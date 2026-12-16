@@ -57,18 +57,41 @@ export async function stockPushSettings(): Promise<StockPushSettings> {
   return parsed.success ? parsed.data : settingSchemas.stock_push.parse({});
 }
 
-/** สำหรับหน้าร้าน: แพ็กเกจที่ดันอยู่ + ค่าตั้ง (ข้อความป้าย/หัวข้อ) ในครั้งเดียว */
+/**
+ * ส่วนลดหมวด (ร้านค้าปกติเท่านั้น) → Map(variant_id → ราคาหลังลด)
+ * คำนวณในฐานข้อมูล category_price_list() สูตรเดียวกับ place_order (store_unit_price)
+ * ← migrations/20270106000000_category_tree.sql · เติมเกม wePAY และแอปพรีเมียมไม่อยู่ในรายการ
+ */
+export async function categoryPrices(): Promise<Map<string, CategoryPrice>> {
+  const { data, error } = await db().rpc('category_price_list');
+  if (error) throw error;
+  return new Map(
+    ((data ?? []) as Record<string, unknown>[]).map((r) => [
+      String(r.variant_id),
+      { percent: Number(r.percent ?? 0), price_satang: Number(r.price_satang ?? 0) },
+    ]),
+  );
+}
+
+export interface CategoryPrice {
+  percent: number;
+  price_satang: number;
+}
+
+/** สำหรับหน้าร้าน: แพ็กเกจที่ดันอยู่ + ส่วนลดหมวด + ค่าตั้ง (ข้อความป้าย/หัวข้อ) ในครั้งเดียว */
 export async function storefrontClearance() {
-  const [live, settings] = await Promise.all([
+  const [live, settings, category] = await Promise.all([
     liveClearance(),
     stockPushSettings(),
+    categoryPrices(),
   ]);
-  return { live, settings };
+  return { live, settings, category };
 }
 
 /**
  * ใส่ราคาลดลงในแพ็กเกจ: sale_price = ราคาลด, original_price = ราคาเดิม (แสดงขีดฆ่า)
  * ใช้ได้ทั้งแพ็กเกจในหน้าสินค้าและในตะกร้า
+ * ล้างสต๊อก vs ส่วนลดหมวด: ใช้ราคาที่ถูกกว่าอย่างเดียว ไม่ลดซ้อน (ตรงกับ store_unit_price ใน place_order)
  */
 export function applyClearance<
   T extends {
@@ -76,15 +99,26 @@ export function applyClearance<
     sale_price_satang: number;
     original_price_satang: number | null;
   },
->(v: T, live: Map<string, ClearanceRow>): T & { clearance: boolean } {
+>(
+  v: T,
+  live: Map<string, ClearanceRow>,
+  category: Map<string, CategoryPrice> = new Map(),
+): T & { clearance: boolean; category_discount: number } {
   const c = live.get(v.id);
-  if (!c) return { ...v, clearance: false };
-  // ตั้งลด 0% (หรือติดต้นทุน) = แนะนำ/ติดป้ายอย่างเดียว ราคาเท่าเดิม
-  if (c.price_satang >= v.sale_price_satang) return { ...v, clearance: true };
+  const cat = category.get(v.id);
+  const clearPrice = c ? Math.min(c.price_satang, v.sale_price_satang) : v.sale_price_satang;
+  const useCategory = Boolean(cat && cat.price_satang < clearPrice);
+  const price = useCategory ? cat!.price_satang : clearPrice;
+  const flags = {
+    // ตั้งลด 0% (หรือติดต้นทุน) = แนะนำ/ติดป้ายอย่างเดียว ราคาเท่าเดิม
+    clearance: Boolean(c) && !useCategory,
+    category_discount: useCategory ? cat!.percent : 0,
+  };
+  if (price >= v.sale_price_satang) return { ...v, ...flags };
   return {
     ...v,
     original_price_satang: v.original_price_satang ?? v.sale_price_satang,
-    sale_price_satang: c.price_satang,
-    clearance: true,
+    sale_price_satang: price,
+    ...flags,
   };
 }

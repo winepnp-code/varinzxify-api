@@ -35,6 +35,13 @@ export interface Category {
   kind: ProductKind;
   icon: string | null;
   sort: number;
+  /** หมวดแม่ (null = หมวดหลัก) ลึกได้ 3 ชั้น ← migrations/20270106000000_category_tree.sql */
+  parent_id?: string | null;
+  /** หมวดแนะนำ (หน้าแรก) และลำดับในกลุ่มแนะนำ */
+  featured?: boolean;
+  featured_sort?: number;
+  /** ส่วนลดหมวด 0–90% (ร้านค้าปกติเท่านั้น หมวดย่อยรับต่อจากหมวดแม่) */
+  discount_percent?: number;
 }
 
 /** พร้อมส่ง / พรีออเดอร์ (สั่งได้แม้ของหมด รอคิว) / สั่งทำ (ไม่ใช้สต๊อก มีระยะเวลาทำ) */

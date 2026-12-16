@@ -92,7 +92,23 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         type: 'boolean',
         list: true,
         toggle: ['แสดง', 'ซ่อน'],
-        help: 'ซ่อน = หมวดนี้และสินค้าในหมวดไม่แสดงหน้าร้าน',
+        help: 'ซ่อน = หมวดนี้ หมวดย่อย และสินค้าในหมวดไม่แสดงหน้าร้าน',
+      },
+      // หมวดแนะนำ (หน้าแรก) + ส่วนลดหมวด ← migrations/20270106000000_category_tree.sql
+      // ย้ายหมวด/จัดลำดับทำที่หน้าต้นไม้ /admin/categories
+      {
+        name: 'featured',
+        label: 'หมวดแนะนำ',
+        type: 'boolean',
+        list: true,
+        toggle: ['แนะนำ', 'ปกติ'],
+        help: 'แสดงในส่วน "หมวดแนะนำ" หน้าแรก',
+      },
+      {
+        name: 'discount_percent',
+        label: 'ส่วนลดหมวด (%)',
+        type: 'number',
+        help: '0–90 · ใช้กับสินค้าในหมวดนี้และหมวดย่อย (ไม่รวมเติมเกม wePAY และแอปพรีเมียม) ถ้ามีราคาล้างสต๊อกด้วย ใช้ราคาที่ถูกกว่า',
       },
       {
         // ชื่อรายการในใบกำกับภาษี: ใช้แนะนำตอนลูกค้าขอใบจากยอดเติมเงิน (modules/invoices/tax-items.ts)
@@ -121,6 +137,8 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       image_path: z.string().regex(/^library\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(webp|png|jpg|avif)$/).nullish().or(z.literal('').transform(()=>null)),
       sort: z.number().int().default(0),
       active: z.boolean().default(true),
+      featured: z.boolean().default(false),
+      discount_percent: z.number().int().min(0).max(90).default(0),
     }),
     search: ['name', 'slug'],
     order: { column: 'sort', ascending: true },

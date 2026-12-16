@@ -3,6 +3,8 @@ import type { ProductVariant, SaleType } from '../../database';
 import { db } from '../../database/supabase.service';
 import { providerSellable } from '../game-topup/game-topup.rules';
 
+import { categoryService } from '../categories/category.service';
+
 import { applyClearance, storefrontClearance } from './clearance';
 
 import type { ProductListQuery, ProductUpsert } from './dtos/product.dto';
@@ -45,7 +47,7 @@ function toListItem(row: Row, cl: Clearance): ProductListItem {
   };
   const active = variants
     .filter((v) => v.active)
-    .map((v) => applyClearance(v, cl.live))
+    .map((v) => applyClearance(v, cl.live, cl.category))
     .sort((a, b) => a.sale_price_satang - b.sale_price_satang);
   const cheapest = active[0];
   const image = [...images].sort((a, b) => a.sort - b.sort)[0];
@@ -98,7 +100,9 @@ export const productRepository = {
       .order(order.column, { ascending: order.ascending })
       .order('sort', { ascending: true })
       .range(...rangeOf(query));
-    if (query.category) req = req.eq('cat.slug', query.category);
+    // หมวดรวม (มีหมวดย่อย) = สินค้าในหมวดย่อยทุกชั้น ← categories/category.service.ts slugsWithin
+    if (query.category)
+      req = req.in('cat.slug', await categoryService.slugsWithin(query.category));
     if (query.kind) req = req.eq('kind', query.kind); // ช่องทางขาย (channels.controller.ts)
     if (query.featured) req = req.eq('is_featured', true);
     if (query.q)
@@ -216,7 +220,7 @@ export const productRepository = {
         .sort((a, b) => a.sort - b.sort)
         // ราคาลดของค้างสต๊อก (ถ้ามี) ← clearance.ts
         .map(({ delivery_template, provider_sku, ...v }) => ({
-          ...applyClearance(v, cl.live),
+          ...applyClearance(v, cl.live, cl.category),
           available: available.get(v.id) ?? null,
           delivery_login_required:
             Boolean(delivery_template) || v.delivery_mode === 'provider',

@@ -7794,3 +7794,84 @@ describe('help articles', () => {
     expect((await call('GET', '/admin/help/articles/not-a-uuid', adminToken)).status).toBe(404);
   });
 });
+
+describe('category tree', () => {
+  it('moves, reorders, guards the tree and prices category discounts like checkout', async () => {
+    const db = await localDb();
+    type Cat = { id: string; slug: string; parent_id: string | null; product_count: number; children_count: number; effective_discount: number };
+    const make = async (slug: string, parent_id: string | null = null) => {
+      const res = await call('POST', '/admin/categories', adminToken, { name: slug, slug, parent_id });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      return (res.body!.data as { id: string }).id;
+    };
+    const root = await make('tree-root');
+    const mid = await make('tree-mid', root);
+    const leaf = await make('tree-leaf', mid);
+    const other = await make('tree-other');
+
+    // ลึกเกิน 3 ชั้น · ย้ายวนเข้าใต้ตัวเอง · ย้ายหมวดที่มีลูกไปลึกเกิน → ถูกปฏิเสธ
+    expect((await call('POST', '/admin/categories', adminToken, { name: 'x', slug: 'tree-x', parent_id: leaf })).body?.error?.code).toBe('category_too_deep');
+    expect((await call('POST', `/admin/categories/${root}/move`, adminToken, { parent_id: leaf })).body?.error?.code).toBe('category_cycle');
+    expect((await call('POST', `/admin/categories/${mid}/move`, adminToken, { parent_id: other })).status).toBe(200);
+    // other → mid → leaf (สูง 3) ไปไว้ใต้ root = 4 ชั้น
+    expect((await call('POST', `/admin/categories/${other}/move`, adminToken, { parent_id: root })).body?.error?.code).toBe('category_too_deep');
+    expect((await call('POST', `/admin/categories/${mid}/move`, adminToken, { parent_id: root })).status).toBe(200);
+    // ลูกค้าเรียกไม่ได้
+    expect((await call('POST', `/admin/categories/${mid}/move`, undefined, { parent_id: null })).status).toBe(401);
+
+    // สินค้าอยู่ได้เฉพาะหมวดปลายทาง · หมวดที่มีสินค้ารับหมวดย่อยไม่ได้
+    const onParent = await call('POST', '/admin/products', adminToken, {
+      category_id: mid, slug: 'tree-on-parent', name: 'ผิดที่', status: 'active', variants: [{ ...VARIANT, code: 't0' }],
+    });
+    expect(onParent.body?.error?.code).toBe('category_has_children');
+    const product = await call('POST', '/admin/products', adminToken, {
+      category_id: leaf, slug: 'tree-product', name: 'สินค้าในต้นไม้', status: 'active',
+      variants: [{ ...VARIANT, code: 't1', sale_price_satang: 10000 }],
+    });
+    expect(product.status, JSON.stringify(product.body)).toBe(201);
+    expect((await call('POST', `/admin/categories/${other}/move`, adminToken, { parent_id: leaf })).body?.error?.code).toBe('category_parent_has_products');
+
+    // จำนวนสินค้ารวมหมวดย่อย + กรองสินค้าด้วยหมวดรวมได้
+    const cats = (await call('GET', '/categories')).body!.data as Cat[];
+    expect(cats.find((c) => c.id === root)).toMatchObject({ product_count: 1, children_count: 1 });
+    const byRoot = (await call('GET', '/products?category=tree-root')).body!.data as { slug: string }[];
+    expect(byRoot.map((p) => p.slug)).toContain('tree-product');
+
+    // จัดลำดับได้ทีละกลุ่ม
+    expect((await call('POST', '/admin/categories/reorder', adminToken, { ids: [other, root] })).status).toBe(200);
+    expect((await call('POST', '/admin/categories/reorder', adminToken, { ids: [root, mid] })).body?.error?.code).toBe('category_mixed_groups');
+    const sorted = (await db.query('select id, sort from public.categories where id = any($1) order by sort', [[root, other]])).rows;
+    expect((sorted as { id: string }[]).map((r) => r.id)).toEqual([other, root]);
+
+    // ส่วนลดหมวดแม่ 20% → หมวดย่อยรับต่อ · หน้าร้าน ตะกร้า และ place_order ได้ราคาเดียวกัน
+    expect((await call('PUT', `/admin/categories/${root}/flags`, adminToken, { discount_percent: 20, featured: true })).status).toBe(200);
+    expect((await call('PUT', `/admin/categories/${root}/flags`, adminToken, { discount_percent: 95 })).status).toBe(400);
+    const tree = (await call('GET', '/categories')).body!.data as (Cat & { featured: boolean })[];
+    expect(tree.find((c) => c.id === leaf)!.effective_discount).toBe(20);
+    expect(tree.find((c) => c.id === root)!.featured).toBe(true);
+    const detail = (await call('GET', '/products/tree-product')).body!.data as {
+      variants: { id: string; sale_price_satang: number; original_price_satang: number; category_discount: number }[];
+    };
+    expect(detail.variants[0]).toMatchObject({ sale_price_satang: 8000, original_price_satang: 10000, category_discount: 20 });
+    const variant = detail.variants[0]!.id;
+    const order = (await db.query("select public.place_order(null, 'tree@test.local', $1::jsonb, 'bank_transfer') as id",
+      [JSON.stringify([{ variant_id: variant, quantity: 2 }])])).rows[0] as { id: string };
+    expect((await db.query('select subtotal_satang from public.orders where id = $1', [order.id])).rows[0]).toEqual({ subtotal_satang: 16000 });
+    expect((await db.query('select unit_price_satang from public.order_items where order_id = $1', [order.id])).rows[0]).toEqual({ unit_price_satang: 8000 });
+
+    // แอปพรีเมียม (มีแม่แบบ) และเติมเกม wePAY ไม่ได้ส่วนลดหมวด
+    const productId = (await db.query('select product_id from public.product_variants where id = $1', [variant])).rows[0] as { product_id: string };
+    const provider = (await db.query(
+      "insert into public.product_variants (product_id, code, name, sale_price_satang, delivery_mode, provider_sku) values ($1, 't-game', 'เติมเกม', 10000, 'provider', 'tree-sku') returning id",
+      [productId.product_id],
+    )).rows[0] as { id: string };
+    expect((await db.query('select public.store_unit_price($1) as p', [provider.id])).rows[0]).toEqual({ p: 10000 });
+    expect((await db.query('select public.store_unit_price($1) as p', [variant])).rows[0]).toEqual({ p: 8000 });
+
+    // ซ่อนหมวดแม่ = ซ่อนหมวดย่อยด้วย
+    await db.query('update public.categories set active = false where id = $1', [root]);
+    const hidden = (await db.query('select active from public.categories where id = any($1)', [[mid, leaf]])).rows;
+    expect(hidden).toEqual([{ active: false }, { active: false }]);
+    await db.query('update public.categories set active = true where id = any($1)', [[root, mid, leaf]]);
+  });
+});
