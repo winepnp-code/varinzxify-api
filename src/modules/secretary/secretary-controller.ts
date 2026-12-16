@@ -3,6 +3,8 @@ import { routes } from '../../common/router/router';
 import { secretaryService } from './secretary-service';
 
 const r = routes();
+r.post('/secretary/storefront', async (c) =>
+  secretaryService.storefront(await c.actor(), await c.body()), { rate: 'secretary' });
 r.get('/secretary', () => secretaryService.customerSettings());
 r.post(
   '/secretary/chat',

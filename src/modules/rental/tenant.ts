@@ -32,7 +32,7 @@ const sales = new Set([
 function featureFor(path: string) {
   if (path.startsWith('/admin/reports')) return 'reports';
   if (path.endsWith('/reseller')) return 'reseller';
-  if (path.startsWith('/admin/secretary') || path === '/secretary/chat')
+  if (path.startsWith('/admin/secretary') || path === '/secretary/chat' || path === '/secretary/storefront')
     return 'ai';
   if (path.startsWith('/admin/premium') || path === '/premium/buy')
     return 'premium';
