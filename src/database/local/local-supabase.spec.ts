@@ -7713,3 +7713,84 @@ describe('local supabase', () => {
     expect((await call('GET', '/me/notifications', token)).body!.data).toEqual([]);
   });
 });
+
+// ศูนย์คู่มือ: บทความจากหลังบ้าน (modules/help) · ฉบับร่างไม่หลุดไปหน้าร้าน · บทความแอดมินอ่านได้เฉพาะทีมงาน
+describe('help articles', () => {
+  it('publishes store-written guides by audience and validates blocks', async () => {
+    const base = {
+      audience: 'customer',
+      topic: 'topup',
+      title: 'เติมเงินผ่านพร้อมเพย์',
+      summary: 'ทำตาม 3 ขั้น',
+      keywords: ['พร้อมเพย์'],
+      blocks: [
+        { type: 'step', text: 'ไปที่หน้าเติมเงิน', href: '/topup', target: 'topup.amount' },
+        { type: 'warning', text: 'โอนตามยอดที่ระบบแสดงเท่านั้น' },
+      ],
+    };
+    const draft = await call('POST', '/admin/help/articles', adminToken, {
+      ...base,
+      slug: 'topup-promptpay',
+    });
+    expect(draft.status).toBe(201);
+    const draftId = (draft.body!.data as { id: string }).id;
+
+    // slug ซ้ำ · หัวข้อไม่ตรงกลุ่ม · ลิงก์ javascript: · ไม่มีเนื้อหา → ถูกปฏิเสธ
+    expect(
+      (await call('POST', '/admin/help/articles', adminToken, { ...base, slug: 'topup-promptpay' })).status,
+    ).toBe(409);
+    expect(
+      (await call('POST', '/admin/help/articles', adminToken, { ...base, slug: 'x-topic', topic: 'sales' }))
+        .status,
+    ).toBe(400);
+    expect(
+      (
+        await call('POST', '/admin/help/articles', adminToken, {
+          ...base,
+          slug: 'x-link',
+          blocks: [{ type: 'step', text: 'กด', href: 'javascript:alert(1)' }],
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await call('POST', '/admin/help/articles', adminToken, { ...base, slug: 'x-empty', blocks: [] })).status,
+    ).toBe(400);
+
+    // ฉบับร่างยังไม่แสดงหน้าร้าน
+    const before = await call('GET', '/help/articles?audience=customer');
+    expect((before.body!.data as { slug: string }[]).some((a) => a.slug === 'topup-promptpay')).toBe(false);
+
+    const published = await call('PUT', `/admin/help/articles/${draftId}`, adminToken, {
+      ...base,
+      slug: 'topup-promptpay',
+      status: 'published',
+    });
+    expect(published.status).toBe(200);
+    const after = await call('GET', '/help/articles?audience=customer');
+    expect((after.body!.data as { slug: string }[]).some((a) => a.slug === 'topup-promptpay')).toBe(true);
+
+    // บทความแอดมิน: คนทั่วไป 401 · ลูกค้า 403 · ทีมงานอ่านได้
+    await call('POST', '/admin/help/articles', adminToken, {
+      ...base,
+      slug: 'staff-only',
+      audience: 'admin',
+      topic: 'sales',
+      status: 'published',
+    });
+    expect((await call('GET', '/help/articles?audience=admin')).status).toBe(401);
+    const { data: member, error } = await browser().auth.signUp({
+      email: 'help-reader@test.local',
+      password: 'help-reader-pass-1234',
+    });
+    if (error) throw error;
+    const memberToken = member.session!.access_token;
+    expect((await call('GET', '/help/articles?audience=admin', memberToken)).status).toBe(403);
+    expect((await call('POST', '/admin/help/articles', memberToken, { ...base, slug: 'nope' })).status).toBe(403);
+    const staffList = await call('GET', '/help/articles?audience=admin', adminToken);
+    expect((staffList.body!.data as { slug: string }[]).map((a) => a.slug)).toContain('staff-only');
+
+    expect((await call('DELETE', `/admin/help/articles/${draftId}`, adminToken)).status).toBe(200);
+    expect((await call('GET', `/admin/help/articles/${draftId}`, adminToken)).status).toBe(404);
+    expect((await call('GET', '/admin/help/articles/not-a-uuid', adminToken)).status).toBe(404);
+  });
+});
