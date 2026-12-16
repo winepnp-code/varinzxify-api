@@ -440,6 +440,26 @@
 - ส่ง `X-Api-Key` · ตรวจใน `common/guards/api-key.guard.ts` · หลังบ้าน `/admin/api-keys` (สร้าง/ปิด/ดูการใช้งาน)
 - เว็บอื่นเรียกได้ตาม scope เท่านั้น และทุกการเรียกบันทึกใน audit log
 
+### แผนละเอียด (อัปเดต 2026-12-16 · ยังไม่ทำ)
+สัญญา API รุ่นแรก `/partner/v1` (ใช้ระบบสินค้า/คำสั่งซื้อ/กระเป๋าเดิม ห้ามสร้างตะกร้าหรือชำระเงินซ้ำ):
+
+| Endpoint | scope | หน้าที่ |
+| --- | --- | --- |
+| `GET /partner/v1/products` | `catalog:read` | สินค้าทุกช่องทางที่เปิดขาย |
+| `GET /partner/v1/packages?product=` | `catalog:read` | แพ็กเกจ + ราคาขายส่ง (คำนวณฝั่ง API เท่านั้น) |
+| `GET /partner/v1/balance` | `wallet:read` | ยอดกระเป๋าของเจ้าของคีย์ |
+| `POST /partner/v1/orders` | `orders:create` | สั่งซื้อ ตัดกระเป๋า · ต้องส่ง `Idempotency-Key` (UUID) ส่งซ้ำได้ผลเดิม |
+| `GET /partner/v1/orders/{id}` | `orders:read` | สถานะ + ผลส่งมอบ (เฉพาะคำสั่งซื้อของคีย์นั้น) |
+| `POST /partner/v1/webhooks` | `webhooks:manage` | ตั้ง URL รับแจ้งผล (https เท่านั้น) |
+
+- คีย์: เก็บ hash เท่านั้น แสดงคีย์เต็มครั้งเดียวตอนสร้าง · ผูกกับบัญชีผู้ใช้ (ใช้กระเป๋าของบัญชีนั้น) · ปิดคีย์ได้ทันที
+- กันตัดเงินซ้ำ: ตาราง `partner_requests (key_id, request_hash)` unique + ผูก `order_id` ใน transaction เดียวกับคำสั่งซื้อ
+- webhook: ตาราง `partner_events` เป็นคิว (ลองใหม่สูงสุด 8 ครั้ง ถอยเวลาเพิ่มขึ้น) · ลงลายเซ็น `X-Signature: HMAC-SHA256(body)`
+- จำกัดคำขอต่อคีย์ (rate-limit.guard เดิม) + บันทึก `partner_audit` ทุกครั้ง (ไม่เก็บ body)
+- ร่าง migration อยู่ในเครื่องที่ `.local-data/partner-api-draft.sql` (ยังไม่เข้าระบบ)
+
+**เว็บเช่า** (ต่อยอด `modules/rental/`): ผู้เช่าตั้งชื่อร้าน โลโก้ ธีม โดเมน ราคาขาย และช่องทางเอง · แพ็กเกจเช่ากำหนดวันหมดอายุ พื้นที่รูป และโควตา AI ต่อร้าน · ค่าเริ่มต้นให้ผู้เช่าใช้บัญชี wePAY/LINE ของตัวเอง หรือซื้อผ่าน `/partner/v1` ของร้านหลัก
+
 ---
 
 ## 10. ลำดับงานที่แนะนำ (อัปเดต 2026-12-11)
