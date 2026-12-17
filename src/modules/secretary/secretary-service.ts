@@ -6,7 +6,6 @@ import {
   requirePermission,
 } from '../../common/guards/actor.guard';
 import { AppError, errors, unwrap } from '../../common/http/http';
-import { isLocalSupabase } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
 import { invalidate } from '../../shared/cache/cache';
 import { worklistService } from '../admin/worklist.service';
@@ -70,12 +69,9 @@ function backOffice(actor: Actor | null) {
   return a;
 }
 
+// แก้ตั้งค่าเลขาได้เมื่อมีสิทธิ์ตั้งค่าร้าน · 2FA บังคับเฉพาะ super admin (mfaRequired จาก actor.guard.ts)
 function canConfigure(actor: Actor) {
-  return (
-    actor.permissions.has('settings.manage') &&
-    (actor.aal === 'aal2' ||
-      (isLocalSupabase() && process.env.STAFF_REQUIRE_MFA === 'false'))
-  );
+  return actor.permissions.has('settings.manage') && !actor.mfaRequired;
 }
 
 async function getSettings() {
@@ -252,7 +248,8 @@ export const secretaryService = {
       confirmed: z.literal(true),
       period: salesPeriod.default('today'),
     }).parse(input);
-    if (a.aal !== 'aal2')
+    // super admin ที่ยังไม่ยืนยัน 2FA ถูกกันที่ backOffice() แล้ว บทบาทอื่นไม่ต้องใช้ 2FA
+    if (a.mfaRequired)
       throw new AppError(403, 'mfa_required', 'ยืนยัน 2FA ก่อนเปิดข้อมูลการเงิน');
     return salesSummary(a, period);
   },

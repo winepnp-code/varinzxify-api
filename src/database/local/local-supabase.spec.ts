@@ -1328,13 +1328,14 @@ describe('local supabase', () => {
       external: false,
       user_daily_limit: 10, // ค่าเริ่มต้นเพดาน AI ต่อบัญชีต่อวัน
     });
+    // ไม่ต้องผ่าน AAL2 แล้ว (STAFF_REQUIRE_MFA=false ในเทสต์ = super admin ไม่ถูกบังคับ 2FA)
     expect(
       (
         await call('POST', '/admin/secretary/financial', adminToken, {
           confirmed: true,
         })
-      ).body?.error?.code,
-    ).toBe('mfa_required');
+      ).status,
+    ).toBe(200);
     const work = await call('POST', '/admin/secretary/chat', adminToken, {
       message: 'วันนี้มีคิวงานอะไรบ้าง',
     });

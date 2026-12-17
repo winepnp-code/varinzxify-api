@@ -10,13 +10,13 @@ export interface Actor {
   email: string | null;
   roles: RoleCode[];
   permissions: ReadonlySet<Permission>;
-  /** พนักงานที่ยังไม่ยืนยัน 2FA ในเซสชันนี้: สิทธิ์หลังบ้านถูกระงับจนกว่าจะยืนยัน */
+  /** super admin ที่ยังไม่ยืนยัน 2FA ในเซสชันนี้: สิทธิ์หลังบ้านถูกระงับจนกว่าจะยืนยัน (บทบาทอื่นไม่ต้องใช้ 2FA) */
   mfaRequired: boolean;
   aal?: 'aal1' | 'aal2' | null;
   invited?: boolean;
 }
 
-/** ค่าเริ่มต้นบังคับ 2FA สำหรับพนักงาน (ปิดได้ชั่วคราวเฉพาะ local/test ด้วย STAFF_REQUIRE_MFA=false) */
+/** ค่าเริ่มต้นบังคับ 2FA สำหรับ super admin (ปิดได้ชั่วคราวเฉพาะ local/test ด้วย STAFF_REQUIRE_MFA=false) */
 const staffMfa = () =>
   process.env.NODE_ENV === 'production' || process.env.STAFF_REQUIRE_MFA !== 'false';
 
@@ -41,13 +41,8 @@ export async function loadActor(
     roles: { role_permissions: { permission_code: Permission }[] } | null;
   }[];
   const isSuperAdmin = rows.some(({ role_code }) => role_code === 'super_admin');
-  const staff = rows.some(
-    ({ role_code }) =>
-      role_code === 'super_admin' ||
-      role_code === 'admin' ||
-      role_code === 'secretary',
-  );
-  const mfaRequired = staff && staffMfa() && aal !== 'aal2';
+  // บังคับยืนยัน 2FA เฉพาะ super admin · admin / เลขา / สมาชิก ใช้รหัสผ่านอย่างเดียว
+  const mfaRequired = isSuperAdmin && staffMfa() && aal !== 'aal2';
   const permissions = new Set<Permission>();
   for (const r of rows) {
     if (
