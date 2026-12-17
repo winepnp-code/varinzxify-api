@@ -52,7 +52,7 @@ export const productService = {
   /** สินค้าสำหรับ Section หน้าแรก */
   homeShelves() {
     return cached('catalog:v1:home-shelves', TTL, async () => {
-      const [featured, bestSellers, newArrivals, onSale, clearance] =
+      const [featured, bestSellers, newArrivals, onSale, clearance, flashSaleEndsAt] =
         await Promise.all([
           productRepository.list(
             productListQuery.parse({ featured: true, pageSize: 8 }),
@@ -67,12 +67,14 @@ export const productService = {
             productListQuery.parse({ onSale: true, pageSize: 24 }),
           ),
           clearanceShelf(),
+          productRepository.flashSaleEndsAt(),
         ]);
       return {
         featured: featured.items,
         bestSellers: bestSellers.items,
         newArrivals: newArrivals.items,
         specialOffers: onSale.items.slice(0, 8),
+        flashSaleEndsAt,
         clearance,
       };
     });

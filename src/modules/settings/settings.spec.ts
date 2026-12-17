@@ -38,6 +38,8 @@ describe('settingSchemas', () => {
 
   it('home_design accepts original, presets and ordered overrides', () => {
     const schema = settingSchemas.home_design;
+    const showcase = { template: 'showcase', card: 'purchase' };
+    expect(schema.parse(showcase)).toEqual(showcase);
     expect(schema.parse({ template: 'original' })).toEqual({
       template: 'original',
     });
@@ -56,6 +58,39 @@ describe('settingSchemas', () => {
       primary: '#8a315d',
       blocks: ['fonts', 'apps'],
     });
+  });
+
+  it('home_design market accepts item count and signup image/text', () => {
+    const schema = settingSchemas.home_design;
+    for (const image of [
+      '/secretary-avatars/02.webp',
+      'branding/0b7c1a52-8a40-4f0e-9a51-2a8f0c3c9d11.webp',
+      null,
+    ]) {
+      const value = {
+        template: 'market',
+        items: 18,
+        signup_image_path: image,
+        signup_title: 'สมัครสมาชิก',
+        signup_text: 'รับโค้ดลดราคา',
+      };
+      expect(schema.parse(value)).toEqual(value);
+    }
+  });
+
+  it('home_design market rejects out-of-range items and foreign image paths', () => {
+    const schema = settingSchemas.home_design;
+    for (const value of [
+      { template: 'market', items: 3 },
+      { template: 'market', items: 40 },
+      { template: 'market', items: 7.5 },
+      { template: 'market', signup_image_path: 'https://evil.example/a.png' },
+      { template: 'market', signup_image_path: '/secretary-avatars/../x.webp' },
+      { template: 'market', signup_image_path: 'products/a.webp' },
+      { template: 'market', signup_title: 'ก'.repeat(61) },
+    ]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
   });
 
   it('home_design rejects unknown templates, invalid colors, and duplicate or unknown blocks', () => {
@@ -85,7 +120,7 @@ describe('settingSchemas', () => {
     const old = { hero_title: 'ร้าน', hero_subtitle: 'ส่งไว' };
     expect(settingSchemas.home_text.parse(old)).toEqual({
       ...old,
-      hero_style: 'classic',
+      hero_style: 'fullwidth',
       hero_autoplay: true,
       hero_interval: 5,
       hero_caption: true,

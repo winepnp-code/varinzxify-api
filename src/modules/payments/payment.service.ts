@@ -249,12 +249,23 @@ export const paymentService = {
 
   /** เปิดดูสลิปผ่าน signed URL อายุสั้น */
   async slipUrl(actor: Actor | null, path: string) {
-    requirePermission(actor, 'payments.manage');
+    const a = requireActor(actor);
+    const canManagePayments = a.permissions.has('payments.manage');
+    const canManageWallet = a.permissions.has('wallet.manage');
+    if (!canManagePayments && !canManageWallet) throw errors.forbidden();
     // ไฟล์ถูกลบตามระยะเก็บข้อมูลแล้ว (admin/retention.service.ts) → แจ้งชัด ๆ แทน error ของ Storage
     const [slip, topup] = await Promise.all([
-      db().from('payment_slips').select('file_deleted_at').eq('storage_path', path).maybeSingle(),
-      db().from('wallet_topups').select('file_deleted_at').eq('storage_path', path).maybeSingle(),
+      canManagePayments
+        ? db().from('payment_slips').select('file_deleted_at').eq('storage_path', path).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+      canManageWallet || canManagePayments
+        ? db().from('wallet_topups').select('file_deleted_at').eq('storage_path', path).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
     ]);
+    if (slip.error) throw slip.error;
+    if (topup.error) throw topup.error;
+    if (canManageWallet && !canManagePayments && !topup.data)
+      throw errors.notFound('สลิปเติมเงิน');
     const gone = (slip.data as { file_deleted_at: string | null } | null)?.file_deleted_at ??
       (topup.data as { file_deleted_at: string | null } | null)?.file_deleted_at;
     if (gone) throw errors.notFound('รูปสลิป (ลบอัตโนมัติตามระยะเก็บข้อมูลแล้ว)');

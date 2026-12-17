@@ -205,6 +205,32 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('local supabase', () => {
+  it('reserves home sticker checks without starving older jobs or reclaiming active leases', async () => {
+    const pg = await localDb();
+    await pg.transaction(async tx => {
+      await tx.exec(`
+        insert into line_sticker_price_checks(product_code, next_at)
+        select n::text, now() - interval '1 day' from generate_series(1, 30) n;
+        insert into line_sticker_price_checks(product_code, status, coins, checked_at, next_at)
+        select n::text, 'confirmed', 50, now() - interval '30 minutes', now() + interval '25 minutes'
+        from generate_series(101, 120) n;
+        update line_sticker_price_checks set lease = gen_random_uuid() where product_code = '101';
+        update line_sticker_price_checks set checked_at = now() where product_code = '102';
+      `);
+      const claim = () => tx.query<{ product_code: string }>(
+        'select product_code from claim_line_home_price_checks(array(select n::text from generate_series(101,120) n))',
+      );
+      const first = (await claim()).rows.map(row => Number(row.product_code));
+      expect(first).toHaveLength(24);
+      expect(first.filter(code => code >= 103)).toHaveLength(18);
+      expect(first.filter(code => code <= 30)).toHaveLength(6);
+      const second = (await claim()).rows;
+      expect(second).toHaveLength(24);
+      expect(second.every(row => Number(row.product_code) <= 30 && !first.includes(Number(row.product_code)))).toBe(true);
+      await tx.rollback();
+    });
+  });
+
   it('publishes scoped site updates, tracks member reads, and deduplicates restock transitions', async () => {
     const publicUpdate = await call(
       'POST',
@@ -1464,7 +1490,22 @@ describe('local supabase', () => {
     expect(me.status).toBe(200);
     const data = me.body!.data as { roles: string[]; permissions: string[] };
     expect(data.roles).toContain('super_admin');
-    expect(data.permissions.length).toBe(19);
+    expect(data.permissions.length).toBe(20);
+  });
+
+  it('enables the built-in music box on the storefront home page', async () => {
+    const response = await call('GET', '/storefront/settings');
+    expect(response.status).toBe(200);
+    expect(response.body?.data).toMatchObject({
+      music: {
+        enabled: true,
+        source: 'melody',
+        pages: 'home',
+        instrument: 'musicbox',
+        melody: 'lullaby',
+        autoplay: false,
+      },
+    });
   });
 
   it('allows Super Admin to grant and revoke back-office access by customer code', async () => {
@@ -1511,6 +1552,98 @@ describe('local supabase', () => {
       ).status,
     ).toBe(200);
     expect((await call('GET', '/admin/worklist', token)).status).toBe(403);
+  });
+
+  it('grants a least-privilege secretary role to a registered customer', async () => {
+    const { data, error } = await browser().auth.signUp({
+      email: 'secretary-role@test.local',
+      password: 'secretary-role-pass-1234',
+    });
+    if (error) throw error;
+    const userId = data.user!.id;
+    const token = data.session!.access_token;
+    const db = await localDb();
+    const {
+      rows: [profile],
+    } = await db.query<{ customer_code: string }>(
+      'select customer_code from public.profiles where id = $1',
+      [userId],
+    );
+    const roleChange = {
+      customer_code: profile!.customer_code,
+      role: 'secretary',
+    };
+
+    expect(
+      (
+        await call('POST', '/admin/staff', adminToken, {
+          ...roleChange,
+          grant: true,
+        })
+      ).status,
+    ).toBe(200);
+    try {
+      const me = await call('GET', '/me', token);
+      const actor = me.body!.data as {
+        roles: string[];
+        permissions: string[];
+      };
+      expect(actor.roles).toContain('secretary');
+      expect(actor.permissions).toEqual(
+        expect.arrayContaining([
+          'orders.manage',
+          'customers.read',
+          'support.manage',
+          'products.manage',
+          'inventory.manage',
+          'wallet.manage',
+          'reports.read',
+        ]),
+      );
+      for (const permission of [
+        'payments.manage',
+        'customers.manage',
+        'reports.financial',
+        'staff.manage',
+      ])
+        expect(actor.permissions).not.toContain(permission);
+
+      expect((await call('GET', '/admin/wallet/topups', token)).status).toBe(
+        200,
+      );
+      expect((await call('GET', '/admin/secretary', token)).status).toBe(200);
+      expect(
+        (await call('GET', '/admin/payments/slips', token)).status,
+      ).toBe(403);
+      expect((await call('GET', '/admin/staff', token)).status).toBe(403);
+      expect((await call('GET', '/admin/worklist', token)).status).toBe(200);
+      expect(
+        (
+          await call('POST', '/admin/payments/slips/url', token, {
+            path: 'not-a-wallet-topup',
+          })
+        ).status,
+      ).toBe(404);
+      const balance = await call(
+        'POST',
+        `/admin/customers/${userId}/balance`,
+        token,
+        {
+          set_satang: 200,
+          expected_satang: 0,
+          credit: false,
+          note: 'fixture secretary wallet permission',
+        },
+      );
+      expect(balance.status, JSON.stringify(balance.body)).toBe(200);
+      expect(balance.body?.data).toEqual({ balance_satang: 200 });
+    } finally {
+      const revoked = await call('POST', '/admin/staff', adminToken, {
+        ...roleChange,
+        grant: false,
+      });
+      expect(revoked.status).toBe(200);
+    }
   });
 
   it('every GET endpoint without path params answers without a server error', async () => {
@@ -3338,6 +3471,8 @@ describe('local supabase', () => {
     expect(listed.find((p) => p.slug === 'stuck-product')).toMatchObject({
       clearance_badge: 'ป้ายทดสอบ',
       from_price_satang: 3900, // ราคาเริ่มต้น = แพ็กเกจถูกสุดหลังลด (odd)
+      to_price_satang: 10000,
+      stock_total: null, // มีทั้งของในคลังและแพ็กเกจแบบนับจำนวน
     });
     const home = (await call('GET', '/storefront/home')).body!.data as {
       clearance: { slug: string }[];

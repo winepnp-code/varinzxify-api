@@ -145,8 +145,8 @@ async function migrate(db: PGlite) {
   }
   if (fresh && existsSync(join(SUPABASE_DIR, 'seed.sql'))) {
     await db.exec(readFileSync(join(SUPABASE_DIR, 'seed.sql'), 'utf8'));
-    await seedAdmin(db);
   }
+  await seedAdmin(db);
   resetSchemaCache(db);
 }
 
@@ -163,12 +163,17 @@ async function seedAdmin(db: PGlite) {
   if (!email || !password) return;
   await db.transaction(async (tx) => {
     const { rows } = await tx.query<{ id: string }>(
-      `insert into auth.users (email, raw_user_meta_data) values ($1, $2::jsonb) returning id`,
+      `insert into auth.users (email, raw_user_meta_data)
+       values ($1, $2::jsonb)
+       on conflict (email) do update set email = excluded.email
+       returning id`,
       [email, JSON.stringify({ display_name: 'Admin' })],
     );
     const id = rows[0]!.id;
     await tx.query(
-      'insert into auth.local_credentials (user_id, password_hash) values ($1, $2)',
+      `insert into auth.local_credentials (user_id, password_hash)
+       values ($1, $2)
+       on conflict (user_id) do update set password_hash = excluded.password_hash`,
       [id, hashPassword(password)],
     );
     await tx.query(

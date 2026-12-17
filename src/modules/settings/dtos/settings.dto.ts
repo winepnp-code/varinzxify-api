@@ -448,7 +448,7 @@ export const settingSchemas = {
     hero_subtitle: z.string().max(160),
     // แบบแบนเนอร์หลัก (หน้าแรก) → varinzxify-client components/features/home/hero-carousel.tsx
     // classic = ข้อความ+รูปข้างกัน (แบบเดิม) · carousel = สไลด์กลางเห็นภาพข้างๆ · fullwidth = สไลด์เต็มกว้าง
-    hero_style: z.enum(HERO_STYLES).default('classic'),
+    hero_style: z.enum(HERO_STYLES).default('fullwidth'),
     hero_autoplay: z.boolean().default(true),
     hero_interval: z.number().int().min(3).max(15).default(5), // วินาทีต่อสไลด์
     hero_caption: z.boolean().default(true), // แสดงหัวข้อ/ปุ่มทับบนรูป (ปิดได้ถ้ารูปมีข้อความในตัว)

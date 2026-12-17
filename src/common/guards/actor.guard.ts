@@ -41,14 +41,19 @@ export async function loadActor(
   }[];
   const isSuperAdmin = rows.some(({ role_code }) => role_code === 'super_admin');
   const staff = rows.some(
-    ({ role_code }) => role_code === 'super_admin' || role_code === 'admin',
+    ({ role_code }) =>
+      role_code === 'super_admin' ||
+      role_code === 'admin' ||
+      role_code === 'secretary',
   );
   const mfaRequired = staff && staffMfa() && aal !== 'aal2';
   const permissions = new Set<Permission>();
   for (const r of rows) {
     if (
       mfaRequired ||
-      (r.role_code !== 'super_admin' && r.role_code !== 'admin')
+      (r.role_code !== 'super_admin' &&
+        r.role_code !== 'admin' &&
+        r.role_code !== 'secretary')
     )
       continue;
     for (const p of r.roles?.role_permissions ?? []) {

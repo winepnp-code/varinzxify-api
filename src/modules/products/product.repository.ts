@@ -15,7 +15,7 @@ import type {
 const LIST_COLUMNS = `id, slug, name, short_description, icon, kind, status, rating_avg, rating_count, sold_count, is_featured, created_at,
   category:categories(slug, name, icon),
   images:product_images(storage_path, alt, width, height, sort),
-  variants:product_variants(id, sale_price_satang, original_price_satang, active, sale_type)`;
+  variants:product_variants(id, sale_price_satang, original_price_satang, active, sale_type, delivery_mode, stock_counter)`;
 
 type Row = Omit<
   ProductListItem,
@@ -28,6 +28,8 @@ type Row = Omit<
     original_price_satang: number | null;
     active: boolean;
     sale_type: SaleType;
+    delivery_mode: ProductVariant['delivery_mode'];
+    stock_counter: number | null;
   }[];
 };
 
@@ -48,6 +50,10 @@ function toListItem(row: Row, cl: Clearance): ProductListItem {
     .map((v) => applyClearance(v, cl.live))
     .sort((a, b) => a.sale_price_satang - b.sale_price_satang);
   const cheapest = active[0];
+  // ไม่รวมยอดบางส่วนหรือเดาสต๊อกที่ต้องตรวจจากคลัง/ผู้ให้บริการในหน้ารายละเอียด
+  const counted = active.length > 0 && active.every(
+    (v) => v.sale_type === 'instant' && v.delivery_mode === 'manual' && v.stock_counter !== null,
+  );
   const image = [...images].sort((a, b) => a.sort - b.sort)[0];
   return {
     ...rest,
@@ -60,6 +66,8 @@ function toListItem(row: Row, cl: Clearance): ProductListItem {
         }
       : null,
     from_price_satang: cheapest?.sale_price_satang ?? null,
+    to_price_satang: active.at(-1)?.sale_price_satang ?? null,
+    stock_total: counted ? active.reduce((sum, v) => sum + v.stock_counter!, 0) : null,
     original_price_satang: cheapest?.original_price_satang ?? null,
     sale_badge: active.some((v) => v.sale_type === 'preorder')
       ? 'preorder'
@@ -83,6 +91,21 @@ const ORDER: Record<
 };
 
 export const productRepository = {
+  /** นับถึงเวลาจบ Flash Sale ที่เปิดอยู่และสิ้นสุดก่อนสุด */
+  async flashSaleEndsAt(): Promise<string | null> {
+    const now = new Date().toISOString();
+    const { data } = await db()
+      .from('promotions')
+      .select('ends_at')
+      .eq('active', true)
+      .eq('kind', 'flash_sale')
+      .or(`starts_at.is.null,starts_at.lte.${now}`)
+      .gt('ends_at', now)
+      .order('ends_at')
+      .limit(1);
+    return data?.[0]?.ends_at ?? null;
+  },
+
   async list(
     query: ProductListQuery,
   ): Promise<{ items: ProductListItem[]; total: number }> {

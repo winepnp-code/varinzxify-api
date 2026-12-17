@@ -2,7 +2,8 @@
 -- ราคาและข้อความเป็นค่าสมมติ — ขายเฉพาะแพ็กเกจ/สิทธิ์ที่ร้านได้รับอนุญาตให้จำหน่าย
 
 insert into public.roles (code, name, rank) values
-  ('super_admin', 'Super Admin', 1), ('admin', 'Admin', 2), ('staff', 'Staff', 3), ('customer', 'Customer', 4)
+  ('super_admin', 'Super Admin', 1), ('admin', 'Admin', 2), ('staff', 'Staff', 3), ('customer', 'Customer', 4),
+  ('secretary', 'เลขา', 6)
 on conflict (code) do nothing;
 
 insert into public.permissions (code, description) values
@@ -10,6 +11,7 @@ insert into public.permissions (code, description) values
   ('inventory.manage', 'สต๊อกและนำเข้าข้อมูล'),
   ('orders.manage', 'คำสั่งซื้อและการส่งมอบ'),
   ('payments.manage', 'ชำระเงิน ตรวจสลิป คืนเงิน'),
+  ('wallet.manage', 'จัดการเติมเงินและยอดกระเป๋า'),
   ('customers.read', 'ดูข้อมูลสมาชิก'),
   ('customers.manage', 'จัดการสมาชิก: แก้ข้อมูล รหัสผ่าน ระงับบัญชี ยอดเงิน'),
   ('memberships.manage', 'สมาชิก VIP'),
@@ -24,15 +26,24 @@ insert into public.permissions (code, description) values
   ('reports.financial', 'รายงานต้นทุนและกำไร'),
   ('staff.manage', 'พนักงานและสิทธิ์'),
   ('audit.read', 'ประวัติการดำเนินการ'),
-  ('settings.manage', 'ตั้งค่าหน้าร้านและระบบ');
+  ('settings.manage', 'ตั้งค่าหน้าร้านและระบบ')
+on conflict (code) do nothing;
 
 insert into public.role_permissions (role_code, permission_code)
-select 'super_admin', code from public.permissions;
+select 'super_admin', code from public.permissions
+on conflict do nothing;
 insert into public.role_permissions (role_code, permission_code)
-select 'admin', code from public.permissions where code not in ('staff.manage', 'audit.read');
+select 'admin', code from public.permissions where code not in ('staff.manage', 'audit.read')
+on conflict do nothing;
+insert into public.role_permissions (role_code, permission_code)
+select 'secretary', code from public.permissions where code in (
+  'orders.manage', 'customers.read', 'support.manage', 'products.manage',
+  'inventory.manage', 'wallet.manage', 'reports.read'
+) on conflict do nothing;
 insert into public.role_permissions (role_code, permission_code) values
   ('staff', 'orders.manage'), ('staff', 'inventory.manage'), ('staff', 'support.manage'),
-  ('staff', 'reviews.moderate'), ('staff', 'customers.read'), ('staff', 'reports.read');
+  ('staff', 'reviews.moderate'), ('staff', 'customers.read'), ('staff', 'reports.read')
+on conflict do nothing;
 
 insert into public.store_settings (key, value, is_public) values
   ('store', '{"name": "varinzxify", "tagline": "แอปพรีเมียมครบ จบในร้านเดียว", "logo_path": null, "favicon_path": null}', true),

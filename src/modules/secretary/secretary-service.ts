@@ -59,7 +59,10 @@ function backOffice(actor: Actor | null) {
   const a = requireActor(actor);
   if (
     a.mfaRequired ||
-    !a.roles.some((role) => role === 'super_admin' || role === 'admin')
+    !a.roles.some(
+      (role) =>
+        role === 'super_admin' || role === 'admin' || role === 'secretary',
+    )
   )
     throw errors.forbidden();
   return a;

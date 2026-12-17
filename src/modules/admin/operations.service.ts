@@ -713,12 +713,12 @@ export const opsService = {
   async grantRoleByCode(
     actor: Actor | null,
     customerCode: string,
-    role: 'admin' | 'staff',
+    role: 'admin' | 'secretary' | 'staff',
     grant: boolean,
   ) {
     const a = requirePermission(actor, 'staff.manage');
     if (grant && role === 'staff')
-      throw errors.badRequest('กำหนดสิทธิ์หลังบ้านด้วยบทบาท Admin');
+      throw errors.badRequest('กำหนดสิทธิ์หลังบ้านด้วยบทบาท Admin หรือเลขา');
     const { data } = await db()
       .from('profiles')
       .select('id')
@@ -764,7 +764,7 @@ export const opsService = {
     grant: boolean,
   ) {
     requirePermission(actor, 'staff.manage');
-    const r = z.literal('admin').parse(role);
+    const r = z.enum(['admin', 'secretary']).parse(role);
     if (permission === 'staff.manage')
       throw errors.badRequest('เฉพาะ Super Admin ที่จัดการสิทธิ์หลังบ้านได้');
     if (grant)

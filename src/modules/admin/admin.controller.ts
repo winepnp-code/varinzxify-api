@@ -66,6 +66,13 @@ r.get('/worklist/counts', async (c) => worklistService.counts(await c.actor()));
 r.get('/dashboard', async (c) =>
   adminService.dashboard(await c.actor(), c.query.day || undefined),
 );
+r.get('/dashboard/summary', async (c) =>
+  adminService.dashboardSummary(await c.actor()),
+);
+r.get('/dashboard/balances', async (c) =>
+  adminService.balanceHolders(await c.actor(), c.query),
+  { paged: true },
+);
 r.get('/sales-series', async (c) =>
   adminService.salesSeries(
     await c.actor(),
@@ -429,7 +436,7 @@ r.post('/staff', async (c) => {
   return opsService.grantRoleByCode(
     await c.actor(),
     str(b.customer_code),
-    oneOf(b.role, ['admin', 'staff'] as const),
+    oneOf(b.role, ['admin', 'secretary', 'staff'] as const),
     b.grant !== false,
   );
 });
