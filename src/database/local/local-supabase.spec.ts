@@ -1680,6 +1680,25 @@ describe('local supabase', () => {
     }
   }, 60_000);
 
+  it('product list puts sold-out products last (still listed)', async () => {
+    const { productRepository } = await import('../../modules/products/product.repository');
+    const { productListQuery } = await import('../../modules/products/dtos/product.dto');
+    const query = productListQuery.parse({ sort: 'popular', pageSize: 50 });
+    const before = (await productRepository.list(query)).items;
+    expect(before.length).toBeGreaterThan(1);
+    const first = before[0]!;
+    const db = await localDb();
+    await db.query(`update public.products set status = 'out_of_stock' where id = $1`, [first.id]);
+    try {
+      const after = (await productRepository.list(query)).items;
+      // สินค้าหมดยังแสดง แต่อยู่ท้ายรายการ
+      expect(after.map((i) => i.id)).toContain(first.id);
+      expect(after.at(-1)!.id).toBe(first.id);
+    } finally {
+      await db.query(`update public.products set status = 'active' where id = $1`, [first.id]);
+    }
+  });
+
   it('GET endpoints with params resolve against seeded rows', async () => {
     const products = await call('GET', '/products');
     const list = products.body!.data as { slug: string; id: string }[];

@@ -118,6 +118,8 @@ export const productRepository = {
       })
       .in('status', ['active', 'out_of_stock'])
       .eq('cat.active', true)
+      // สินค้าหมด (out_of_stock) ไว้ท้ายทุกหน้า: active < out_of_stock ตามตัวอักษร
+      .order('status', { ascending: true })
       .order(order.column, { ascending: order.ascending })
       .order('sort', { ascending: true })
       .range(...rangeOf(query));
@@ -157,6 +159,9 @@ export const productRepository = {
       items.sort(
         (a, b) => (b.from_price_satang ?? 0) - (a.from_price_satang ?? 0),
       );
+    // สต๊อกนับได้แล้วเหลือ 0 ก็ถือว่าหมด ไปไว้ท้ายหน้านี้ (ลำดับอื่นคงเดิม)
+    const out = (i: ProductListItem) => i.status === 'out_of_stock' || i.stock_total === 0;
+    items = [...items.filter((i) => !out(i)), ...items.filter(out)];
     return { items, total: count ?? items.length };
   },
 
