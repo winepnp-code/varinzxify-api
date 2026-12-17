@@ -694,6 +694,46 @@ export const opsService = {
     };
   },
 
+  /**
+   * แถบสรุปยอดขาย 4 ช่องบนหน้ารายงาน (/admin/reports → GET /admin/reports/periods)
+   * วันนี้ / สัปดาห์นี้ (เริ่มวันจันทร์ เหมือน Dashboard) / เดือนนี้ / สะสมทั้งหมด ตามเวลาไทย
+   * ใช้ report_sales_daily ตัวเดียวกับรายงาน (นับเฉพาะออเดอร์ที่ชำระแล้ว ไม่รวมทดสอบ) เรียกครั้งเดียวตั้งแต่วันแรกของร้าน
+   */
+  async salesPeriods(actor: Actor | null) {
+    requirePermission(actor, 'reports.read');
+    const today = new Date().toLocaleDateString('sv-SE', {
+      timeZone: 'Asia/Bangkok',
+    });
+    const noon = new Date(`${today}T12:00:00Z`);
+    // ถอยไปวันจันทร์ของสัปดาห์นี้ (getUTCDay: อาทิตย์ = 0)
+    noon.setUTCDate(noon.getUTCDate() - ((noon.getUTCDay() + 6) % 7));
+    const weekStart = noon.toISOString().slice(0, 10);
+    const monthStart = `${today.slice(0, 8)}01`;
+    const rows = unwrap(
+      await db().rpc('report_sales_daily', {
+        p_from: '2000-01-01',
+        p_to: today,
+      }),
+    ) as { day: string; orders: number; sales_satang: number }[];
+    const sum = (from: string) =>
+      rows
+        .filter((r) => r.day.slice(0, 10) >= from)
+        .reduce(
+          (a, r) => ({
+            sales_satang: a.sales_satang + Number(r.sales_satang),
+            orders: a.orders + Number(r.orders),
+          }),
+          { sales_satang: 0, orders: 0 },
+        );
+    return {
+      today: { from: today, ...sum(today) },
+      week: { from: weekStart, ...sum(weekStart) },
+      month: { from: monthStart, ...sum(monthStart) },
+      total: { from: rows[0]?.day.slice(0, 10) ?? today, ...sum('0000') },
+      to: today,
+    };
+  },
+
   /* ------------------------------ พนักงานและสิทธิ์ */
   async staffList(actor: Actor | null) {
     requirePermission(actor, 'staff.manage');

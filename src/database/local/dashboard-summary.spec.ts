@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { Actor, Permission } from '../../common/guards/actor.guard';
 import { adminService } from '../../modules/admin/admin.service';
+import { opsService } from '../../modules/admin/operations.service';
 import { useMemoryDb } from './local-database';
 
 const actor = (...permissions: Permission[]): Actor => ({
@@ -125,5 +126,32 @@ describe('รายงาน Dashboard', () => {
       page: 2,
     });
     expect(next.items[0]).toMatchObject({ id: first, balance_satang: 31509 });
+  });
+
+  // แถบยอดขาย 4 ช่องบนหน้ารายงาน → opsService.salesPeriods (/admin/reports/periods)
+  it('สรุปยอดขายวันนี้/สัปดาห์/เดือน/สะสม นับเฉพาะออเดอร์ที่ชำระแล้วและไม่ใช่ออเดอร์ทดสอบ', async () => {
+    await expect(opsService.salesPeriods(null)).rejects.toThrow();
+    await expect(
+      opsService.salesPeriods(actor('customers.read')),
+    ).rejects.toThrow();
+    const before = await opsService.salesPeriods(admin);
+    await database.exec(`
+      insert into public.orders(order_no, email, subtotal_satang, amount_satang, cost_satang,
+                                payment_method, status, paid_at, is_test) values
+      ('VZX990101PERIO1','p@test.local', 2000,2000,0,'wallet','delivered', now(), false),
+      ('VZX990101PERIO2','p@test.local', 700,700,0,'wallet','paid','2020-01-02 10:00+07', false),
+      ('VZX990101PERIO3','p@test.local', 9900,9900,0,'wallet','delivered', now(), true),
+      ('VZX990101PERIO4','p@test.local', 5000,5000,0,'wallet','refunded', now(), false);
+    `);
+    const after = await opsService.salesPeriods(admin);
+    expect(after.today.sales_satang).toBe(before.today.sales_satang + 2000);
+    expect(after.today.orders).toBe(before.today.orders + 1);
+    expect(after.week.sales_satang).toBe(before.week.sales_satang + 2000);
+    expect(after.month.sales_satang).toBe(before.month.sales_satang + 2000);
+    expect(after.total.sales_satang).toBe(before.total.sales_satang + 2700);
+    expect(after.total.from).toBe('2020-01-02');
+    expect(after.today.from).toBe(after.to);
+    expect(after.week.from <= after.today.from).toBe(true);
+    expect(after.month.from).toBe(`${after.to.slice(0, 8)}01`);
   });
 });

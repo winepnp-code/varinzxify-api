@@ -90,6 +90,10 @@ r.get('/sales-mix', async (c) =>
 r.get('/reports', async (c) =>
   opsService.salesReport(await c.actor(), c.query),
 );
+// แถบสรุปยอดขาย วันนี้/สัปดาห์/เดือน/สะสม (หน้า /admin/reports) → opsService.salesPeriods
+r.get('/reports/periods', async (c) =>
+  opsService.salesPeriods(await c.actor()),
+);
 r.get(
   '/audit-logs',
   async (c) => adminService.auditLogs(await c.actor(), c.query),
