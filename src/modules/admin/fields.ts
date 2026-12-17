@@ -28,4 +28,4 @@ export interface ResourceField {
 }
 
 /** โฟลเดอร์ใน bucket product-images ที่หลังบ้านอัปโหลดรูปได้ (ไม่รวมรูปสินค้า ซึ่งแยกตาม product id) */
-export type UploadKind = 'branding' | 'banner';
+export type UploadKind = 'branding' | 'banner' | 'library';

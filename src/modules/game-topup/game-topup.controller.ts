@@ -68,6 +68,8 @@ r.post(
   async (c) => gameTopupService.importGame(await c.actor(), await c.body()),
   { rate: 'write' },
 );
+r.post('/admin/game-topup/import-batch', async c =>
+  gameTopupService.importBatch(await c.actor(),await c.body()), {rate:'write'});
 r.get('/admin/game-topup/pricing', async (c) =>
   gameTopupService.pricing(await c.actor()),
 );

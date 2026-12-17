@@ -63,6 +63,8 @@ type Variant = {
   duration_days: number | null;
   delivery_mode: string;
   sale_type: string;
+  lead_days_min: number | null;
+  lead_days_max: number | null;
   renewable: boolean;
   reseller_price_satang: number | null;
   reseller_quota: number | null;
@@ -79,7 +81,7 @@ type Rule = {
 };
 
 const VARIANT_COLUMNS =
-  'id, name, product_id, form_template_id, rule_set_ids, expiry_mode, claim_days, claim_replacement_limit, duration_days, delivery_mode, sale_type, renewable, reseller_price_satang, reseller_quota, reseller_quota_period, provider_connector_id';
+  'id, name, product_id, form_template_id, rule_set_ids, expiry_mode, claim_days, claim_replacement_limit, duration_days, delivery_mode, sale_type, lead_days_min, lead_days_max, renewable, reseller_price_satang, reseller_quota, reseller_quota_period, provider_connector_id';
 
 async function variantById(id: string) {
   return unwrap(
@@ -281,6 +283,39 @@ async function placedOrRetry(userId: string, idempotencyKey: string, res: unknow
   }
   unwrap({ data: null, error });
   throw errors.badRequest();
+}
+
+/** จำนวนรายการที่จ่ายแล้วรอของ แยกตามแพ็กเกจ (DB: order_items.delivery_note = paid_no_stock) */
+async function waitingCounts(variantIds: string[]) {
+  const counts = new Map<string, number>();
+  if (!variantIds.length) return counts;
+  const { data } = await db()
+    .from('order_items')
+    .select('variant_id, order:orders!inner(status)')
+    .in('variant_id', variantIds)
+    .eq('delivery_note', 'paid_no_stock')
+    .is('delivered_at', null)
+    .eq('order.status', 'processing');
+  for (const r of (data ?? []) as { variant_id: string }[]) counts.set(r.variant_id, (counts.get(r.variant_id) ?? 0) + 1);
+  return counts;
+}
+
+/** ลำดับคิวของออเดอร์ที่รอของ (DB premium_queue_position) · ไม่ได้รอ = null */
+async function queuePosition(orderId: string) {
+  const { data } = await db()
+    .from('order_items')
+    .select('id')
+    .eq('order_id', orderId)
+    .eq('delivery_note', 'paid_no_stock')
+    .is('delivered_at', null)
+    .limit(1);
+  const item = (data ?? [])[0] as { id: string } | undefined;
+  return item ? itemQueuePosition(item.id) : null;
+}
+
+async function itemQueuePosition(itemId: string) {
+  const { data } = await db().rpc('premium_queue_position', { p_item: itemId });
+  return data == null ? null : Number(data);
 }
 
 async function ownOrder(userId: string, orderId: string) {
@@ -574,8 +609,9 @@ export const premiumService = {
     const v = await variantById(variantId);
     if (data.form_template_id && v.delivery_mode !== 'inventory')
       throw errors.unprocessable('delivery_mode', 'แพ็กเกจแบบพรีเมียมต้องใช้วิธีส่ง "สต๊อก" (inventory)');
-    if (data.form_template_id && v.sale_type !== 'instant')
-      throw errors.unprocessable('sale_type', 'แพ็กเกจแบบพรีเมียมต้องเป็นแบบ "ส่งทันที"');
+    // แอปพรีเมียมเลือกได้ พร้อมส่ง (instant) / พรีออเดอร์ (preorder) · สั่งทำยังไม่รองรับ
+    if (data.form_template_id && v.sale_type !== 'instant' && v.sale_type !== 'preorder')
+      throw errors.unprocessable('sale_type', 'แพ็กเกจแบบพรีเมียมต้องเป็นแบบ "พร้อมส่ง" หรือ "พรีออเดอร์"');
     if ((await rulesFor(data.rule_set_ids)).length !== new Set(data.rule_set_ids).size)
       throw errors.badRequest('ชุดกฎบางรายการถูกลบหรือปิดใช้งาน กรุณาเลือกใหม่');
     unwrap(
@@ -932,9 +968,10 @@ export const premiumService = {
       .not('form_template_id', 'is', null);
     const variants = (data ?? []) as unknown as Variant[];
     if (!variants.length) return [];
-    const [{ data: stock }, direct] = await Promise.all([
+    const [{ data: stock }, direct, waiting] = await Promise.all([
       db().rpc('public_variant_stock', { p_product: productId }),
       directMethods(),
+      waitingCounts(variants.map((v) => v.id)),
     ]);
     return Promise.all(
       variants.map(async (v) => {
@@ -942,10 +979,18 @@ export const premiumService = {
         const rules = await rulesFor(v.rule_set_ids);
         return {
           variant_id: v.id,
+          // หน้าร้านใช้ดึงยอดคงเหลือสดซ้ำ (premium-buy.tsx)
+          product_id: v.product_id,
           available: v.provider_connector_id
             ? null
             : (((stock ?? []) as { variant_id: string; available: number }[]).find((s) => s.variant_id === v.id)
                 ?.available ?? 0),
+          // พร้อมส่ง (instant) = ของหมดกดซื้อไม่ได้ · พรีออเดอร์ (preorder) = จ่ายเต็มแล้วรอคิว
+          sale_type: (v.sale_type === 'preorder' ? 'preorder' : 'instant') as 'instant' | 'preorder',
+          lead_days_min: v.lead_days_min,
+          lead_days_max: v.lead_days_max,
+          // คิวที่จ่ายแล้วรอของ (หน้าสินค้าแสดง "มีคิวรอ N")
+          waiting: waiting.get(v.id) ?? 0,
           expiry_mode: v.expiry_mode,
           duration_days: v.duration_days,
           claim_days: v.claim_days,
@@ -1021,7 +1066,15 @@ export const premiumService = {
       // ล้มเหลวไม่กระทบเงิน/สต๊อก ลูกค้ายังรับสินค้าผ่านเว็บได้ (premium.outbox.ts)
       await runOrderJobs(order.id);
     }
-    return { order_id: order.id, order_no: order.order_no, status: order.status, amount_satang: order.amount_satang, existing: result.existing };
+    return {
+      order_id: order.id,
+      order_no: order.order_no,
+      status: order.status,
+      amount_satang: order.amount_satang,
+      existing: result.existing,
+      // พรีออเดอร์ที่ยังไม่มีของ → คิวที่เท่าไร (ส่งของแล้ว = null)
+      queue_position: await queuePosition(order.id),
+    };
   },
 
   /**
@@ -1515,6 +1568,9 @@ export const premiumService = {
             order_item_id: it.id,
             // รอส่ง: paid_no_stock (จ่ายตรงแล้วของไม่พอ) · provider_pending (รอผู้ให้บริการ) · refunded (คืนเงินแล้ว)
             waiting: it.delivered_at ? null : (it.delivery_note as 'paid_no_stock' | 'provider_pending' | 'refunded' | null),
+            // พรีออเดอร์/รอของ: คิวที่เท่าไร (1 = คนถัดไปที่จะได้)
+            queue_position:
+              !it.delivered_at && it.delivery_note === 'paid_no_stock' ? await itemQueuePosition(it.id) : null,
             // รายการต่ออายุ: จอไหน ถึงวันไหน (ข้อมูลรับสินค้าอยู่ที่ออเดอร์เดิม)
             renewal: it.renews_unit_id ? { slot: it.snapshot.renew_slot ?? null, until: it.snapshot.renew_until ?? null } : null,
             // ซื้อซ้ำ → หน้าสินค้า (สินค้ายังเปิดขาย)

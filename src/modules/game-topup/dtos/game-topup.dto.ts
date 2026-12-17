@@ -22,8 +22,8 @@ export const gameTopupImportInput = z.object({
   category_id: z.uuid().optional(), // ต้องมีเมื่อนำเข้าครั้งแรก
   // ส่ง = ตั้งกำไร % เฉพาะค่ายนี้ (บันทึกเป็นกฎรายค่ายใน topup_pricing) · ไม่ส่ง = ใช้กฎของประเภท
   markup_percent: z.number().min(0).max(300).optional(),
-  // ค่ายที่มีเกิน 30 แพ็กเกจ (เช่น TRMV 101 ยอด): เลือกยอดที่จะขาย (บาท) · ไม่ส่ง = 30 ยอดแรก (ราคาต่ำสุดก่อน)
-  amounts: z.array(z.number().positive()).min(1).max(30).optional(),
+  // ไม่ระบุยอด = นำเข้าทุกแพ็กเกจที่ผู้ให้บริการส่งมา
+  amounts: z.array(z.number().positive()).min(1).max(1000).optional(),
   status: z.enum(['draft', 'active']).default('draft'),
 });
 

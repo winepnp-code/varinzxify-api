@@ -7,7 +7,7 @@ export const categoryRepository = {
   async listActive(): Promise<CategoryWithCount[]> {
     const { data, error } = await db()
       .from('categories')
-      .select('id, slug, name, kind, icon, sort, products(count)')
+      .select('id, slug, name, kind, icon, image_path, sort, products(count)')
       .eq('active', true)
       .eq('products.status', 'active')
       .order('sort');

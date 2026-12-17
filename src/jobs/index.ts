@@ -1,3 +1,4 @@
+import { rentalCycle } from '../modules/rental/billing';
 import { logger } from '../common/logger/logger';
 import { env } from '../config/env.validation';
 import { db } from '../database/supabase.service';
@@ -27,6 +28,7 @@ import { scanRestockedVariants } from '../modules/site-updates';
  * ทุก job ทำซ้ำได้อย่างปลอดภัย (idempotent) และมี timeout ของ function กำกับ
  */
 export const jobs = {
+  'rental-cycle': rentalCycle,
   'discord-gift-catalog': syncDiscordGiftCatalog,
   'discord-gift-delivery': workDiscordGifts,
   'wallet-credit': runCreditWorker,

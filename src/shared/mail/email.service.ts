@@ -326,3 +326,68 @@ export async function sendPremiumReport(input: {
     'รายงาน',
   );
 }
+
+/** ชนิดอีเมลบัญชีที่ API ส่งเอง (users/auth-email.ts) แทนตัวส่งของ Supabase ที่จำกัดจำนวนต่อชั่วโมง */
+export type AuthEmailKind = 'confirm' | 'recovery' | 'exists' | 'invite';
+
+const AUTH_EMAIL: Record<AuthEmailKind, { subject: string; title: string; body: string; button: string }> = {
+  invite: {
+    subject: 'คำเชิญเจ้าของร้าน VARINZXIFY',
+    title: 'เปิดใช้งานบัญชีเจ้าของร้าน',
+    body: 'ใช้ลิงก์นี้ครั้งเดียวเพื่อตั้งรหัสผ่านและเปิดการยืนยันสองขั้นตอน เก็บลิงก์ไว้เป็นความลับ',
+    button: 'รับคำเชิญ',
+  },
+  confirm: {
+    subject: 'ยืนยันอีเมลเพื่อเปิดใช้งานบัญชี',
+    title: 'ยินดีต้อนรับค่ะ',
+    body: 'กดปุ่มด้านล่างเพื่อยืนยันอีเมลและเข้าสู่ระบบ ลิงก์ใช้ได้ 1 ครั้งภายใน 24 ชั่วโมง',
+    button: 'ยืนยันอีเมล',
+  },
+  recovery: {
+    subject: 'ตั้งรหัสผ่านใหม่',
+    title: 'ขอตั้งรหัสผ่านใหม่',
+    body: 'กดปุ่มด้านล่างเพื่อตั้งรหัสผ่านใหม่ ลิงก์ใช้ได้ 1 ครั้งภายใน 1 ชั่วโมง',
+    button: 'ตั้งรหัสผ่านใหม่',
+  },
+  exists: {
+    subject: 'อีเมลนี้มีบัญชีอยู่แล้ว',
+    title: 'คุณมีบัญชีอยู่แล้ว',
+    body: 'มีคนพยายามสมัครด้วยอีเมลนี้ แต่อีเมลนี้มีบัญชีอยู่แล้ว เข้าสู่ระบบได้เลย หรือถ้าลืมรหัสผ่านให้กด "ลืมรหัสผ่าน" ที่หน้าเข้าสู่ระบบ',
+    button: 'ไปหน้าเข้าสู่ระบบ',
+  },
+};
+
+export async function sendRentalReminder(
+  to: string, slug: string, due: string, amount: number, key: string,
+) {
+  const date = new Date(due).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' });
+  return deliver({
+    to,
+    subject: 'แจ้งต่ออายุร้าน ' + slug + '.vizmi.xyz',
+    html: `<p>ค่าเช่าร้าน ${escapeHtml(slug)}.vizmi.xyz จำนวน ${(amount / 100).toFixed(2)} บาท ครบกำหนด ${date} น. ตามเวลาไทย</p>
+      <p>หลังครบกำหนด 3 วัน ระบบจะพักรับคำสั่งซื้อใหม่จนกว่าจะต่ออายุ</p>
+      <a href="https://rent.vizmi.xyz/rent">ตรวจบิลและต่ออายุ</a>`,
+  }, 'rental/' + key, 'แจ้งต่ออายุ');
+}
+
+/**
+ * อีเมลยืนยันสมัคร / ตั้งรหัสใหม่ / แจ้งว่ามีบัญชีแล้ว — ผ่าน deliver() (Resend หรือ SMTP ของร้าน)
+ * ส่งไม่ผ่าน = โยนข้อผิดพลาดให้ผู้เรียกแจ้งลูกค้า · ยังไม่ตั้งค่าอีเมล = คืน false
+ */
+export async function sendAuthEmail(input: { to: string; kind: AuthEmailKind; link: string }) {
+  const t = AUTH_EMAIL[input.kind];
+  return deliver(
+    {
+      to: input.to,
+      subject: t.subject,
+      html: `<div style="font-family:Prompt,Arial,sans-serif;color:#3f2a37;max-width:480px;margin:auto">
+      <h2 style="font-weight:500">${t.title}</h2>
+      <p>${t.body}</p>
+      <p style="margin:24px 0"><a href="${escapeHtml(input.link)}" style="background:#b83e78;color:#fff;padding:12px 22px;border-radius:999px;text-decoration:none">${t.button}</a></p>
+      <p style="font-size:12px;color:#8a7682">ถ้าคุณไม่ได้ทำรายการนี้ ไม่ต้องทำอะไร อีเมลนี้จะไม่มีผลกับบัญชีของคุณ</p>
+    </div>`,
+    },
+    `auth/${input.kind}/${Date.now()}/${Math.random().toString(36).slice(2, 8)}`,
+    'อีเมลบัญชี',
+  );
+}

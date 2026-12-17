@@ -94,6 +94,13 @@ create table if not exists auth.local_credentials (
   user_id uuid primary key references auth.users (id) on delete cascade,
   password_hash text not null
 );
+-- ลิงก์ยืนยันอีเมล/รีเซ็ตรหัสที่ API สร้างเอง (gotrue.ts admin/generate_link → verify)
+create table if not exists auth.local_link_tokens (
+  token_hash text primary key,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  type text not null,
+  expires_at timestamptz not null
+);
 create or replace function auth.uid() returns uuid language sql stable as
   $f$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $f$;
 create or replace function auth.role() returns text language sql stable as

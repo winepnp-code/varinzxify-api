@@ -11,6 +11,7 @@ import { db } from '../../database/supabase.service';
 import { invalidate } from '../../shared/cache/cache';
 import { worklistService } from '../admin/worklist.service';
 import { settingsService } from '../settings';
+import { storeGuide, voice } from './store-guide';
 
 import { askProvider, type Provider, providers, providerStatus } from './secretary-provider';
 import { aiUsageToday, releaseAiQuota, takeAiQuota } from './secretary-quota';
@@ -51,7 +52,8 @@ function aiReady(config: SecretaryConfig): config is SecretaryConfig & { provide
 }
 const messageSchema = z.object({
   message: z.string().trim().min(1).max(1000),
-  previous: z.array(z.string().trim().max(1000)).max(4).default([]),
+  previous: z.array(z.string().trim().max(1000)).max(6).default([]),
+  persona: z.string().max(32).default('duckscarf'),
   allowAi: z.boolean().default(false),
 });
 
@@ -255,9 +257,32 @@ export const secretaryService = {
     return salesSummary(a, period);
   },
 
+  /** ผู้เยี่ยมชมใช้ข้อมูลสาธารณะเท่านั้น สมาชิกเปิดใช้โมเดลตามโควตาร้านได้ */
+  async storefront(actor: Actor | null, input: unknown) {
+    const parsed = messageSchema.parse(input);
+    const config = await getSettings();
+    if (!config.customer_enabled) throw errors.forbidden();
+    const response = await storeGuide(parsed.message, parsed.previous);
+    if (response) return response;
+    const settings = await settingsService.getPublic();
+    if (settings.features?.faq !== false) {
+      const { faqs } = await settingsService.getContent();
+      const faq = relevantFaqs(parsed.message, faqs)[0];
+      if (faq) return { answer: faq.answer, links: [{ label: 'คำถามที่พบบ่อย', href: '/faq' }] };
+    }
+    const entry = guide.find(row => row.keywords.some(word => parsed.message.includes(word)));
+    if (entry) return { answer: entry.answer, links: [] };
+    if (actor && parsed.allowAi && config.customer_ai && aiReady(config)) {
+      const reply = await secretaryService.chat(actor, parsed, false);
+      return { answer: reply.answer, links: [] };
+    }
+    return { answer: 'สนใจสินค้าแบบไหนคะ บอกชื่อแอป หรือพิมพ์ว่า “แนะนำสินค้า” ได้เลยค่ะ',
+      links: settings.features?.support === false ? [] : [{ label: 'ให้ทีมงานช่วย', href: '/support' }] };
+  },
+
   async chat(actor: Actor | null, input: unknown, admin: boolean) {
     const a = admin ? backOffice(actor) : requireActor(actor);
-    const { message, previous, allowAi } = messageSchema.parse(input);
+    const { message, previous, allowAi, persona } = messageSchema.parse(input);
     const config = await getSettings();
     if (!admin && !config.customer_enabled) throw errors.forbidden();
     const request = admin && storeRequest(message);
@@ -319,7 +344,7 @@ export const secretaryService = {
     });
     const generated = await askProvider(
       config.provider,
-      admin ? instructions + reportInstruction : instructions,
+      admin ? instructions + reportInstruction : instructions + ' พูดสุภาพแบบเพื่อน บุคลิก' + voice(persona),
       material,
     ).catch(() => null);
     if (!generated) {

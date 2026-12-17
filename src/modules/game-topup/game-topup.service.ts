@@ -12,6 +12,7 @@ import {
   requirePermission,
 } from '../../common/guards/actor.guard';
 import { rateLimit } from '../../common/guards/rate-limit.guard';
+import { z } from 'zod';
 import { errors, unwrap } from '../../common/http/http';
 import { logger } from '../../common/logger/logger';
 import { db } from '../../database/supabase.service';
@@ -181,6 +182,7 @@ export const gameTopupService = {
         .sort((a, b) => a.sort - b.sort)
         .map((v) => ({
           variant_id: v.id,
+          face_satang: Math.round(Number(parseWepaySku(v.provider_sku)?.amount) * 100),
           name: v.name,
           price_satang: v.sale_price_satang,
           original_price_satang: v.original_price_satang,
@@ -391,7 +393,7 @@ export const gameTopupService = {
           discount,
           ruleFor(rules, type, g.company_id),
         ),
-        // เกิน 30 แพ็กเกจ → หน้าเว็บให้เลือกยอดที่จะขาย (สินค้า 1 ชิ้นมีได้ไม่เกิน 30 แบบ)
+        // แคตตาล็อกใหญ่เลือกยอดขายเองได้
         amounts:
           g.packages.length > 30
             ? g.packages.map((p) => ({ price: p.price, label: p.label }))
@@ -402,6 +404,26 @@ export const gameTopupService = {
   },
 
   /** POST /admin/game-topup/import — สร้าง/อัปเดตสินค้าจากข้อมูล wePAY (ราคาตามกฎกำไร topup-pricing.ts) */
+  /** นำเข้าทีละชุด ปัญหารายค่ายไม่ยกเลิกงานของค่ายอื่น */
+  async importBatch(actor:Actor|null,input:unknown) {
+    requirePermission(actor,'products.manage');
+    const params = gameTopupImportInput.pick({type:true,category_id:true,status:true}).extend({
+      companies:z.array(z.string().min(1).max(60)).min(1).max(8)
+    }).parse(input);
+    const ready=params.status==='active' && await gameTopupLive() &&
+      !!publicApiUrl()?.startsWith('https://') && await wepay.balance().then(b=>b.available>0).catch(()=>false);
+    const results: {company:string;status:string;packages:number}[]=[];
+    for(const company of new Set(params.companies)) {
+      try {
+        const saved=await gameTopupService.importGame(actor,{...params,company_id:company,status:ready?'active':'draft'});
+        results.push({company,status:saved.status,packages:saved.packages});
+      }catch {
+        results.push({company,status:'failed',packages:0});
+      }
+    }
+    return results;
+  },
+
   async importGame(actor: Actor | null, input: unknown) {
     const a = requirePermission(actor, 'products.manage');
     const data = gameTopupImportInput.parse(input);
@@ -456,13 +478,18 @@ export const gameTopupService = {
     const categoryId = existing?.category_id ?? data.category_id;
     if (!categoryId) throw errors.badRequest('กรุณาเลือกหมวดหมู่สำหรับสินค้านี้');
 
-    // สินค้า 1 ชิ้นมีได้ไม่เกิน 30 แพ็กเกจ: เลือกยอดเอง (amounts) หรือ 30 ยอดแรกตามราคา
+    // รักษาราคาที่ผู้ดูแลปรับเองเมื่อซิงก์รายการและต้นทุนใหม่
+    const oldPrices = existing ? unwrap(await db().from('product_variants')
+      .select('code,sale_price_satang,wepay_synced_satang').eq('product_id',existing.id)) as
+      {code:string;sale_price_satang:number;wepay_synced_satang:number|null}[] : [];
+    const manual = new Map(oldPrices.filter(v=>v.wepay_synced_satang!=null && v.wepay_synced_satang!==v.sale_price_satang).map(v=>[v.code,v]));
+    const syncPrices=new Map<string,number>();
     const sorted = [...game.packages].sort((x, y) => x.price - y.price);
     const picked = data.amounts
       ? sorted.filter((p) =>
           data.amounts!.some((amt) => Math.abs(amt - p.price) < 0.001),
         )
-      : sorted.slice(0, 30);
+      : sorted;
     // ยอดเดียวกันซ้ำ (แพ็กเสริมคนละแบบราคาเท่ากัน) → เก็บตัวแรก เพราะ wePAY แยกแพ็กเกจด้วยราคา
     const unique = picked.filter(
       (p, i) => picked.findIndex((q) => q.price === p.price) === i,
@@ -471,16 +498,20 @@ export const gameTopupService = {
     const server = needsServer(game);
     const variants = unique.map((p, i) => {
       const price = salePrice(p.price, discount, rule);
+      const code=wepayVariantCode(game.company_id,p.price,type);
+      const override=manual.get(code);
+      const sell=override?.sale_price_satang??price.sale_satang;
+      syncPrices.set(code,override?.wepay_synced_satang??price.sale_satang);
       return {
-        code: wepayVariantCode(game.company_id, p.price, type),
+        code,
         name: p.label.slice(0, 80),
-        sale_price_satang: price.sale_satang,
+        sale_price_satang: sell,
         cost_price_satang: price.cost_satang,
         delivery_mode: 'provider' as const,
         provider_sku: wepaySku(game.company_id, p.price, type),
         provider_requires_server: server,
         renewable: false,
-        active: p.available,
+        active: p.available && sell >= price.cost_satang && sell>0,
         sort: i,
       };
     });
@@ -493,6 +524,7 @@ export const gameTopupService = {
         0,
         80,
       );
+    const status=existing?.status ?? (variants.some(v=>v.active) ? data.status : 'draft');
     const saved = await productService.upsert(
       actor,
       {
@@ -502,10 +534,11 @@ export const gameTopupService = {
         short_description: existing?.short_description ?? SHORT_DESC[type],
         kind: meta.kind,
         requires_uid: type !== 'cashcard',
-        status: existing?.status ?? data.status,
+        status,
         variants,
       },
       existing?.id,
+      syncPrices,
     );
     // แพ็กเกจที่ไม่อยู่ในรายการนี้แล้ว → ปิด (ไม่ลบ เพราะคำสั่งซื้อเก่าอ้างถึง)
     const codes = new Set(variants.map((v) => v.code));
@@ -550,6 +583,7 @@ export const gameTopupService = {
     return {
       product_id: saved.id,
       slug,
+      status,
       packages: variants.length,
       skipped: game.packages.length - variants.length,
       disabled: stale.length,

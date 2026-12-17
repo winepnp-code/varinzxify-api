@@ -12,6 +12,7 @@ import { settingsService } from '../settings';
 import { supportService } from '../support';
 import { memberService, userService } from '../users';
 import { walletService } from '../wallet';
+import { mediaService } from './media';
 
 import { adminService } from './admin.service';
 import { crudService } from './crud.service';
@@ -113,6 +114,9 @@ r.get('/export/:resource', async (c) => {
 });
 
 /* ---------- customers ---------- */
+r.get('/media',async c=>mediaService.list(await c.actor(),c.query));
+r.post('/media',async c=>mediaService.save(await c.actor(),await c.body()));
+r.patch('/media',async c=>mediaService.organize(await c.actor(),await c.body()));
 r.get('/customers', async (c) => userService.search(await c.actor(), c.query), {
   paged: true,
 });

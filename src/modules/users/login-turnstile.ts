@@ -1,9 +1,16 @@
 import { AppError } from '../../common/http/http';
 import { env } from '../../config/env.validation';
 
-// การล็อกอินด้วยชื่อผู้ใช้ใช้ service role ที่ Supabase ยกเว้น CAPTCHA
-// จึงตรวจ token ที่นี่ก่อนค้นหาบัญชี ส่วนอีเมลให้ Supabase Auth ตรวจโดยตรง
-export async function verifyUsernameLogin(token?: string) {
+/** ชื่อ action ต้องตรงกับ useTurnstile() ฝั่งหน้าเว็บ (varinzxify-client/src/components/features/auth/turnstile.tsx) */
+export type TurnstileAction = 'login' | 'register' | 'recover';
+
+// งานที่ API ทำด้วย service role (Supabase ยกเว้น CAPTCHA ให้) ต้องตรวจ token ที่นี่เอง:
+//   ล็อกอินด้วยชื่อผู้ใช้ · สมัครสมาชิกและลืมรหัสผ่าน (auth-email.ts) · ส่วนล็อกอินด้วยอีเมลให้ Supabase Auth ตรวจโดยตรง
+// ไม่ได้ตั้ง TURNSTILE_SECRET_KEY = ไม่ตรวจ (ร้านที่ยังไม่เปิด Cloudflare)
+export async function verifyTurnstile(
+  token: string | undefined,
+  action: TurnstileAction,
+) {
   const { TURNSTILE_SECRET_KEY: secret, SITE_URL } = env();
   if (!secret) return;
 
@@ -35,7 +42,10 @@ export async function verifyUsernameLogin(token?: string) {
   if (
     result?.success !== true ||
     result.hostname !== new URL(SITE_URL).hostname ||
-    result.action !== 'login'
+    result.action !== action
   )
     throw denied();
 }
+
+export const verifyUsernameLogin = (token?: string) =>
+  verifyTurnstile(token, 'login');

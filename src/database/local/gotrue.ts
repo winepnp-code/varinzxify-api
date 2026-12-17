@@ -264,6 +264,65 @@ async function handleAdmin(
   return { status: 200, body: userJson((await userById(db, id))!) };
 }
 
+/**
+ * จำลอง admin generate_link ของ Supabase: signup (สร้างผู้ใช้ใหม่) · magiclink / recovery (ผู้ใช้ต้องมีอยู่แล้ว)
+ * คืนรูปแบบเดียวกับของจริง: ข้อมูลผู้ใช้ + action_link + hashed_token + verification_type
+ * (ของจริงเก็บสถานะ "ยังไม่ยืนยันอีเมล" ด้วย · ในเครื่องทุกบัญชีถือว่ายืนยันแล้ว)
+ */
+async function generateLink(
+  db: PGlite,
+  body: Record<string, unknown>,
+): Promise<AuthReply> {
+  const type = String(body.type ?? '');
+  const email = String(body.email ?? '')
+    .trim()
+    .toLowerCase();
+  if (!EMAIL.test(email))
+    return fail(400, 'validation_failed', 'Unable to validate email address: invalid format');
+  let u = (
+    await db.query<UserRow>(`select ${USER_COLS} from auth.users where email = $1`, [email])
+  ).rows[0];
+  if (type === 'signup') {
+    if (u)
+      return fail(422, 'email_exists', 'A user with this email address has already been registered');
+    const password = String(body.password ?? '');
+    if (password.length < 6)
+      return fail(422, 'weak_password', 'Password should be at least 6 characters.');
+    const meta = (body.data ?? {}) as Record<string, unknown>;
+    u = await db.transaction(async (tx) => {
+      const { rows } = await tx.query<UserRow>(
+        `insert into auth.users (email, raw_user_meta_data) values ($1, $2::jsonb) returning ${USER_COLS}`,
+        [email, JSON.stringify(meta)],
+      );
+      await tx.query(
+        'insert into auth.local_credentials (user_id, password_hash) values ($1, $2)',
+        [rows[0]!.id, hashPassword(password)],
+      );
+      return rows[0]!;
+    });
+  } else if (type !== 'magiclink' && type !== 'recovery') {
+    return fail(400, 'validation_failed', 'invalid link type');
+  }
+  if (!u) return fail(404, 'user_not_found', 'User with this email not found');
+  const hashed = randomBytes(24).toString('hex');
+  await db.query(
+    `insert into auth.local_link_tokens (token_hash, user_id, type, expires_at)
+     values ($1, $2, $3, now() + interval '1 hour')`,
+    [hashed, u.id, type],
+  );
+  return {
+    status: 200,
+    body: {
+      ...userJson(u),
+      action_link: `local://verify?token=${hashed}&type=${type}`,
+      email_otp: '000000',
+      hashed_token: hashed,
+      verification_type: type,
+      redirect_to: String(body.redirect_to ?? ''),
+    },
+  };
+}
+
 export async function handleAuth(
   db: PGlite,
   method: string,
@@ -281,6 +340,25 @@ export async function handleAuth(
   }
 
   const route = `${method} ${path.replace(/\/$/, '')}`;
+
+  // API สร้างลิงก์ยืนยันอีเมล/รีเซ็ตรหัสเอง (ไม่ให้ Supabase ส่งอีเมล) → users/auth-email.ts
+  if (route === 'POST admin/generate_link') {
+    if (!trusted) return fail(403, 'not_admin', 'User not allowed');
+    return generateLink(db, body);
+  }
+  // กดลิงก์ในอีเมล → หน้าเว็บ /auth/confirm เรียก verifyOtp({ token_hash, type }) → ได้ session
+  if (route === 'POST verify') {
+    const hash = String(body.token_hash ?? '');
+    const { rows } = await db.query<{ user_id: string }>(
+      `delete from auth.local_link_tokens where token_hash = $1 and type = $2 and expires_at > now() returning user_id`,
+      [hash, String(body.type ?? '')],
+    );
+    const u = rows[0] ? await userById(db, rows[0].user_id) : null;
+    if (!u)
+      return fail(403, 'otp_expired', 'Email link is invalid or has expired');
+    if (isBanned(u)) return BANNED();
+    return { status: 200, body: session(u, issuer) };
+  }
 
   if (route === 'POST signup') {
     const email = String(body.email ?? '')

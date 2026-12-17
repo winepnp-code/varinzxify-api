@@ -28,6 +28,7 @@ export interface SiteSection {
 }
 
 export interface Category {
+  image_path?: string | null;
   id: string;
   slug: string;
   name: string;

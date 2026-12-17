@@ -19,6 +19,7 @@ import { paymentController } from './modules/payments/payment.controller';
 import { productController } from './modules/products/product.controller';
 // แอปพรีเมียม: แม่แบบ/คลังกฎ/สต๊อกรายจอ/ซื้อทันที → modules/premium/README.md
 import { premiumController } from './modules/premium/premium.controller';
+import { rentalController } from './modules/rental/rental.controller';
 import { reviewController } from './modules/reviews/review.controller';
 import { rewardController } from './modules/rewards/reward.controller';
 import { secretaryController } from './modules/secretary/secretary-controller';
@@ -30,6 +31,7 @@ import { walletController } from './modules/wallet/wallet.controller';
 
 /** Every /api/v1 endpoint, one controller per module. Webhooks and cron live in src/app/api. */
 export const ROUTES = [
+  ...rentalController,
   ...appController,
   ...settingsController,
   ...siteUpdateController,

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getRedis } from '../../shared/cache/redis';
 
@@ -8,14 +8,53 @@ import { rateLimit } from './rate-limit.guard';
 
 vi.mock('../../shared/cache/redis', () => ({ getRedis: vi.fn(() => null) }));
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.resetAllMocks();
+// ตัวนับสำรองในฐานข้อมูล (rpc rate_limit_hit) — แต่ละเทสต์กำหนดผลเอง
+const rpc = vi.fn();
+vi.mock('../../database/supabase.service', () => ({ db: () => ({ rpc }) }));
+
+beforeEach(() => {
+  rpc.mockReset();
+  vi.mocked(getRedis).mockReturnValue(null);
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe('rateLimit when Redis is unavailable', () => {
-  it('fails closed for auth in production', async () => {
+  it('counts auth attempts in the database instead of blocking everyone', async () => {
     vi.stubEnv('NODE_ENV', 'production');
+    rpc.mockResolvedValue({
+      data: [{ allowed: true, hits: 2, retry_after_seconds: 50 }],
+      error: null,
+    });
+
+    await expect(rateLimit('auth', 'login:user')).resolves.toEqual({
+      ok: true,
+      remaining: 3,
+      retryAfterSeconds: 0,
+    });
+    expect(rpc).toHaveBeenCalledWith('rate_limit_hit', {
+      p_key: 'auth:login:user',
+      p_limit: 5,
+      p_window_seconds: 60,
+    });
+  });
+
+  it('blocks auth once the database counter is over the limit', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    rpc.mockResolvedValue({
+      data: [{ allowed: false, hits: 6, retry_after_seconds: 42 }],
+      error: null,
+    });
+
+    await expect(rateLimit('auth', 'login:user')).resolves.toEqual({
+      ok: false,
+      remaining: 0,
+      retryAfterSeconds: 42,
+    });
+  });
+
+  it('fails closed for auth in production when the database counter also fails', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    rpc.mockResolvedValue({ data: null, error: { message: 'down' } });
 
     await expect(rateLimit('auth', 'login:user')).resolves.toEqual({
       ok: false,
@@ -24,8 +63,9 @@ describe('rateLimit when Redis is unavailable', () => {
     });
   });
 
-  it('keeps local development usable without Redis', async () => {
+  it('keeps local development usable when both counters are unavailable', async () => {
     vi.stubEnv('NODE_ENV', 'development');
+    rpc.mockResolvedValue({ data: null, error: { message: 'down' } });
 
     await expect(rateLimit('auth', 'login:user')).resolves.toEqual({
       ok: true,
@@ -34,7 +74,7 @@ describe('rateLimit when Redis is unavailable', () => {
     });
   });
 
-  it('keeps non-auth buckets fail-open when Redis is unavailable', async () => {
+  it('keeps non-auth buckets fail-open without touching the database', async () => {
     vi.stubEnv('NODE_ENV', 'production');
 
     await expect(rateLimit('api', 'ip:127.0.0.1')).resolves.toEqual({
@@ -42,6 +82,7 @@ describe('rateLimit when Redis is unavailable', () => {
       remaining: 60,
       retryAfterSeconds: 0,
     });
+    expect(rpc).not.toHaveBeenCalled();
   });
 });
 
@@ -109,8 +150,12 @@ describe('rateLimit with Redis', () => {
     expect(redis.connect).not.toHaveBeenCalled();
   });
 
-  it('fails closed if a Redis transaction command fails', async () => {
+  it('falls back to the database counter if a Redis transaction command fails', async () => {
     vi.stubEnv('NODE_ENV', 'production');
+    rpc.mockResolvedValue({
+      data: [{ allowed: false, hits: 6, retry_after_seconds: 40 }],
+      error: null,
+    });
     const redis = mockRedis('ready');
     redis.exec.mockResolvedValueOnce(transaction(new Error('failed')));
     await expect(rateLimit('auth', 'example', 2000)).resolves.toMatchObject({

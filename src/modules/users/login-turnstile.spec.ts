@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAdminClient } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
-import { verifyUsernameLogin } from './login-turnstile';
+import { verifyTurnstile, verifyUsernameLogin } from './login-turnstile';
 import { userService } from './user.service';
 
 // ใช้คีย์สมมติและจำลอง Siteverify ทั้งหมด ไม่ติดต่อ Cloudflare หรือฐานข้อมูลจริง
@@ -109,5 +109,45 @@ describe('Turnstile สำหรับการเข้าสู่ระบบ
       secret: 'test-secret',
       response: 'fixture',
     });
+  });
+});
+
+// สมัครสมาชิก/ลืมรหัสผ่านผ่าน API (auth-email.ts) ใช้ตัวตรวจเดียวกัน แต่ action ต้องตรงหน้าที่ใช้ token
+describe('Turnstile สำหรับสมัครสมาชิกและลืมรหัสผ่าน', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', siteverify);
+    vi.stubEnv('TURNSTILE_SECRET_KEY', 'test-secret');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.resetAllMocks();
+  });
+
+  it('accepts a token issued for the same action', async () => {
+    siteverify.mockResolvedValue(
+      Response.json({ ...valid, action: 'register' }),
+    );
+    await expect(verifyTurnstile('token', 'register')).resolves.toBeUndefined();
+  });
+
+  it('rejects a token issued for another action or missing', async () => {
+    siteverify.mockResolvedValue(
+      Response.json({ ...valid, action: 'register' }),
+    );
+    await expect(verifyTurnstile('token', 'recover')).rejects.toMatchObject({
+      code: 'captcha_failed',
+    });
+    await expect(verifyTurnstile(undefined, 'register')).rejects.toMatchObject({
+      code: 'captcha_failed',
+    });
+  });
+
+  it('is skipped when the shop has not configured Turnstile', async () => {
+    vi.stubEnv('TURNSTILE_SECRET_KEY', '');
+    await expect(
+      verifyTurnstile(undefined, 'recover'),
+    ).resolves.toBeUndefined();
+    expect(siteverify).not.toHaveBeenCalled();
   });
 });

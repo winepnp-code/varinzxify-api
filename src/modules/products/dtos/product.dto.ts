@@ -74,9 +74,10 @@ export const variantInput = z
     provider_connector_id: z.uuid().nullish(),
   })
   .refine(
-    (v) => !v.form_template_id || (v.delivery_mode === 'inventory' && v.sale_type === 'instant'),
+    // แอปพรีเมียม: ส่งจากสต๊อกรายจอ ขายแบบพร้อมส่งหรือพรีออเดอร์ (สั่งทำไม่ได้)
+    (v) => !v.form_template_id || (v.delivery_mode === 'inventory' && v.sale_type !== 'made_to_order'),
     {
-      message: 'ตัวเลือกที่ใช้แม่แบบสต๊อกรายจอ ต้องส่งอัตโนมัติจากสต๊อกและขายแบบพร้อมส่ง',
+      message: 'ตัวเลือกที่ใช้แม่แบบสต๊อกรายจอ ต้องส่งอัตโนมัติจากสต๊อก และขายแบบพร้อมส่งหรือพรีออเดอร์',
       path: ['form_template_id'],
     },
   )
@@ -114,6 +115,6 @@ export const productUpsert = z.object({
   is_featured: z.boolean().default(false),
   api_enabled: z.boolean().default(false),
   sort: z.number().int().default(0),
-  variants: z.array(variantInput).min(1).max(30),
+  variants: z.array(variantInput).min(1).max(1000),
 });
 export type ProductUpsert = z.infer<typeof productUpsert>;

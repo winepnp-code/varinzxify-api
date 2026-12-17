@@ -219,7 +219,14 @@ describe('settingSchemas', () => {
       floating_desktop: true,
       floating_mobile: true,
       floating_hide: true,
+      tab_bar: 'classic',
     });
+    expect(settingSchemas.ui.parse({ tab_bar: 'glass' }).tab_bar).toBe(
+      'glass',
+    );
+    expect(settingSchemas.ui.safeParse({ tab_bar: 'neon' }).success).toBe(
+      false,
+    );
     expect(settingSchemas.ui.safeParse({ loader: 'Bad Name!' }).success).toBe(
       false,
     );

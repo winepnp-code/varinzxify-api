@@ -347,6 +347,9 @@
 | POST | `/me/username` | `{ username }` ครั้งเดียว · 409 `username_taken` / `username_locked` |
 | POST | `/me/avatar/upload` | `{ content_type }` → signed upload URL |
 | POST | `/me/password` | `{ current_password, new_password }` · 401 `wrong_password` |
+| POST | `/auth/signup` | สาธารณะ `{ email, password, username, referral_code? }` → API สร้างลิงก์ (admin.generateLink) แล้วส่งอีเมลยืนยันผ่าน Resend/SMTP ของร้านเอง (ไม่ติดเพดานอีเมลของ Supabase) · 409 `username_taken` · อีเมลมีบัญชีแล้ว = ตอบเหมือนสำเร็จแต่ส่งอีเมลแจ้งเจ้าของ · 503 `email_unavailable` ถ้ายังไม่ตั้งค่าอีเมล |
+| POST | `/auth/resend` · `/auth/password-reset` | สาธารณะ `{ email }` ตอบ `{ status: "email_sent" }` เหมือนกันทุกกรณี · จำกัด 10 ครั้ง/10 นาทีต่อ IP และ 3 ฉบับ/10 นาทีต่ออีเมล · ลิงก์ชี้ไป `/auth/confirm` ของหน้าเว็บ (verifyOtp token_hash) |
+| POST | `/me/delete` | `{ confirm: "ลบบัญชี", password? }` ลบบัญชีเอง · 401 `wrong_password` · 422 `balance_remaining` / `orders_open` / `staff_account` |
 | GET | `/me/profile/history` | 20 รายการล่าสุดของตัวเอง |
 | GET | `/users/username-available?username=` | สาธารณะ (หน้าสมัคร) จำกัดความถี่ต่อ IP |
 | GET | `/orders?kind=app\|game\|font` | แท็บประวัติสั่งซื้อ (`order_ids_by_kind()`) |
@@ -356,7 +359,9 @@
 **หน้าเว็บ**: `/register` (ช่องชื่อผู้ใช้ + เช็กว่าง) · `/account` (การ์ดโปรไฟล์ในเมนูซ้าย, ตั้งชื่อผู้ใช้ครั้งเดียว, ฟอร์มข้อมูลบัญชี, ประวัติสั่งซื้อมีแท็บ + แบ่งหน้า) · `/account/settings` "ความปลอดภัย" (รหัสผ่าน · อีเมล · 2FA · ประวัติ) · หลังบ้าน `/admin/customers/[id]` (แก้ทุกช่อง · ลบรูป · ประวัติพร้อมชื่อคนแก้)
 
 **แผนต่อไป**
-- ⬜ เข้าสู่ระบบด้วยชื่อผู้ใช้ (หา email จาก username ฝั่ง API แล้ว signIn — ระวังเปิดเผยว่ามีบัญชีไหม + จำกัดความถี่)
+- ✅ เข้าสู่ระบบด้วยชื่อผู้ใช้ (`POST /auth/login-username`) · จำกัดครั้งด้วย Redis หรือถ้าไม่มี Redis ใช้ตัวนับในฐานข้อมูล `rate_limit_hit()` (migration `20270105002200_rate_limit_fallback.sql`)
+- ✅ **ลบบัญชีเอง** (`/account/settings` การ์ดสุดท้าย): แถวโปรไฟล์ลบจริงไม่ได้ (คำสั่งซื้อ/บัญชีการเงินอ้างถึง) จึงล้างข้อมูลส่วนตัว (ชื่อ เบอร์ รูป ชื่อผู้ใช้ ข้อมูลภาษี ของที่ชอบ ประวัติแก้ไข) เปลี่ยนอีเมลเป็น `deleted-<id>@deleted.invalid` และระงับถาวร — อีเมลเดิมสมัครใหม่ได้ · ห้ามลบเมื่อมีเงินในกระเป๋า/คำสั่งซื้อค้าง/เป็นพนักงาน
+- ✅ ส่งอีเมลยืนยันอีกครั้ง (หน้าสมัครหลังส่งลิงก์ + หน้าเข้าสู่ระบบเมื่อยังไม่ยืนยัน · `resend-confirmation.tsx`)
 - ⬜ หน้าโปรไฟล์สาธารณะ `/u/<username>` (รูป + ชื่อ + รีวิวที่เขียน) — ซ่อนข้อมูลส่วนตัวทั้งหมด
 - ⬜ PDPA: ดาวน์โหลดข้อมูลของตัวเอง (JSON) + ขอลบบัญชี (ลบ/ทำให้ไม่ระบุตัวตน แต่เก็บเอกสารการเงินตามกฎหมาย)
 - ⬜ แจ้งเตือนทางอีเมลเมื่อรหัสผ่าน/อีเมลถูกเปลี่ยน (ส่งไปอีเมลเดิม) ผ่าน outbox
@@ -434,6 +439,26 @@
 อนาคต: ตาราง `api_keys` (hash ของคีย์, ชื่อ, scopes เช่น `catalog:read`, `orders:create`, rate limit, last_used_at)
 - ส่ง `X-Api-Key` · ตรวจใน `common/guards/api-key.guard.ts` · หลังบ้าน `/admin/api-keys` (สร้าง/ปิด/ดูการใช้งาน)
 - เว็บอื่นเรียกได้ตาม scope เท่านั้น และทุกการเรียกบันทึกใน audit log
+
+### แผนละเอียด (อัปเดต 2026-12-16 · ยังไม่ทำ)
+สัญญา API รุ่นแรก `/partner/v1` (ใช้ระบบสินค้า/คำสั่งซื้อ/กระเป๋าเดิม ห้ามสร้างตะกร้าหรือชำระเงินซ้ำ):
+
+| Endpoint | scope | หน้าที่ |
+| --- | --- | --- |
+| `GET /partner/v1/products` | `catalog:read` | สินค้าทุกช่องทางที่เปิดขาย |
+| `GET /partner/v1/packages?product=` | `catalog:read` | แพ็กเกจ + ราคาขายส่ง (คำนวณฝั่ง API เท่านั้น) |
+| `GET /partner/v1/balance` | `wallet:read` | ยอดกระเป๋าของเจ้าของคีย์ |
+| `POST /partner/v1/orders` | `orders:create` | สั่งซื้อ ตัดกระเป๋า · ต้องส่ง `Idempotency-Key` (UUID) ส่งซ้ำได้ผลเดิม |
+| `GET /partner/v1/orders/{id}` | `orders:read` | สถานะ + ผลส่งมอบ (เฉพาะคำสั่งซื้อของคีย์นั้น) |
+| `POST /partner/v1/webhooks` | `webhooks:manage` | ตั้ง URL รับแจ้งผล (https เท่านั้น) |
+
+- คีย์: เก็บ hash เท่านั้น แสดงคีย์เต็มครั้งเดียวตอนสร้าง · ผูกกับบัญชีผู้ใช้ (ใช้กระเป๋าของบัญชีนั้น) · ปิดคีย์ได้ทันที
+- กันตัดเงินซ้ำ: ตาราง `partner_requests (key_id, request_hash)` unique + ผูก `order_id` ใน transaction เดียวกับคำสั่งซื้อ
+- webhook: ตาราง `partner_events` เป็นคิว (ลองใหม่สูงสุด 8 ครั้ง ถอยเวลาเพิ่มขึ้น) · ลงลายเซ็น `X-Signature: HMAC-SHA256(body)`
+- จำกัดคำขอต่อคีย์ (rate-limit.guard เดิม) + บันทึก `partner_audit` ทุกครั้ง (ไม่เก็บ body)
+- ร่าง migration อยู่ในเครื่องที่ `.local-data/partner-api-draft.sql` (ยังไม่เข้าระบบ)
+
+**เว็บเช่า** (ต่อยอด `modules/rental/`): ผู้เช่าตั้งชื่อร้าน โลโก้ ธีม โดเมน ราคาขาย และช่องทางเอง · แพ็กเกจเช่ากำหนดวันหมดอายุ พื้นที่รูป และโควตา AI ต่อร้าน · ค่าเริ่มต้นให้ผู้เช่าใช้บัญชี wePAY/LINE ของตัวเอง หรือซื้อผ่าน `/partner/v1` ของร้านหลัก
 
 ---
 

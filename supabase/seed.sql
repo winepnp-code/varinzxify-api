@@ -1,49 +1,9 @@
--- ข้อมูลตั้งต้น: บทบาท/สิทธิ์ (จำเป็น) + ข้อมูลตัวอย่างสำหรับ local dev
+-- ข้อมูลตัวอย่างสำหรับ local dev เท่านั้น บทบาทและสิทธิ์อยู่ใน migrations แล้ว
 -- ราคาและข้อความเป็นค่าสมมติ — ขายเฉพาะแพ็กเกจ/สิทธิ์ที่ร้านได้รับอนุญาตให้จำหน่าย
 
-insert into public.roles (code, name, rank) values
-  ('super_admin', 'Super Admin', 1), ('admin', 'Admin', 2), ('staff', 'Staff', 3), ('customer', 'Customer', 4),
-  ('secretary', 'เลขา', 6)
+-- ชุดทดสอบ business-rules.sql ใน CI ลงเฉพาะ init ก่อน seed จึงยังต้องมีบทบาทลูกค้า
+insert into public.roles (code, name, rank) values ('customer', 'Customer', 4)
 on conflict (code) do nothing;
-
-insert into public.permissions (code, description) values
-  ('products.manage', 'สินค้า หมวดหมู่ แพ็กเกจ'),
-  ('inventory.manage', 'สต๊อกและนำเข้าข้อมูล'),
-  ('orders.manage', 'คำสั่งซื้อและการส่งมอบ'),
-  ('payments.manage', 'ชำระเงิน ตรวจสลิป คืนเงิน'),
-  ('wallet.manage', 'จัดการเติมเงินและยอดกระเป๋า'),
-  ('customers.read', 'ดูข้อมูลสมาชิก'),
-  ('customers.manage', 'จัดการสมาชิก: แก้ข้อมูล รหัสผ่าน ระงับบัญชี ยอดเงิน'),
-  ('memberships.manage', 'สมาชิก VIP'),
-  ('rewards.manage', 'กติกาดาวและของรางวัล'),
-  ('reviews.moderate', 'ตรวจรีวิว'),
-  ('coupons.manage', 'คูปอง'),
-  ('promotions.manage', 'โปรโมชั่นและแนะนำเพื่อน'),
-  ('support.manage', 'แจ้งปัญหาและเคลม'),
-  ('content.manage', 'แบนเนอร์ ประกาศ เนื้อหา Section หน้าแรก'),
-  ('notifications.manage', 'ส่งการแจ้งเตือน'),
-  ('reports.read', 'รายงานยอดขาย'),
-  ('reports.financial', 'รายงานต้นทุนและกำไร'),
-  ('staff.manage', 'พนักงานและสิทธิ์'),
-  ('audit.read', 'ประวัติการดำเนินการ'),
-  ('settings.manage', 'ตั้งค่าหน้าร้านและระบบ')
-on conflict (code) do nothing;
-
-insert into public.role_permissions (role_code, permission_code)
-select 'super_admin', code from public.permissions
-on conflict do nothing;
-insert into public.role_permissions (role_code, permission_code)
-select 'admin', code from public.permissions where code not in ('staff.manage', 'audit.read')
-on conflict do nothing;
-insert into public.role_permissions (role_code, permission_code)
-select 'secretary', code from public.permissions where code in (
-  'orders.manage', 'customers.read', 'support.manage', 'products.manage',
-  'inventory.manage', 'wallet.manage', 'reports.read'
-) on conflict do nothing;
-insert into public.role_permissions (role_code, permission_code) values
-  ('staff', 'orders.manage'), ('staff', 'inventory.manage'), ('staff', 'support.manage'),
-  ('staff', 'reviews.moderate'), ('staff', 'customers.read'), ('staff', 'reports.read')
-on conflict do nothing;
 
 insert into public.store_settings (key, value, is_public) values
   ('store', '{"name": "varinzxify", "tagline": "แอปพรีเมียมครบ จบในร้านเดียว", "logo_path": null, "favicon_path": null}', true),
