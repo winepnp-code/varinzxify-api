@@ -29,11 +29,20 @@ describe('settingSchemas', () => {
       heading_font: 'kanit',
       body_font: 'prompt',
     });
-    expect(settingSchemas.theme.parse({ ...colors, heading_font: 'anuphan', body_font: 'sarabun' })).toMatchObject({
+    expect(
+      settingSchemas.theme.parse({
+        ...colors,
+        heading_font: 'anuphan',
+        body_font: 'sarabun',
+      }),
+    ).toMatchObject({
       heading_font: 'anuphan',
       body_font: 'sarabun',
     });
-    expect(settingSchemas.theme.safeParse({ ...colors, body_font: 'unlisted' }).success).toBe(false);
+    expect(
+      settingSchemas.theme.safeParse({ ...colors, body_font: 'unlisted' })
+        .success,
+    ).toBe(false);
   });
 
   it('home_design accepts original, presets and ordered overrides', () => {
@@ -93,6 +102,47 @@ describe('settingSchemas', () => {
     }
   });
 
+  it('home_design market accepts an editable top bar (internal links or none)', () => {
+    const schema = settingSchemas.home_design;
+    const value = {
+      template: 'market',
+      topbar: [
+        { label: 'สมัครสมาชิกฟรี', href: '/register' },
+        { label: 'สินค้าใหม่', href: '/products?sort=newest' },
+        { label: 'ส่งไว 24 ชม.', href: '' },
+      ],
+    };
+    expect(schema.parse(value)).toEqual(value);
+    // [] = ซ่อนแถบบนสุด
+    expect(schema.parse({ template: 'market', topbar: [] })).toEqual({
+      template: 'market',
+      topbar: [],
+    });
+  });
+
+  it('home_design market rejects unsafe or oversized top bar entries', () => {
+    const schema = settingSchemas.home_design;
+    const item = (href: string, label = 'ข้อความ') => ({
+      template: 'market',
+      topbar: [{ label, href }],
+    });
+    for (const value of [
+      item('javascript:alert(1)'),
+      item('https://evil.example'),
+      item('//evil.example'),
+      item('/a b'),
+      item('/ok', '   '),
+      item('/ok', 'ก'.repeat(41)),
+      {
+        template: 'market',
+        topbar: Array.from({ length: 7 }, () => ({ label: 'a', href: '' })),
+      },
+      { template: 'market', topbar: [{ label: 'a', href: '/', extra: 1 }] },
+    ]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
+  });
+
   it('home_design rejects unknown templates, invalid colors, and duplicate or unknown blocks', () => {
     const schema = settingSchemas.home_design;
     for (const value of [
@@ -126,7 +176,8 @@ describe('settingSchemas', () => {
       hero_caption: true,
     });
     expect(
-      settingSchemas.home_text.safeParse({ ...old, hero_style: 'spin' }).success,
+      settingSchemas.home_text.safeParse({ ...old, hero_style: 'spin' })
+        .success,
     ).toBe(false);
     expect(
       settingSchemas.home_text.safeParse({ ...old, hero_interval: 1 }).success,

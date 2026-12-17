@@ -25,6 +25,15 @@ const signupImage = z
     /^(branding\/[0-9a-f-]{36}\.(webp|avif|png|jpg)|\/secretary-avatars\/[\w-]{1,40}\.(webp|png))$/,
   );
 
+// แถบบนสุดหัวเว็บร้านแน่น (จอคอม): ลิงก์ภายในเว็บเท่านั้น (กัน javascript: และลิงก์ออกนอกเว็บ) · '' = ข้อความไม่มีลิงก์
+const topbarItem = z.strictObject({
+  label: z.string().trim().min(1).max(40),
+  href: z.union([
+    z.literal(''),
+    z.string().regex(/^\/(?!\/)[\w\-./?=&%#]{0,200}$/),
+  ]),
+});
+
 export const homeDesignSchema = z.discriminatedUnion('template', [
   z.strictObject({ template: z.literal('original') }),
   z.strictObject({
@@ -39,6 +48,8 @@ export const homeDesignSchema = z.discriminatedUnion('template', [
     signup_image_path: signupImage.nullable().optional(),
     signup_title: z.string().trim().max(60).optional(),
     signup_text: z.string().trim().max(120).optional(),
+    // ไม่ตั้ง = ข้อความเริ่มต้น (MARKET_TOPBAR ใน lib/home-design.ts ฝั่งหน้าเว็บ) · [] = ซ่อนแถบบนสุด
+    topbar: z.array(topbarItem).max(6).optional(),
     // An omitted list uses the template defaults. Items absent from a saved list are hidden.
     blocks: z
       .array(z.enum(HOME_DESIGN_BLOCKS))
