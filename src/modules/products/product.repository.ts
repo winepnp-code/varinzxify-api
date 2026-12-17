@@ -91,6 +91,45 @@ const ORDER: Record<
 };
 
 export const productRepository = {
+  /**
+   * เวลาจบดีลจริงของแต่ละสินค้า { product_id: ends_at } ← โปรโมชันที่เปิดอยู่ (ทุกชนิด) ที่ผูกแพ็กเกจของสินค้านั้น
+   *   (promotions → promotion_items → product_variants) · หลายโปรเลือกอันที่จบก่อน · ไม่มีวันจบ = ไม่อยู่ในผลลัพธ์
+   *   ใช้นับถอยหลังบนการ์ดดีลหน้าแรก (client store-showcase.tsx → products/deal-timer.tsx)
+   */
+  async dealEndsByProduct(productIds: string[]): Promise<Record<string, string>> {
+    if (!productIds.length) return {};
+    const now = new Date().toISOString();
+    const { data: variants } = await db()
+      .from('product_variants')
+      .select('id, product_id')
+      .in('product_id', productIds);
+    const productOf = new Map(((variants ?? []) as { id: string; product_id: string }[]).map((v) => [v.id, v.product_id]));
+    if (!productOf.size) return {};
+    const { data: items } = await db()
+      .from('promotion_items')
+      .select('promotion_id, variant_id')
+      .in('variant_id', [...productOf.keys()]);
+    const links = (items ?? []) as { promotion_id: string; variant_id: string }[];
+    if (!links.length) return {};
+    const { data: promos } = await db()
+      .from('promotions')
+      .select('id, ends_at')
+      .in('id', [...new Set(links.map((l) => l.promotion_id))])
+      .eq('active', true)
+      .or(`starts_at.is.null,starts_at.lte.${now}`)
+      .gt('ends_at', now);
+    const endOf = new Map(((promos ?? []) as { id: string; ends_at: string }[]).map((p) => [p.id, p.ends_at]));
+    const out: Record<string, string> = {};
+    for (const { promotion_id, variant_id } of links) {
+      const ends = endOf.get(promotion_id);
+      const product = productOf.get(variant_id);
+      if (!ends || !product) continue;
+      const prev = out[product];
+      if (prev === undefined || Date.parse(ends) < Date.parse(prev)) out[product] = ends;
+    }
+    return out;
+  },
+
   /** นับถึงเวลาจบ Flash Sale ที่เปิดอยู่และสิ้นสุดก่อนสุด */
   async flashSaleEndsAt(): Promise<string | null> {
     const now = new Date().toISOString();

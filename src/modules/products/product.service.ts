@@ -69,12 +69,16 @@ export const productService = {
           clearanceShelf(),
           productRepository.flashSaleEndsAt(),
         ]);
+      const specialOffers = onSale.items.slice(0, 8);
+      // เวลาจบดีลจริงต่อสินค้า (จากโปรโมชันที่ผูกแพ็กเกจ) → นับถอยหลังบนการ์ดดีล
+      const dealEndsAt = await productRepository.dealEndsByProduct(specialOffers.map((p) => p.id));
       return {
         featured: featured.items,
         bestSellers: bestSellers.items,
         newArrivals: newArrivals.items,
-        specialOffers: onSale.items.slice(0, 8),
+        specialOffers,
         flashSaleEndsAt,
+        dealEndsAt,
         clearance,
       };
     });

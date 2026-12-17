@@ -1699,6 +1699,33 @@ describe('local supabase', () => {
     }
   });
 
+  it('deal end time per product comes from active promotions on its packages', async () => {
+    const { productRepository } = await import('../../modules/products/product.repository');
+    const db = await localDb();
+    const { rows } = await db.query<{ id: string; product_id: string }>(
+      `select id, product_id from public.product_variants where active order by product_id limit 1`,
+    );
+    const variant = rows[0]!;
+    const ends = new Date(Date.now() + 3 * 3600e3).toISOString();
+    const past = new Date(Date.now() - 3600e3).toISOString();
+    const made = await db.query<{ id: string }>(
+      `insert into public.promotions (slug, kind, title, ends_at, active)
+       values ('deal-end-test', 'general', 'ทดสอบเวลาจบดีล', $1, true),
+              ('deal-end-expired', 'general', 'ดีลหมดเวลาแล้ว', $2, true) returning id`,
+      [ends, past],
+    );
+    try {
+      for (const { id } of made.rows)
+        await db.query(`insert into public.promotion_items (promotion_id, variant_id) values ($1, $2)`, [id, variant.id]);
+      const map = await productRepository.dealEndsByProduct([variant.product_id]);
+      // ได้เวลาของโปรที่ยังไม่จบ ไม่ใช่โปรที่หมดเวลาแล้ว
+      expect(Date.parse(map[variant.product_id]!)).toBe(Date.parse(ends));
+      expect(await productRepository.dealEndsByProduct([])).toEqual({});
+    } finally {
+      await db.query(`delete from public.promotions where slug in ('deal-end-test', 'deal-end-expired')`);
+    }
+  });
+
   it('GET endpoints with params resolve against seeded rows', async () => {
     const products = await call('GET', '/products');
     const list = products.body!.data as { slug: string; id: string }[];
