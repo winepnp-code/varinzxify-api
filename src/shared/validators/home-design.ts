@@ -50,6 +50,8 @@ export const homeDesignSchema = z.discriminatedUnion('template', [
     signup_text: z.string().trim().max(120).optional(),
     // ไม่ตั้ง = ข้อความเริ่มต้น (MARKET_TOPBAR ใน lib/home-design.ts ฝั่งหน้าเว็บ) · [] = ซ่อนแถบบนสุด
     topbar: z.array(topbarItem).max(6).optional(),
+    // ลิงก์ด้านขวาของแถบบนสุด (ไม่ตั้ง = ช่วยเหลือ / ติดต่อเรา · [] = ไม่แสดง)
+    topbar_right: z.array(topbarItem).max(4).optional(),
     // An omitted list uses the template defaults. Items absent from a saved list are hidden.
     blocks: z
       .array(z.enum(HOME_DESIGN_BLOCKS))

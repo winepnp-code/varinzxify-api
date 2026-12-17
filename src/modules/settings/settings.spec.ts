@@ -118,6 +118,15 @@ describe('settingSchemas', () => {
       template: 'market',
       topbar: [],
     });
+    // ลิงก์ด้านขวา (ช่วยเหลือ / ติดต่อเรา) แก้ได้ด้วยกฎเดียวกัน
+    const right = {
+      template: 'market',
+      topbar_right: [
+        { label: 'คู่มือ', href: '/faq#start' },
+        { label: 'LINE', href: '/contact' },
+      ],
+    };
+    expect(schema.parse(right)).toEqual(right);
   });
 
   it('home_design market rejects unsafe or oversized top bar entries', () => {
@@ -138,6 +147,17 @@ describe('settingSchemas', () => {
         topbar: Array.from({ length: 7 }, () => ({ label: 'a', href: '' })),
       },
       { template: 'market', topbar: [{ label: 'a', href: '/', extra: 1 }] },
+      {
+        template: 'market',
+        topbar_right: [{ label: 'ติดต่อ', href: 'https://evil.example' }],
+      },
+      {
+        template: 'market',
+        topbar_right: Array.from({ length: 5 }, () => ({
+          label: 'a',
+          href: '',
+        })),
+      },
     ]) {
       expect(schema.safeParse(value).success).toBe(false);
     }
