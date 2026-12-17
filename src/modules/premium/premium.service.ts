@@ -1041,6 +1041,30 @@ export const premiumService = {
     );
   },
 
+  /**
+   * GET /premium/reseller-prices?ids=a,b — ราคาตัวแทนต่ำสุดของแต่ละสินค้า (โชว์บนการ์ดสินค้า ← client lib/agent-prices.ts)
+   *   เฉพาะตัวแทน (role reseller) · คนอื่นได้ {} ราคาตัวแทนไม่หลุดสู่สาธารณะ · ราคาจริงคิดใหม่ตอนซื้อ (premium_price_for)
+   */
+  async resellerFromPrices(actor: Actor | null, rawIds: unknown): Promise<Record<string, number>> {
+    if (!actor?.roles.includes('reseller')) return {};
+    const uuid = /^[0-9a-f-]{36}$/i;
+    const ids = [...new Set(String(rawIds ?? '').split(','))].filter((id) => uuid.test(id)).slice(0, 60);
+    if (!ids.length) return {};
+    const { data } = await db()
+      .from('product_variants')
+      .select('product_id, reseller_price_satang')
+      .in('product_id', ids)
+      .eq('active', true)
+      .not('reseller_price_satang', 'is', null);
+    const out: Record<string, number> = {};
+    for (const v of (data ?? []) as { product_id: string; reseller_price_satang: number }[]) {
+      const price = Number(v.reseller_price_satang);
+      const prev = out[v.product_id];
+      if (prev === undefined || price < prev) out[v.product_id] = price;
+    }
+    return out;
+  },
+
   /** POST /premium/buy — ซื้อทันที (ทุกขั้นในฐานข้อมูล buy_now ธุรกรรมเดียว) */
   async buy(actor: Actor | null, input: unknown, ip: string) {
     const a = requireActor(actor);

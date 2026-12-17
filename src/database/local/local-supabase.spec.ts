@@ -6250,6 +6250,12 @@ describe('local supabase', () => {
       final_unit_satang: 3000,
       quota_left: 2,
     });
+    // การ์ดสินค้า: ราคาตัวแทนต่ำสุดต่อสินค้า เห็นเฉพาะตัวแทน · ลูกค้าทั่วไป/ไม่ล็อกอินได้ {}
+    const cardPrices = (token?: string) =>
+      call('GET', `/premium/reseller-prices?ids=${productId},not-a-uuid`, token).then((r) => r.body!.data);
+    expect(await cardPrices(rs.token)).toEqual({ [productId]: 3000 });
+    expect(await cardPrices(a.token)).toEqual({});
+    expect(await cardPrices()).toEqual({});
     // ลูกค้าทั่วไปยังเห็นราคาปลีก ไม่มีโควตา
     expect(
       (
