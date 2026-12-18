@@ -52,6 +52,9 @@ export const homeDesignSchema = z.discriminatedUnion('template', [
     topbar: z.array(topbarItem).max(6).optional(),
     // ลิงก์ด้านขวาของแถบบนสุด (ไม่ตั้ง = ช่วยเหลือ / ติดต่อเรา · [] = ไม่แสดง)
     topbar_right: z.array(topbarItem).max(4).optional(),
+    // รูปแบบหัวเว็บร้านแน่น: bar = แถวเดียว (โลโก้ซ้าย เมนู ไอคอนขวา) · stack = 3 ชั้น (แถบบนสุด + ช่องค้นหา + แถวเมนูหมวด)
+    // ไม่ตั้ง = bar · แสดงที่ varinzxify-client/src/components/layout/site-header.tsx
+    header: z.enum(['bar', 'stack']).optional(),
     // An omitted list uses the template defaults. Items absent from a saved list are hidden.
     blocks: z
       .array(z.enum(HOME_DESIGN_BLOCKS))
