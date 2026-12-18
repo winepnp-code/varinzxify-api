@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+import { AppError } from '../common/http/http';
+import { logger } from '../common/logger/logger';
+
 /**
  * ตัวแปรฝั่งเซิร์ฟเวอร์ทั้งหมด — อ่านครั้งเดียวและตรวจรูปแบบด้วย Zod
  * ไม่มีค่าใดถูกส่งไปฝั่งเบราว์เซอร์ (ไฟล์นี้ใช้เฉพาะโค้ดฝั่งเซิร์ฟเวอร์)
@@ -75,7 +78,14 @@ export function requireEnv<K extends keyof ServerEnv>(
   key: K,
 ): NonNullable<ServerEnv[K]> {
   const value = env()[key];
-  if (value === undefined || value === null || value === '')
-    throw new Error(`ยังไม่ได้ตั้งค่า ${String(key)}`);
+  if (value === undefined || value === null || value === '') {
+    // ฟีเจอร์เสริมที่ยังไม่ได้ตั้งค่า: ตอบ 503 "ยังใช้ไม่ได้" แทนพัง 500 · ชื่อตัวแปรเก็บใน log เท่านั้น
+    logger.error('env.missing', { key: String(key) });
+    throw new AppError(
+      503,
+      'feature_unconfigured',
+      'ระบบนี้ยังไม่พร้อมใช้งาน กรุณาติดต่อร้าน',
+    );
+  }
   return value as NonNullable<ServerEnv[K]>;
 }

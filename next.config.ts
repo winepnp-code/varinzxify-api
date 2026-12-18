@@ -19,6 +19,12 @@ const config: NextConfig = {
             value: 'max-age=63072000; includeSubDomains; preload',
           },
           { key: 'Referrer-Policy', value: 'no-referrer' },
+          // API ตอบแค่ JSON/ไฟล์ ไม่มีหน้าเว็บ: ห้ามรันสคริปต์/ฝังใน iframe ใดๆ (ไฟล์ที่หลุดมาเปิดตรงๆ ก็รันอะไรไม่ได้)
+          {
+            key: 'Content-Security-Policy',
+            value: "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+          },
+          { key: 'X-Frame-Options', value: 'DENY' },
         ],
       },
     ];
