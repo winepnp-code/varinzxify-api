@@ -29,15 +29,26 @@ describe('settingSchemas', () => {
       heading_font: 'kanit',
       body_font: 'prompt',
     });
-    expect(settingSchemas.theme.parse({ ...colors, heading_font: 'anuphan', body_font: 'sarabun' })).toMatchObject({
+    expect(
+      settingSchemas.theme.parse({
+        ...colors,
+        heading_font: 'anuphan',
+        body_font: 'sarabun',
+      }),
+    ).toMatchObject({
       heading_font: 'anuphan',
       body_font: 'sarabun',
     });
-    expect(settingSchemas.theme.safeParse({ ...colors, body_font: 'unlisted' }).success).toBe(false);
+    expect(
+      settingSchemas.theme.safeParse({ ...colors, body_font: 'unlisted' })
+        .success,
+    ).toBe(false);
   });
 
   it('home_design accepts original, presets and ordered overrides', () => {
     const schema = settingSchemas.home_design;
+    const showcase = { template: 'showcase', card: 'purchase' };
+    expect(schema.parse(showcase)).toEqual(showcase);
     expect(schema.parse({ template: 'original' })).toEqual({
       template: 'original',
     });
@@ -56,6 +67,100 @@ describe('settingSchemas', () => {
       primary: '#8a315d',
       blocks: ['fonts', 'apps'],
     });
+  });
+
+  it('home_design market accepts item count and signup image/text', () => {
+    const schema = settingSchemas.home_design;
+    for (const image of [
+      '/secretary-avatars/02.webp',
+      'branding/0b7c1a52-8a40-4f0e-9a51-2a8f0c3c9d11.webp',
+      null,
+    ]) {
+      const value = {
+        template: 'market',
+        items: 18,
+        signup_image_path: image,
+        signup_title: 'สมัครสมาชิก',
+        signup_text: 'รับโค้ดลดราคา',
+      };
+      expect(schema.parse(value)).toEqual(value);
+    }
+  });
+
+  it('home_design market rejects out-of-range items and foreign image paths', () => {
+    const schema = settingSchemas.home_design;
+    for (const value of [
+      { template: 'market', items: 3 },
+      { template: 'market', items: 40 },
+      { template: 'market', items: 7.5 },
+      { template: 'market', signup_image_path: 'https://evil.example/a.png' },
+      { template: 'market', signup_image_path: '/secretary-avatars/../x.webp' },
+      { template: 'market', signup_image_path: 'products/a.webp' },
+      { template: 'market', signup_title: 'ก'.repeat(61) },
+    ]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
+  });
+
+  it('home_design market accepts an editable top bar (internal links or none)', () => {
+    const schema = settingSchemas.home_design;
+    const value = {
+      template: 'market',
+      topbar: [
+        { label: 'สมัครสมาชิกฟรี', href: '/register' },
+        { label: 'สินค้าใหม่', href: '/products?sort=newest' },
+        { label: 'ส่งไว 24 ชม.', href: '' },
+      ],
+    };
+    expect(schema.parse(value)).toEqual(value);
+    // [] = ซ่อนแถบบนสุด
+    expect(schema.parse({ template: 'market', topbar: [] })).toEqual({
+      template: 'market',
+      topbar: [],
+    });
+    // ลิงก์ด้านขวา (ช่วยเหลือ / ติดต่อเรา) แก้ได้ด้วยกฎเดียวกัน
+    const right = {
+      template: 'market',
+      topbar_right: [
+        { label: 'คู่มือ', href: '/faq#start' },
+        { label: 'LINE', href: '/contact' },
+      ],
+    };
+    expect(schema.parse(right)).toEqual(right);
+  });
+
+  it('home_design market rejects unsafe or oversized top bar entries', () => {
+    const schema = settingSchemas.home_design;
+    const item = (href: string, label = 'ข้อความ') => ({
+      template: 'market',
+      topbar: [{ label, href }],
+    });
+    for (const value of [
+      item('javascript:alert(1)'),
+      item('https://evil.example'),
+      item('//evil.example'),
+      item('/a b'),
+      item('/ok', '   '),
+      item('/ok', 'ก'.repeat(41)),
+      {
+        template: 'market',
+        topbar: Array.from({ length: 7 }, () => ({ label: 'a', href: '' })),
+      },
+      { template: 'market', topbar: [{ label: 'a', href: '/', extra: 1 }] },
+      {
+        template: 'market',
+        topbar_right: [{ label: 'ติดต่อ', href: 'https://evil.example' }],
+      },
+      {
+        template: 'market',
+        topbar_right: Array.from({ length: 5 }, () => ({
+          label: 'a',
+          href: '',
+        })),
+      },
+    ]) {
+      expect(schema.safeParse(value).success).toBe(false);
+    }
   });
 
   it('home_design rejects unknown templates, invalid colors, and duplicate or unknown blocks', () => {
@@ -85,13 +190,14 @@ describe('settingSchemas', () => {
     const old = { hero_title: 'ร้าน', hero_subtitle: 'ส่งไว' };
     expect(settingSchemas.home_text.parse(old)).toEqual({
       ...old,
-      hero_style: 'classic',
+      hero_style: 'fullwidth',
       hero_autoplay: true,
       hero_interval: 5,
       hero_caption: true,
     });
     expect(
-      settingSchemas.home_text.safeParse({ ...old, hero_style: 'spin' }).success,
+      settingSchemas.home_text.safeParse({ ...old, hero_style: 'spin' })
+        .success,
     ).toBe(false);
     expect(
       settingSchemas.home_text.safeParse({ ...old, hero_interval: 1 }).success,

@@ -13,6 +13,7 @@ import {
 } from '../../shared/mail/email.service';
 import { newPasswordRule, usernameRule } from '../../shared/validators/profile';
 
+import { verifyTurnstile } from './login-turnstile';
 import { usernameTaken } from './user.service';
 
 /**
@@ -41,8 +42,12 @@ const signupInput = z.object({
   password: newPasswordRule,
   username: usernameRule,
   referral_code: z.string().trim().max(40).optional(),
+  captchaToken: z.string().trim().max(2048).optional(),
 });
 const emailOnly = z.object({ email: emailField });
+const recoverInput = emailOnly.extend({
+  captchaToken: z.string().trim().max(2048).optional(),
+});
 
 type LinkType = 'signup' | 'magiclink' | 'recovery';
 
@@ -97,7 +102,12 @@ async function send(
 /** สร้างลิงก์ยืนยันด้วยสิทธิ์ service role (ไม่ส่งอีเมล ไม่ติดเพดานของ Supabase) */
 async function makeLink(
   params:
-    | { type: 'signup'; email: string; password: string; data: Record<string, unknown> }
+    | {
+        type: 'signup';
+        email: string;
+        password: string;
+        data: Record<string, unknown>;
+      }
     | { type: 'magiclink' | 'recovery'; email: string },
 ) {
   const res =
@@ -125,7 +135,9 @@ async function accountOf(email: string) {
   if (error) throw error;
   const row = data as { id: string; banned_at: string | null } | null;
   if (!row || row.banned_at) return null;
-  const { data: auth, error: lookupError } = await db().auth.admin.getUserById(row.id);
+  const { data: auth, error: lookupError } = await db().auth.admin.getUserById(
+    row.id,
+  );
   if (lookupError && lookupError.status !== 404) throw lookupError;
   if (!auth.user) return null;
   return { confirmed: Boolean(auth.user.email_confirmed_at) };
@@ -138,6 +150,8 @@ export const authEmailService = {
    */
   async signup(input: unknown, ip: string): Promise<AuthEmailResult> {
     const data = signupInput.parse(input);
+    // Cloudflare Turnstile (เปิดเมื่อตั้ง TURNSTILE_SECRET_KEY) → login-turnstile.ts
+    await verifyTurnstile(data.captchaToken, 'register');
     await guard(ip, data.email);
     if (await usernameTaken(data.username))
       throw errors.conflict('username_taken', 'ชื่อผู้ใช้นี้มีคนใช้แล้ว');
@@ -158,7 +172,10 @@ export const authEmailService = {
       if (/password/i.test(msg))
         throw errors.unprocessable('weak_password', 'รหัสผ่านไม่ปลอดภัยพอ');
       if (/email/i.test(msg))
-        throw errors.unprocessable('email_address_invalid', 'อีเมลนี้ใช้สมัครไม่ได้ กรุณาตรวจสอบการสะกด');
+        throw errors.unprocessable(
+          'email_address_invalid',
+          'อีเมลนี้ใช้สมัครไม่ได้ กรุณาตรวจสอบการสะกด',
+        );
       throw res.error;
     }
     return send(
@@ -192,7 +209,8 @@ export const authEmailService = {
    * ไม่มีบัญชี/ถูกระงับ = ไม่ส่ง แต่ตอบเหมือนกัน
    */
   async passwordReset(input: unknown, ip: string): Promise<AuthEmailResult> {
-    const { email } = emailOnly.parse(input);
+    const { email, captchaToken } = recoverInput.parse(input);
+    await verifyTurnstile(captchaToken, 'recover');
     await guard(ip, email);
     const account = await accountOf(email);
     if (!account) return { status: 'email_sent' };
@@ -206,11 +224,22 @@ export const authEmailService = {
       if (error) {
         const code = error.code;
         if (error.status === 429 || code === 'over_email_send_rate_limit')
-          throw new AppError(429, 'email_rate_limited', 'ส่งอีเมลถึงขีดจำกัด กรุณารอสักครู่แล้วลองใหม่');
+          throw new AppError(
+            429,
+            'email_rate_limited',
+            'ส่งอีเมลถึงขีดจำกัด กรุณารอสักครู่แล้วลองใหม่',
+          );
         if (code === 'user_not_found' || code === 'user_banned')
           return { status: 'email_sent' };
-        logger.error('auth_email.recovery_failed', { code, status: error.status });
-        throw new AppError(502, 'email_send_failed', 'ส่งอีเมลไม่สำเร็จ กรุณาติดต่อร้าน');
+        logger.error('auth_email.recovery_failed', {
+          code,
+          status: error.status,
+        });
+        throw new AppError(
+          502,
+          'email_send_failed',
+          'ส่งอีเมลไม่สำเร็จ กรุณาติดต่อร้าน',
+        );
       }
       return { status: 'email_sent' };
     }

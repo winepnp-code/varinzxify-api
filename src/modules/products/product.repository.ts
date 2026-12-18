@@ -17,7 +17,7 @@ import type {
 const LIST_COLUMNS = `id, slug, name, short_description, icon, kind, status, rating_avg, rating_count, sold_count, is_featured, created_at,
   category:categories(slug, name, icon),
   images:product_images(storage_path, alt, width, height, sort),
-  variants:product_variants(id, sale_price_satang, original_price_satang, active, sale_type)`;
+  variants:product_variants(id, sale_price_satang, original_price_satang, active, sale_type, delivery_mode, stock_counter)`;
 
 type Row = Omit<
   ProductListItem,
@@ -30,6 +30,8 @@ type Row = Omit<
     original_price_satang: number | null;
     active: boolean;
     sale_type: SaleType;
+    delivery_mode: ProductVariant['delivery_mode'];
+    stock_counter: number | null;
   }[];
 };
 
@@ -50,6 +52,10 @@ function toListItem(row: Row, cl: Clearance): ProductListItem {
     .map((v) => applyClearance(v, cl.live, cl.category))
     .sort((a, b) => a.sale_price_satang - b.sale_price_satang);
   const cheapest = active[0];
+  // ไม่รวมยอดบางส่วนหรือเดาสต๊อกที่ต้องตรวจจากคลัง/ผู้ให้บริการในหน้ารายละเอียด
+  const counted = active.length > 0 && active.every(
+    (v) => v.sale_type === 'instant' && v.delivery_mode === 'manual' && v.stock_counter !== null,
+  );
   const image = [...images].sort((a, b) => a.sort - b.sort)[0];
   return {
     ...rest,
@@ -62,6 +68,8 @@ function toListItem(row: Row, cl: Clearance): ProductListItem {
         }
       : null,
     from_price_satang: cheapest?.sale_price_satang ?? null,
+    to_price_satang: active.at(-1)?.sale_price_satang ?? null,
+    stock_total: counted ? active.reduce((sum, v) => sum + v.stock_counter!, 0) : null,
     original_price_satang: cheapest?.original_price_satang ?? null,
     sale_badge: active.some((v) => v.sale_type === 'preorder')
       ? 'preorder'
@@ -85,6 +93,60 @@ const ORDER: Record<
 };
 
 export const productRepository = {
+  /**
+   * เวลาจบดีลจริงของแต่ละสินค้า { product_id: ends_at } ← โปรโมชันที่เปิดอยู่ (ทุกชนิด) ที่ผูกแพ็กเกจของสินค้านั้น
+   *   (promotions → promotion_items → product_variants) · หลายโปรเลือกอันที่จบก่อน · ไม่มีวันจบ = ไม่อยู่ในผลลัพธ์
+   *   ใช้นับถอยหลังบนการ์ดดีลหน้าแรก (client store-showcase.tsx → products/deal-timer.tsx)
+   */
+  async dealEndsByProduct(productIds: string[]): Promise<Record<string, string>> {
+    if (!productIds.length) return {};
+    const now = new Date().toISOString();
+    const { data: variants } = await db()
+      .from('product_variants')
+      .select('id, product_id')
+      .in('product_id', productIds);
+    const productOf = new Map(((variants ?? []) as { id: string; product_id: string }[]).map((v) => [v.id, v.product_id]));
+    if (!productOf.size) return {};
+    const { data: items } = await db()
+      .from('promotion_items')
+      .select('promotion_id, variant_id')
+      .in('variant_id', [...productOf.keys()]);
+    const links = (items ?? []) as { promotion_id: string; variant_id: string }[];
+    if (!links.length) return {};
+    const { data: promos } = await db()
+      .from('promotions')
+      .select('id, ends_at')
+      .in('id', [...new Set(links.map((l) => l.promotion_id))])
+      .eq('active', true)
+      .or(`starts_at.is.null,starts_at.lte.${now}`)
+      .gt('ends_at', now);
+    const endOf = new Map(((promos ?? []) as { id: string; ends_at: string }[]).map((p) => [p.id, p.ends_at]));
+    const out: Record<string, string> = {};
+    for (const { promotion_id, variant_id } of links) {
+      const ends = endOf.get(promotion_id);
+      const product = productOf.get(variant_id);
+      if (!ends || !product) continue;
+      const prev = out[product];
+      if (prev === undefined || Date.parse(ends) < Date.parse(prev)) out[product] = ends;
+    }
+    return out;
+  },
+
+  /** นับถึงเวลาจบ Flash Sale ที่เปิดอยู่และสิ้นสุดก่อนสุด */
+  async flashSaleEndsAt(): Promise<string | null> {
+    const now = new Date().toISOString();
+    const { data } = await db()
+      .from('promotions')
+      .select('ends_at')
+      .eq('active', true)
+      .eq('kind', 'flash_sale')
+      .or(`starts_at.is.null,starts_at.lte.${now}`)
+      .gt('ends_at', now)
+      .order('ends_at')
+      .limit(1);
+    return data?.[0]?.ends_at ?? null;
+  },
+
   async list(
     query: ProductListQuery,
   ): Promise<{ items: ProductListItem[]; total: number }> {
@@ -97,6 +159,8 @@ export const productRepository = {
       })
       .in('status', ['active', 'out_of_stock'])
       .eq('cat.active', true)
+      // สินค้าหมด (out_of_stock) ไว้ท้ายทุกหน้า: active < out_of_stock ตามตัวอักษร
+      .order('status', { ascending: true })
       .order(order.column, { ascending: order.ascending })
       .order('sort', { ascending: true })
       .range(...rangeOf(query));
@@ -138,6 +202,9 @@ export const productRepository = {
       items.sort(
         (a, b) => (b.from_price_satang ?? 0) - (a.from_price_satang ?? 0),
       );
+    // สต๊อกนับได้แล้วเหลือ 0 ก็ถือว่าหมด ไปไว้ท้ายหน้านี้ (ลำดับอื่นคงเดิม)
+    const out = (i: ProductListItem) => i.status === 'out_of_stock' || i.stock_total === 0;
+    items = [...items.filter((i) => !out(i)), ...items.filter(out)];
     return { items, total: count ?? items.length };
   },
 

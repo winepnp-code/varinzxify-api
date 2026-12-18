@@ -39,6 +39,20 @@ const EXT: Record<string, string> = {
   'image/webp': 'webp',
 };
 
+function requireWalletAccess(actor: Actor | null) {
+  const a = requireActor(actor);
+  if (!a.permissions.has('wallet.manage') && !a.permissions.has('payments.manage'))
+    throw errors.forbidden();
+  return a;
+}
+
+function requireBalanceAccess(actor: Actor | null) {
+  const a = requireActor(actor);
+  if (!a.permissions.has('wallet.manage') && !a.permissions.has('customers.manage'))
+    throw errors.forbidden();
+  return a;
+}
+
 async function rpc(fn: string, args: Record<string, unknown>) {
   const { data, error } = await db().rpc(fn, args);
   if (error) throw fromDbError(error) ?? error;
@@ -218,7 +232,7 @@ export const walletService = {
 
   /* ------------------------------ หลังบ้าน */
   async topupQueue(actor: Actor | null, status: string, search?: string) {
-    requirePermission(actor, 'payments.manage');
+    requireWalletAccess(actor);
     const target = z.string().trim().max(128).regex(/^[\w.@+-]*$/).parse(search ?? '');
     let query = db().from('wallet_topups').select(
       'id, amount_satang, fee_satang, fee_bps, trans_ref, review_reason, storage_path, gift_link_enc, status, note, created_at, reviewed_at, user:profiles!wallet_topups_user_id_fkey!inner(id, customer_code, display_name, email), reviewer:profiles!wallet_topups_reviewed_by_fkey(display_name,email)',
@@ -257,7 +271,7 @@ export const walletService = {
   },
 
   async qrQueue(actor: Actor | null, search?: string) {
-    requirePermission(actor, 'payments.manage');
+    requireWalletAccess(actor);
     const target = z.string().trim().max(128).regex(/^[\w.@+-]*$/).parse(search ?? '');
     let query = db().from('wallet_gateway_topups').select('id, amount_satang, fee_satang, verified_amount_satang, provider_charge_id, external_ref, review_reason, review_note, reviewed_at, user:profiles!wallet_gateway_topups_user_id_fkey!inner(email), reviewer:profiles!wallet_gateway_topups_reviewed_by_fkey(display_name,email)').eq('status','reconcile');
     if (target) query = z.uuid().safeParse(target).success ? query.eq('id',target)
@@ -271,7 +285,7 @@ export const walletService = {
   },
 
   async reviewQr(actor: Actor | null, id: string, input: unknown) {
-    const admin = requirePermission(actor, 'payments.manage');
+    const admin = requireWalletAccess(actor);
     const { note } = z.object({ note: z.string().trim().min(1).max(300) }).parse(input);
     const { data, error } = await db().from('wallet_gateway_topups')
       .update({ review_note: note, reviewed_by: admin.userId, reviewed_at: new Date().toISOString() })
@@ -282,7 +296,7 @@ export const walletService = {
   },
 
   async reviewTopup(actor: Actor | null, input: unknown) {
-    const a = requirePermission(actor, 'payments.manage');
+    const a = requireWalletAccess(actor);
     const data = topupReview.parse(input);
     const topup = unwrap(await db().from('wallet_topups').select('storage_path, amount_satang, status, receiver_accounts').eq('id', data.topup_id).maybeSingle(), 'รายการเติมเงิน') as { storage_path: string | null; amount_satang: number; status: string; receiver_accounts: string[] };
     if (topup.status !== 'pending') throw errors.conflict('already_reviewed', 'รายการนี้ถูกตรวจไปแล้ว');
@@ -309,7 +323,7 @@ export const walletService = {
   },
 
   async adjust(actor: Actor | null, userId: string, input: unknown) {
-    const a = requirePermission(actor, 'customers.manage');
+    const a = requireBalanceAccess(actor);
     const data = balanceAdjust.parse(input);
     // แบบตั้งยอดใหม่ (หน้าลูกค้า balance-editor.tsx) → wallet_set คำนวณส่วนต่าง + กันยอดชนกัน
     if ('set_satang' in data) {

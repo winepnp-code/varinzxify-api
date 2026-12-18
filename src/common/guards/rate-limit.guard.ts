@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+
 import { db } from '../../database/supabase.service';
 import { getRedis } from '../../shared/cache/redis';
 
@@ -29,9 +31,14 @@ export const LIMITS = {
 } as const;
 
 const REDIS_UNAVAILABLE_RETRY_SECONDS = 30;
+let connecting: Promise<unknown> | undefined;
 
 /** bucket ที่ใช้ตัวนับในฐานข้อมูลเมื่อไม่มี Redis (ด่านกันสุ่มรหัส/กันสแปมอีเมล ต้องนับจริงเสมอ) */
-const DB_FALLBACK = new Set<keyof typeof LIMITS>(['auth', 'signup', 'authEmail']);
+const DB_FALLBACK = new Set<keyof typeof LIMITS>([
+  'auth',
+  'signup',
+  'authEmail',
+]);
 
 /**
  * production ต้องหยุดงาน auth เมื่อ Redis ใช้งานไม่ได้ เพราะไม่มีตัวกัน brute-force
@@ -59,15 +66,29 @@ export async function rateLimit(
 ): Promise<RateLimitResult> {
   const { limit, windowSeconds } = LIMITS[bucket];
   const redis = getRedis();
-  // ไม่มี Redis: bucket auth ใช้ตัวนับในฐานข้อมูลแทน (กันสุ่มรหัสได้ และไม่ปิดการเข้าสู่ระบบทั้งระบบ)
-  if (!redis)
-    return DB_FALLBACK.has(bucket)
+  // Redis ใช้ไม่ได้: bucket auth/signup/authEmail ใช้ตัวนับในฐานข้อมูลแทน (กันสุ่มรหัสได้ และไม่ปิดการเข้าสู่ระบบทั้งระบบ)
+  const fallback = () =>
+    DB_FALLBACK.has(bucket)
       ? dbRateLimit(bucket, identifier)
       : unavailable(bucket);
+  if (!redis || redis.status === 'reconnecting' || redis.status === 'close')
+    return fallback();
 
   const key = `rl:${bucket}:${identifier}`;
   const windowStart = now - windowSeconds * 1000;
   try {
+    // getRedis() ใช้ client เดียวและไม่เข้าคิวตอนออฟไลน์ จึงให้คำขอแรกรอพร้อมกัน
+    // ถ้าแคชเริ่มเชื่อมไว้แล้ว ให้รอ ready โดยไม่เปิดการเชื่อมต่อซ้ำ
+    if (redis.status !== 'ready') {
+      connecting ??= (
+        redis.status === 'wait' || redis.status === 'end'
+          ? redis.connect()
+          : once(redis, 'ready', { signal: AbortSignal.timeout(2000) })
+      ).finally(() => {
+        connecting = undefined;
+      });
+      await connecting;
+    }
     const results = await redis
       .multi()
       .zremrangebyscore(key, 0, windowStart)
@@ -77,10 +98,13 @@ export async function rateLimit(
       .pexpire(key, windowSeconds * 1000)
       .exec();
 
-    const count = Number(results?.[2]?.[1] ?? 0);
-    const oldest = Number(
-      (results?.[3]?.[1] as string[] | undefined)?.[1] ?? now,
-    );
+    // EXEC อาจสำเร็จแต่บางคำสั่งมี error อย่านับเป็นศูนย์แล้วปล่อยให้ลองรหัสผ่านต่อ
+    if (!results || results.length !== 5 || results.some(([err]) => err))
+      return await fallback();
+    const count = Number(results[2]?.[1]);
+    const oldest = Number((results[3]?.[1] as string[] | undefined)?.[1]);
+    if (!Number.isInteger(count) || count < 1 || !Number.isFinite(oldest))
+      return await fallback();
     const ok = count <= limit;
     return {
       ok,
@@ -92,9 +116,7 @@ export async function rateLimit(
   } catch {
     // ไม่บันทึก error object เพราะบาง client อาจใส่รายละเอียด connection ไว้ในข้อความ
     console.error('[rate-limit] redis unavailable', { bucket });
-    return DB_FALLBACK.has(bucket)
-      ? dbRateLimit(bucket, identifier)
-      : unavailable(bucket);
+    return fallback();
   }
 }
 
@@ -113,9 +135,11 @@ async function dbRateLimit(
       p_limit: limit,
       p_window_seconds: windowSeconds,
     });
-    const row = (Array.isArray(data) ? data[0] : data) as
-      | { allowed: boolean; hits: number; retry_after_seconds: number }
-      | null;
+    const row = (Array.isArray(data) ? data[0] : data) as {
+      allowed: boolean;
+      hits: number;
+      retry_after_seconds: number;
+    } | null;
     if (error || !row) throw error ?? new Error('empty');
     return {
       ok: row.allowed,

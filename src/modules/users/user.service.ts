@@ -27,6 +27,7 @@ import {
   usernameSet,
 } from '../../shared/validators/profile';
 
+import { verifyUsernameLogin } from './login-turnstile';
 import {
   diffProfile,
   listProfileHistory,
@@ -269,12 +270,14 @@ export const userService = {
   async loginWithUsername(input: unknown, ip: string) {
     const ipLimit = await rateLimit('api', `login-ip:${ip}`);
     if (!ipLimit.ok) throw errors.tooMany(ipLimit.retryAfterSeconds);
-    const { username, password } = z
+    const { username, password, captchaToken } = z
       .object({
         username: z.string().trim().toLowerCase().min(1).max(40),
         password: z.string().min(1).max(72),
+        captchaToken: z.string().trim().max(2048).optional(),
       })
       .parse(input);
+    await verifyUsernameLogin(captchaToken);
     const userLimit = await rateLimit('auth', `login-user:${username}`);
     if (!userLimit.ok) throw errors.tooMany(userLimit.retryAfterSeconds);
     const invalid = () =>

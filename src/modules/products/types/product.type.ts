@@ -29,6 +29,9 @@ export interface ProductListItem extends Pick<
   image: ProductImage | null;
   /** ราคาเริ่มต้น (แพ็กเกจที่ถูกที่สุด) */
   from_price_satang: number | null;
+  /** ราคาสูงสุดหลังส่วนลด และยอดรวมเฉพาะสินค้าที่ทราบจำนวนครบทุกแพ็กเกจ */
+  to_price_satang?: number | null;
+  stock_total?: number | null;
   original_price_satang: number | null;
   /** มีแพ็กเกจพรีออเดอร์ / สั่งทำ (ป้ายบนการ์ดสินค้า) */
   sale_badge: 'preorder' | 'made_to_order' | null;

@@ -205,6 +205,32 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('local supabase', () => {
+  it('reserves home sticker checks without starving older jobs or reclaiming active leases', async () => {
+    const pg = await localDb();
+    await pg.transaction(async tx => {
+      await tx.exec(`
+        insert into line_sticker_price_checks(product_code, next_at)
+        select n::text, now() - interval '1 day' from generate_series(1, 30) n;
+        insert into line_sticker_price_checks(product_code, status, coins, checked_at, next_at)
+        select n::text, 'confirmed', 50, now() - interval '30 minutes', now() + interval '25 minutes'
+        from generate_series(101, 120) n;
+        update line_sticker_price_checks set lease = gen_random_uuid() where product_code = '101';
+        update line_sticker_price_checks set checked_at = now() where product_code = '102';
+      `);
+      const claim = () => tx.query<{ product_code: string }>(
+        'select product_code from claim_line_home_price_checks(array(select n::text from generate_series(101,120) n))',
+      );
+      const first = (await claim()).rows.map(row => Number(row.product_code));
+      expect(first).toHaveLength(24);
+      expect(first.filter(code => code >= 103)).toHaveLength(18);
+      expect(first.filter(code => code <= 30)).toHaveLength(6);
+      const second = (await claim()).rows;
+      expect(second).toHaveLength(24);
+      expect(second.every(row => Number(row.product_code) <= 30 && !first.includes(Number(row.product_code)))).toBe(true);
+      await tx.rollback();
+    });
+  });
+
   it('publishes scoped site updates, tracks member reads, and deduplicates restock transitions', async () => {
     const publicUpdate = await call(
       'POST',
@@ -1302,13 +1328,14 @@ describe('local supabase', () => {
       external: false,
       user_daily_limit: 10, // ค่าเริ่มต้นเพดาน AI ต่อบัญชีต่อวัน
     });
+    // ไม่ต้องผ่าน AAL2 แล้ว (STAFF_REQUIRE_MFA=false ในเทสต์ = super admin ไม่ถูกบังคับ 2FA)
     expect(
       (
         await call('POST', '/admin/secretary/financial', adminToken, {
           confirmed: true,
         })
-      ).body?.error?.code,
-    ).toBe('mfa_required');
+      ).status,
+    ).toBe(200);
     const work = await call('POST', '/admin/secretary/chat', adminToken, {
       message: 'วันนี้มีคิวงานอะไรบ้าง',
     });
@@ -1464,7 +1491,22 @@ describe('local supabase', () => {
     expect(me.status).toBe(200);
     const data = me.body!.data as { roles: string[]; permissions: string[] };
     expect(data.roles).toContain('super_admin');
-    expect(data.permissions.length).toBe(19);
+    expect(data.permissions.length).toBe(20);
+  });
+
+  it('enables the built-in music box on the storefront home page', async () => {
+    const response = await call('GET', '/storefront/settings');
+    expect(response.status).toBe(200);
+    expect(response.body?.data).toMatchObject({
+      music: {
+        enabled: true,
+        source: 'melody',
+        pages: 'home',
+        instrument: 'musicbox',
+        melody: 'lullaby',
+        autoplay: false,
+      },
+    });
   });
 
   it('allows Super Admin to grant and revoke back-office access by customer code', async () => {
@@ -1513,6 +1555,98 @@ describe('local supabase', () => {
     expect((await call('GET', '/admin/worklist', token)).status).toBe(403);
   });
 
+  it('grants a least-privilege secretary role to a registered customer', async () => {
+    const { data, error } = await browser().auth.signUp({
+      email: 'secretary-role@test.local',
+      password: 'secretary-role-pass-1234',
+    });
+    if (error) throw error;
+    const userId = data.user!.id;
+    const token = data.session!.access_token;
+    const db = await localDb();
+    const {
+      rows: [profile],
+    } = await db.query<{ customer_code: string }>(
+      'select customer_code from public.profiles where id = $1',
+      [userId],
+    );
+    const roleChange = {
+      customer_code: profile!.customer_code,
+      role: 'secretary',
+    };
+
+    expect(
+      (
+        await call('POST', '/admin/staff', adminToken, {
+          ...roleChange,
+          grant: true,
+        })
+      ).status,
+    ).toBe(200);
+    try {
+      const me = await call('GET', '/me', token);
+      const actor = me.body!.data as {
+        roles: string[];
+        permissions: string[];
+      };
+      expect(actor.roles).toContain('secretary');
+      expect(actor.permissions).toEqual(
+        expect.arrayContaining([
+          'orders.manage',
+          'customers.read',
+          'support.manage',
+          'products.manage',
+          'inventory.manage',
+          'wallet.manage',
+          'reports.read',
+        ]),
+      );
+      for (const permission of [
+        'payments.manage',
+        'customers.manage',
+        'reports.financial',
+        'staff.manage',
+      ])
+        expect(actor.permissions).not.toContain(permission);
+
+      expect((await call('GET', '/admin/wallet/topups', token)).status).toBe(
+        200,
+      );
+      expect((await call('GET', '/admin/secretary', token)).status).toBe(200);
+      expect(
+        (await call('GET', '/admin/payments/slips', token)).status,
+      ).toBe(403);
+      expect((await call('GET', '/admin/staff', token)).status).toBe(403);
+      expect((await call('GET', '/admin/worklist', token)).status).toBe(200);
+      expect(
+        (
+          await call('POST', '/admin/payments/slips/url', token, {
+            path: 'not-a-wallet-topup',
+          })
+        ).status,
+      ).toBe(404);
+      const balance = await call(
+        'POST',
+        `/admin/customers/${userId}/balance`,
+        token,
+        {
+          set_satang: 200,
+          expected_satang: 0,
+          credit: false,
+          note: 'fixture secretary wallet permission',
+        },
+      );
+      expect(balance.status, JSON.stringify(balance.body)).toBe(200);
+      expect(balance.body?.data).toEqual({ balance_satang: 200 });
+    } finally {
+      const revoked = await call('POST', '/admin/staff', adminToken, {
+        ...roleChange,
+        grant: false,
+      });
+      expect(revoked.status).toBe(200);
+    }
+  });
+
   it('every GET endpoint without path params answers without a server error', async () => {
     const { clearWepayCatalogCache } =
       await import('../../modules/game-topup/wepay.client');
@@ -1545,6 +1679,52 @@ describe('local supabase', () => {
       clearWepayCatalogCache();
     }
   }, 60_000);
+
+  it('product list puts sold-out products last (still listed)', async () => {
+    const { productRepository } = await import('../../modules/products/product.repository');
+    const { productListQuery } = await import('../../modules/products/dtos/product.dto');
+    const query = productListQuery.parse({ sort: 'popular', pageSize: 50 });
+    const before = (await productRepository.list(query)).items;
+    expect(before.length).toBeGreaterThan(1);
+    const first = before[0]!;
+    const db = await localDb();
+    await db.query(`update public.products set status = 'out_of_stock' where id = $1`, [first.id]);
+    try {
+      const after = (await productRepository.list(query)).items;
+      // สินค้าหมดยังแสดง แต่อยู่ท้ายรายการ
+      expect(after.map((i) => i.id)).toContain(first.id);
+      expect(after.at(-1)!.id).toBe(first.id);
+    } finally {
+      await db.query(`update public.products set status = 'active' where id = $1`, [first.id]);
+    }
+  });
+
+  it('deal end time per product comes from active promotions on its packages', async () => {
+    const { productRepository } = await import('../../modules/products/product.repository');
+    const db = await localDb();
+    const { rows } = await db.query<{ id: string; product_id: string }>(
+      `select id, product_id from public.product_variants where active order by product_id limit 1`,
+    );
+    const variant = rows[0]!;
+    const ends = new Date(Date.now() + 3 * 3600e3).toISOString();
+    const past = new Date(Date.now() - 3600e3).toISOString();
+    const made = await db.query<{ id: string }>(
+      `insert into public.promotions (slug, kind, title, ends_at, active)
+       values ('deal-end-test', 'general', 'ทดสอบเวลาจบดีล', $1, true),
+              ('deal-end-expired', 'general', 'ดีลหมดเวลาแล้ว', $2, true) returning id`,
+      [ends, past],
+    );
+    try {
+      for (const { id } of made.rows)
+        await db.query(`insert into public.promotion_items (promotion_id, variant_id) values ($1, $2)`, [id, variant.id]);
+      const map = await productRepository.dealEndsByProduct([variant.product_id]);
+      // ได้เวลาของโปรที่ยังไม่จบ ไม่ใช่โปรที่หมดเวลาแล้ว
+      expect(Date.parse(map[variant.product_id]!)).toBe(Date.parse(ends));
+      expect(await productRepository.dealEndsByProduct([])).toEqual({});
+    } finally {
+      await db.query(`delete from public.promotions where slug in ('deal-end-test', 'deal-end-expired')`);
+    }
+  });
 
   it('GET endpoints with params resolve against seeded rows', async () => {
     const products = await call('GET', '/products');
@@ -3518,6 +3698,8 @@ describe('local supabase', () => {
     expect(listed.find((p) => p.slug === 'stuck-product')).toMatchObject({
       clearance_badge: 'ป้ายทดสอบ',
       from_price_satang: 3900, // ราคาเริ่มต้น = แพ็กเกจถูกสุดหลังลด (odd)
+      to_price_satang: 10000,
+      stock_total: null, // มีทั้งของในคลังและแพ็กเกจแบบนับจำนวน
     });
     const home = (await call('GET', '/storefront/home')).body!.data as {
       clearance: { slug: string }[];
@@ -6114,6 +6296,12 @@ describe('local supabase', () => {
       final_unit_satang: 3000,
       quota_left: 2,
     });
+    // การ์ดสินค้า: ราคาตัวแทนต่ำสุดต่อสินค้า เห็นเฉพาะตัวแทน · ลูกค้าทั่วไป/ไม่ล็อกอินได้ {}
+    const cardPrices = (token?: string) =>
+      call('GET', `/premium/reseller-prices?ids=${productId},not-a-uuid`, token).then((r) => r.body!.data);
+    expect(await cardPrices(rs.token)).toEqual({ [productId]: 3000 });
+    expect(await cardPrices(a.token)).toEqual({});
+    expect(await cardPrices()).toEqual({});
     // ลูกค้าทั่วไปยังเห็นราคาปลีก ไม่มีโควตา
     expect(
       (

@@ -52,7 +52,7 @@ export const productService = {
   /** สินค้าสำหรับ Section หน้าแรก */
   homeShelves() {
     return cached('catalog:v1:home-shelves', TTL, async () => {
-      const [featured, bestSellers, newArrivals, onSale, clearance] =
+      const [featured, bestSellers, newArrivals, onSale, clearance, flashSaleEndsAt] =
         await Promise.all([
           productRepository.list(
             productListQuery.parse({ featured: true, pageSize: 8 }),
@@ -67,12 +67,18 @@ export const productService = {
             productListQuery.parse({ onSale: true, pageSize: 24 }),
           ),
           clearanceShelf(),
+          productRepository.flashSaleEndsAt(),
         ]);
+      const specialOffers = onSale.items.slice(0, 8);
+      // เวลาจบดีลจริงต่อสินค้า (จากโปรโมชันที่ผูกแพ็กเกจ) → นับถอยหลังบนการ์ดดีล
+      const dealEndsAt = await productRepository.dealEndsByProduct(specialOffers.map((p) => p.id));
       return {
         featured: featured.items,
         bestSellers: bestSellers.items,
         newArrivals: newArrivals.items,
-        specialOffers: onSale.items.slice(0, 8),
+        specialOffers,
+        flashSaleEndsAt,
+        dealEndsAt,
         clearance,
       };
     });

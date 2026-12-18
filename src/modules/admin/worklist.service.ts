@@ -44,7 +44,10 @@ function requireStaff(actor: Actor | null) {
   const a = requireActor(actor);
   if (
     a.mfaRequired ||
-    !a.roles.some((role) => role === 'super_admin' || role === 'admin')
+    !a.roles.some(
+      (role) =>
+        role === 'super_admin' || role === 'admin' || role === 'secretary',
+    )
   )
     throw errors.forbidden();
   return a;
@@ -76,9 +79,12 @@ export interface WorkCounts {
 }
 
 /** ป้ายตัวเลขแต่ละคิว → สิทธิ์ที่ต้องมีจึงเห็น */
-const COUNT_PERMISSION: Record<keyof WorkCounts, Permission> = {
+const COUNT_PERMISSION: Record<
+  keyof WorkCounts,
+  Permission | readonly Permission[]
+> = {
   slips: 'payments.manage',
-  topups: 'payments.manage',
+  topups: ['payments.manage', 'wallet.manage'],
   reviews: 'reviews.moderate',
   redemptions: 'rewards.manage',
   tickets: 'support.manage',
@@ -172,7 +178,11 @@ export const worklistService = {
     return Object.fromEntries(
       (Object.keys(COUNT_PERMISSION) as (keyof WorkCounts)[]).map((k) => [
         k,
-        a.permissions.has(COUNT_PERMISSION[k]) ? Number(row[k] ?? 0) : 0,
+        (typeof COUNT_PERMISSION[k] === 'string'
+          ? a.permissions.has(COUNT_PERMISSION[k])
+          : COUNT_PERMISSION[k].some((p) => a.permissions.has(p)))
+          ? Number(row[k] ?? 0)
+          : 0,
       ]),
     ) as unknown as WorkCounts;
   },
@@ -226,9 +236,11 @@ export const worklistService = {
       sections.push({
         key: 'approvals',
         title: 'รออนุมัติ',
-        hint: 'สลิป เติมเงิน รีวิว แลกรางวัล เคลม',
+        hint: can('payments.manage')
+          ? 'สลิปชำระสินค้า เติมเงิน รีวิว แลกรางวัล เคลม'
+          : 'รายการเติมเงินกระเป๋ารอตรวจ',
         icon: 'shield-check',
-        href: '/admin/payments',
+        href: can('payments.manage') ? '/admin/payments' : '/admin/wallet',
         total: approvals.items.length,
         items: approvals.items.slice(0, LIMIT * 2),
       });
@@ -435,6 +447,10 @@ async function approvalItems(can: (p: Permission) => boolean) {
               at: s.created_at,
             });
         }),
+    );
+  }
+  if (can('payments.manage') || can('wallet.manage')) {
+    jobs.push(
       db()
         .from('wallet_topups')
         .select(

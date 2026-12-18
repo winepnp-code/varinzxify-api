@@ -11,14 +11,14 @@ export interface Actor {
   email: string | null;
   roles: RoleCode[];
   permissions: ReadonlySet<Permission>;
-  /** พนักงานที่ยังไม่ยืนยัน 2FA ในเซสชันนี้: สิทธิ์หลังบ้านถูกระงับจนกว่าจะยืนยัน */
+  /** super admin ที่ยังไม่ยืนยัน 2FA ในเซสชันนี้: สิทธิ์หลังบ้านถูกระงับจนกว่าจะยืนยัน (บทบาทอื่นไม่ต้องใช้ 2FA) */
   mfaRequired: boolean;
   aal?: 'aal1' | 'aal2' | null;
   invited?: boolean;
 }
 
 /**
- * ค่าเริ่มต้นบังคับ 2FA สำหรับพนักงาน
+ * ค่าเริ่มต้นบังคับ 2FA สำหรับ super admin (ใช้ใน loadActor ด้านล่าง)
  * ปิดได้ด้วย STAFF_REQUIRE_MFA=false เฉพาะตอนพัฒนา หรือเมื่อใช้ Supabase จำลอง (e2e production build: playwright.flow.config.ts)
  * เพราะตัวจำลอง (database/local/gotrue.ts) ไม่รองรับ 2FA · Supabase จริงบน production บังคับเสมอ
  */
@@ -47,15 +47,15 @@ export async function loadActor(
     roles: { role_permissions: { permission_code: Permission }[] } | null;
   }[];
   const isSuperAdmin = rows.some(({ role_code }) => role_code === 'super_admin');
-  const staff = rows.some(
-    ({ role_code }) => role_code === 'super_admin' || role_code === 'admin',
-  );
-  const mfaRequired = staff && staffMfa() && aal !== 'aal2';
+  // บังคับยืนยัน 2FA เฉพาะ super admin · admin / เลขา / สมาชิก ใช้รหัสผ่านอย่างเดียว
+  const mfaRequired = isSuperAdmin && staffMfa() && aal !== 'aal2';
   const permissions = new Set<Permission>();
   for (const r of rows) {
     if (
       mfaRequired ||
-      (r.role_code !== 'super_admin' && r.role_code !== 'admin')
+      (r.role_code !== 'super_admin' &&
+        r.role_code !== 'admin' &&
+        r.role_code !== 'secretary')
     )
       continue;
     for (const p of r.roles?.role_permissions ?? []) {

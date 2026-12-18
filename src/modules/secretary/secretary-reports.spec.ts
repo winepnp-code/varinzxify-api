@@ -112,9 +112,10 @@ describe('รายงานในแชตเลขา', () => {
     await expect(
       read(actor, { confirmed: true, period: 'year' }),
     ).rejects.toThrow();
+    // แอดมินไม่ต้องยืนยัน 2FA (บังคับเฉพาะ super admin)
     await expect(
       read({ ...actor, aal: 'aal1' }, { confirmed: true }),
-    ).rejects.toMatchObject({ code: 'mfa_required' });
+    ).resolves.toMatchObject({ sales: expect.any(Number) });
     await expect(read(actor, { confirmed: true })).resolves.toMatchObject({
       sales: expect.any(Number),
     });

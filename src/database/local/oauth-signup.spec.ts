@@ -46,10 +46,12 @@ it('มีสิทธิ์หลังบ้านครบโดยไม่�
     const grants = async () =>
       (await db.query(`select role_code, count(*)::int as total
         from public.role_permissions group by role_code order by role_code`)).rows;
+    // migration 20270105003000_secretary_role.sql เพิ่มสิทธิ์ wallet.manage (admin/super_admin) และบทบาทเลขา 7 สิทธิ์
     expect(await grants()).toEqual([
-      { role_code: 'admin', total: 17 },
+      { role_code: 'admin', total: 18 },
+      { role_code: 'secretary', total: 7 },
       { role_code: 'staff', total: 6 },
-      { role_code: 'super_admin', total: 19 },
+      { role_code: 'super_admin', total: 20 },
     ]);
     expect((await db.query('select * from public.user_roles')).rows).toEqual([]);
     await db.exec(`delete from public.role_permissions

@@ -90,6 +90,10 @@ r.get('/sales-mix', async (c) =>
 r.get('/reports', async (c) =>
   opsService.salesReport(await c.actor(), c.query),
 );
+// แถบสรุปยอดขาย วันนี้/สัปดาห์/เดือน/สะสม (หน้า /admin/reports) → opsService.salesPeriods
+r.get('/reports/periods', async (c) =>
+  opsService.salesPeriods(await c.actor()),
+);
 r.get(
   '/audit-logs',
   async (c) => adminService.auditLogs(await c.actor(), c.query),
@@ -440,7 +444,7 @@ r.post('/staff', async (c) => {
   return opsService.grantRoleByCode(
     await c.actor(),
     str(b.customer_code),
-    oneOf(b.role, ['admin', 'staff'] as const),
+    oneOf(b.role, ['admin', 'secretary', 'staff'] as const),
     b.grant !== false,
   );
 });

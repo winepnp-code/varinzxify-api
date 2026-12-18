@@ -8,6 +8,7 @@ export type Permission =
   | 'inventory.manage'
   | 'orders.manage'
   | 'payments.manage'
+  | 'wallet.manage'
   | 'customers.read'
   | 'customers.manage'
   | 'memberships.manage'
@@ -24,7 +25,7 @@ export type Permission =
   | 'audit.read'
   | 'settings.manage';
 
-export type RoleCode = 'super_admin' | 'admin' | 'staff' | 'customer' | 'reseller';
+export type RoleCode = 'super_admin' | 'admin' | 'secretary' | 'staff' | 'customer' | 'reseller';
 
 /** The signed-in user as the API reports it at GET /api/v1/me */
 export interface MeView {
@@ -33,7 +34,7 @@ export interface MeView {
   email: string | null;
   roles: RoleCode[];
   permissions: Permission[];
-  /** Staff who have not passed 2FA in this session: back-office permissions are withheld until they do */
+  /** Super admin who has not passed 2FA in this session: back-office permissions are withheld until they do (other roles never need 2FA) */
   mfaRequired: boolean;
 }
 

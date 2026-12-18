@@ -9,6 +9,7 @@ const schema = z.object({
   API_URL: z.url().default('http://localhost:3001'),
   SUPABASE_URL: z.url().optional(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
+  TURNSTILE_SECRET_KEY: z.string().min(1).optional(),
   OMISE_SECRET_KEY: z.string().startsWith('skey_').optional(),
   OMISE_WEBHOOK_SECRET: z.string().min(1).optional(),
   REDIS_URL: z
@@ -41,6 +42,7 @@ function read() {
     API_URL: e.NEXT_PUBLIC_API_URL || e.API_URL || undefined,
     SUPABASE_URL: e.NEXT_PUBLIC_SUPABASE_URL || e.SUPABASE_URL || undefined,
     SUPABASE_SERVICE_ROLE_KEY: e.SUPABASE_SERVICE_ROLE_KEY || undefined,
+    TURNSTILE_SECRET_KEY: e.TURNSTILE_SECRET_KEY?.trim() || undefined,
     OMISE_SECRET_KEY: e.OMISE_SECRET_KEY || undefined,
     OMISE_WEBHOOK_SECRET: e.OMISE_WEBHOOK_SECRET || undefined,
     REDIS_URL: e.REDIS_URL || undefined,

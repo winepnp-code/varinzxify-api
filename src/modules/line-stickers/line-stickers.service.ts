@@ -202,9 +202,8 @@ async function browseStorefront(search: string, code: string | undefined, page: 
     throw new Error('line_sticker_catalog_unavailable');
   }
   if (!line.products.length && partner?.length) return { products: partner, hasMore: false };
-  // ถ้า Nethinat ล่ม ยังแสดงชื่อและรูปจาก LINE Store ได้ ส่วนราคาจะตรวจเมื่อเลือกชุด
-  if (!partner) return line;
-  const coins = new Map(partner.map(item => [item.product_code, item.coins]));
+  // เมื่อรายการจาก Nethinat โหลดไม่ได้ ยังใช้ผลตรวจเหรียญที่ไม่หมดอายุได้
+  const coins = new Map((partner ?? []).map(item => [item.product_code, item.coins] as const));
   const checked = await queuedStickerCoins(line.products.map(item => item.product_code), coins,
     new Map(line.products.map(item => [item.product_code, item.name])));
   return { products: line.products.map(item => ({ ...item, coins: coins.get(item.product_code) ?? checked.get(item.product_code) ?? null })), hasMore: line.hasMore };

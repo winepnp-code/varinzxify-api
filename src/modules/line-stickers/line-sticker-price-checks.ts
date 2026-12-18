@@ -80,7 +80,9 @@ export async function runLineStickerPriceChecks() {
   const names = new Map<string, string>([...(home?.products.map(product => [product.product_code, product.name] as const) ?? []),
     ...themes.products.map(product => [product.id, product.name] as const)]);
   await enqueue([...names.keys()], themeCoins, names);
-  const jobs = unwrap<CheckJob[]>(await db().rpc('claim_line_sticker_price_checks'));
+  const jobs = unwrap<CheckJob[]>(await db().rpc('claim_line_home_price_checks', {
+    p_home: home?.products.map(product => product.product_code) ?? [],
+  }));
   for (let offset = 0; offset < jobs.length; offset += 4) {
     await Promise.all(jobs.slice(offset, offset + 4).map(verifyPriceCheck));
   }

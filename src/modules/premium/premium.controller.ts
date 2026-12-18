@@ -18,6 +18,7 @@ import { premiumKinds, premiumService } from './premium.service';
  *   POST /api/v1/premium/buy                     ซื้อทันทีด้วยยอดเงิน { variant_id, quantity, inputs, idempotency_key }
  *   GET  /api/v1/premium/orders/:id/delivery     ข้อมูลรับสินค้าทั้งออเดอร์ (เจ้าของ/แอดมิน orders.manage · คนอื่น 404)
  *   POST /api/v1/premium/units/:id/claim         แจ้งเคลมหน่วย { reason } → เปิดเรื่องให้แอดมินเปลี่ยน (เจ้าของเท่านั้น)
+ *   GET  /api/v1/premium/reseller-prices?ids=  ราคาตัวแทนต่ำสุดต่อสินค้า (การ์ดสินค้า · เฉพาะตัวแทน)
  *   GET  /api/v1/premium/products/:id/me         ราคาของผู้ซื้อคนนี้ (ตัวแทน/VIP) + โควตาที่เหลือ          (ระยะ 3)
  *   POST /api/v1/premium/buy-direct              จ่ายตรง QR/บัตร { ...buy, method, card_token? }           (ระยะ 3)
  *   POST /api/v1/premium/units/:id/renew         ต่ออายุจอเดิมด้วยยอดเงิน { idempotency_key }              (ระยะ 3)
@@ -157,6 +158,7 @@ r.post(
 
 // ระยะ 3: ราคาตัวแทน · จ่ายตรง QR/บัตร · ต่ออายุ · รายการรอส่ง · รายงาน · ผู้ให้บริการ · Telegram
 r.get('/premium/products/:id/me', async (c) => premiumService.myPrices(await c.actor(), c.param('id')));
+r.get('/premium/reseller-prices', async (c) => premiumService.resellerFromPrices(await c.actor(), c.query.ids));
 r.post(
   '/premium/buy-direct',
   async (c) => premiumService.buyDirect(await c.actor(), await c.body(), c.ip),
