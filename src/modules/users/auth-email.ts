@@ -77,6 +77,12 @@ async function send(
   link: string,
 ): Promise<AuthEmailResult> {
   if (isLocalSupabase()) {
+    // ลิงก์ในคำตอบ = ใครขอรีเซ็ตก็ได้ลิงก์เข้าบัญชีคนอื่น → ให้เฉพาะตอนพัฒนา (next dev) หรือเทสต์ที่ตั้ง AUTH_DEV_LINKS=true
+    // (production build ที่ตั้ง LOCAL_SUPABASE=true เพื่อเดโม จะไม่ได้ลิงก์ · ตรวจความปลอดภัยข้อ 17)
+    const showLink =
+      process.env.NODE_ENV !== 'production' ||
+      process.env.AUTH_DEV_LINKS === 'true';
+    if (!showLink) return { status: 'email_sent' };
     console.info(`[auth-email] (โหมดพัฒนา ไม่ส่งจริง) ${kind} → ${to}: ${link}`);
     return { status: 'email_sent', dev_link: link };
   }

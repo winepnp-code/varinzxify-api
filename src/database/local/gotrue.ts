@@ -111,9 +111,8 @@ function userJson(u: UserRow) {
   };
 }
 
-function session(u: UserRow, issuer: string) {
+function session(u: UserRow, issuer: string, sessionId: string = randomUUID()) {
   const now = Math.floor(Date.now() / 1000);
-  const sessionId = randomUUID();
   const user = userJson(u);
   const access_token = signJwt({
     iss: issuer,
@@ -125,6 +124,8 @@ function session(u: UserRow, issuer: string) {
     aal: 'aal1',
     amr: [{ method: 'password', timestamp: now }],
     session_id: sessionId,
+    // เวลาออก token ละเอียดระดับ ms ใช้เทียบกับการยกเลิก session (sessionAlive)
+    iat_ms: Date.now(),
     is_anonymous: false,
     app_metadata: user.app_metadata,
     user_metadata: user.user_metadata,
@@ -135,6 +136,7 @@ function session(u: UserRow, issuer: string) {
     typ: 'refresh',
     sub: u.id,
     sid: sessionId,
+    iat_ms: Date.now(),
     iat: now,
     exp: now + REFRESH_TTL,
   });
@@ -171,11 +173,51 @@ async function userById(db: PGlite, id: string) {
   );
 }
 
+/**
+ * ยกเลิก session แบบ Supabase จริง (ข้อ 1/17 การตรวจความปลอดภัย):
+ * - ออกจากระบบ (scope local) = ยกเลิก session นี้ · global = ทุก session · others = ทุก session ยกเว้นนี้
+ * - เปลี่ยนรหัสผ่าน = ยกเลิก session อื่นทั้งหมด (แอดมิน/API เปลี่ยนให้ = ยกเลิกทุก session)
+ * token ที่ถูกยกเลิกใช้เรียก GET user (API ใช้ตรวจตัวตน) และต่ออายุไม่ได้
+ */
+async function sessionTables(db: PGlite) {
+  await db.exec(`create table if not exists auth.local_revoked_sessions (session_id text primary key, revoked_at timestamptz not null default now());
+    create table if not exists auth.local_session_floor (user_id uuid primary key, not_before bigint not null, keep_session text)`);
+}
+async function revokeSession(db: PGlite, sessionId: string) {
+  await sessionTables(db);
+  await db.query('insert into auth.local_revoked_sessions (session_id) values ($1) on conflict do nothing', [sessionId]);
+}
+async function revokeUserSessions(db: PGlite, userId: string, keepSession: string | null) {
+  await sessionTables(db);
+  await db.query(
+    `insert into auth.local_session_floor (user_id, not_before, keep_session) values ($1, $2, $3)
+     on conflict (user_id) do update set not_before = excluded.not_before, keep_session = excluded.keep_session`,
+    [userId, Date.now(), keepSession],
+  );
+}
+async function sessionAlive(db: PGlite, userId: string, sessionId: unknown, claims: Record<string, unknown>) {
+  const issuedAt = typeof claims.iat_ms === 'number' ? claims.iat_ms : typeof claims.iat === 'number' ? claims.iat * 1000 : 0;
+  await sessionTables(db);
+  const sid = typeof sessionId === 'string' ? sessionId : '';
+  if (sid && (await db.query('select 1 from auth.local_revoked_sessions where session_id = $1', [sid])).rows.length) return false;
+  const floor = (await db.query<{ not_before: string; keep_session: string | null }>('select not_before, keep_session from auth.local_session_floor where user_id = $1', [userId])).rows[0];
+  if (!floor || (floor.keep_session && floor.keep_session === sid)) return true;
+  // token ที่ออกก่อนเวลาที่ยกเลิก = ใช้ไม่ได้
+  return issuedAt >= Number(floor.not_before);
+}
+
+const bearerSid = (headers: Headers) => {
+  const auth = headers.get('authorization') ?? '';
+  const c = auth.startsWith('Bearer ') ? verifyJwt(auth.slice(7)) : null;
+  return typeof c?.session_id === 'string' ? c.session_id : null;
+};
+
 async function bearerUser(db: PGlite, headers: Headers) {
   const auth = headers.get('authorization') ?? '';
   const claims = auth.startsWith('Bearer ') ? verifyJwt(auth.slice(7)) : null;
   if (!claims || claims.typ === 'refresh' || typeof claims.sub !== 'string')
     return null;
+  if (!(await sessionAlive(db, claims.sub, claims.session_id, claims))) return null;
   const u = await userById(db, claims.sub);
   return u && !isBanned(u) ? u : null;
 }
@@ -244,6 +286,7 @@ async function handleAdmin(
        on conflict (user_id) do update set password_hash = excluded.password_hash`,
       [id, hashPassword(body.password)],
     );
+    await revokeUserSessions(db, id, null);
   }
   const meta = body.user_metadata ?? body.data;
   if (meta && typeof meta === 'object') {
@@ -451,7 +494,16 @@ export async function handleAuth(
           'Invalid Refresh Token: Refresh Token Not Found',
         );
       if (isBanned(u)) return BANNED();
-      return { status: 200, body: session(u, issuer) };
+      if (!(await sessionAlive(db, u.id, claims.sid, claims)))
+        return fail(
+          400,
+          'refresh_token_not_found',
+          'Invalid Refresh Token: Refresh Token Not Found',
+        );
+      return {
+        status: 200,
+        body: session(u, issuer, typeof claims.sid === 'string' ? claims.sid : undefined),
+      };
     }
     return fail(
       400,
@@ -490,6 +542,7 @@ export async function handleAuth(
         'update auth.local_credentials set password_hash = $2 where user_id = $1',
         [u.id, hashPassword(body.password)],
       );
+      await revokeUserSessions(db, u.id, bearerSid(headers));
     }
     // เปลี่ยนอีเมล: ของจริงส่งลิงก์ยืนยันไปอีเมลใหม่ก่อน · โหมดพัฒนาบนเครื่องเปลี่ยนทันที (ไม่มีระบบส่งอีเมล)
     if (typeof body.email === 'string' && body.email.trim()) {
@@ -517,7 +570,16 @@ export async function handleAuth(
     return { status: 200, body: userJson((await userById(db, u.id))!) };
   }
 
-  if (route === 'POST logout') return { status: 204, body: null };
+  if (route === 'POST logout') {
+    const u = await bearerUser(db, headers);
+    const sid = bearerSid(headers);
+    if (u) {
+      const scope = url.searchParams.get('scope') ?? 'global';
+      if (scope === 'local' && sid) await revokeSession(db, sid);
+      else await revokeUserSessions(db, u.id, scope === 'others' ? sid : null);
+    }
+    return { status: 204, body: null };
+  }
 
   if (route === 'POST recover') {
     console.info(
