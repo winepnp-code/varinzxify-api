@@ -72,7 +72,11 @@ r.post(
   { rate: 'write' },
 );
 
-r.get('/admin/premium/kinds', async () => premiumKinds());
+// API หลังบ้านทุกตัวต้องตรวจสิทธิ์ แม้ข้อมูลเป็นค่าคงที่ (ไม่ล็อกอิน = 401, ลูกค้า = 403)
+r.get('/admin/premium/kinds', async (c) => {
+  requirePermission(await c.actor(), 'products.manage');
+  return premiumKinds();
+});
 r.get('/admin/premium/templates', async (c) => premiumService.templates(await c.actor()));
 r.post(
   '/admin/premium/templates',

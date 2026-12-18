@@ -1,6 +1,7 @@
 import { checkTenantRoute } from '../../modules/rental/tenant';
 import { type LIMITS, rateLimit } from '../guards/rate-limit.guard';
-import { errorResponse, errors, json } from '../http/http';
+import { AppError, errorResponse, errors, json } from '../http/http';
+import { logIgnoredPriceFields, securityLog } from '../logger/security-log';
 
 import { RequestContext } from './request-context';
 
@@ -126,7 +127,36 @@ export function createRouter(all: Route[]) {
           if (!r.ok) throw errors.tooMany(r.retryAfterSeconds);
         }
         if (process.env.RENTAL_TENANT) await checkTenantRoute(route.method,route.pattern);
+        // ด่านกลางของ API หลังบ้าน (ข้อ 9): ไม่ล็อกอิน = 401 · ไม่ใช่พนักงาน (หรือ super admin ยังไม่ยืนยัน 2FA) = 403
+        // ตรวจก่อนโค้ดของ route ใดๆ (ตรวจรูปแบบข้อมูล/หาข้อมูล) — สิทธิ์รายเมนูยังตรวจซ้ำใน service ด้วย requirePermission
+        if (isAdminRoute(route.pattern)) {
+          const actor = await ctx.actor();
+          if (!actor) throw errors.unauthorized();
+          if (actor.mfaRequired || !actor.roles.some((r) => STAFF_ROLES.has(r)))
+            throw errors.forbidden();
+        }
+        // คำสั่งซื้อ/ตะกร้า/ซื้อทันที: ราคาคิดจากฐานข้อมูลเท่านั้น ถ้าหน้าเว็บส่งราคามา = บันทึก log แล้วไม่ใช้ (ข้อ 19)
+        if (route.method !== 'GET' && isPurchaseRoute(route.pattern)) {
+          const body = await ctx.body().catch(() => null);
+          const actor = await ctx.actor();
+          logIgnoredPriceFields(body, {
+            ip: ctx.ip,
+            userId: actor?.userId,
+            method: route.method,
+            path: ctx.url.pathname,
+          });
+        }
         const result = await route.handler(ctx);
+        // บันทึกการใช้งานหลังบ้าน (ผ่านด่านสิทธิ์ใน service แล้ว) → common/logger/security-log.ts
+        if (isAdminRoute(route.pattern)) {
+          const actor = await ctx.actor();
+          securityLog('admin_access', {
+            ip: ctx.ip,
+            userId: actor?.userId,
+            method: route.method,
+            path: ctx.url.pathname,
+          });
+        }
         if (result instanceof Response) return result;
         const headers = { 'Cache-Control': route.cache ?? NO_STORE };
         if (route.status === 204)
@@ -137,6 +167,7 @@ export function createRouter(all: Route[]) {
         }
         return json(result ?? null, { status: route.status ?? 200, headers });
       } catch (err) {
+        await logDenied(err, ctx, route.method);
         return errorResponse(err);
       }
     }
@@ -152,3 +183,43 @@ export function createRouter(all: Route[]) {
     );
   };
 }
+
+/** ถูกปฏิเสธสิทธิ์ / โดนจำกัด / ยอดเงินไม่ตรง → บันทึก log ความปลอดภัย (ไม่มีข้อมูลลับ) */
+async function logDenied(err: unknown, ctx: RequestContext, method: string) {
+  if (!(err instanceof AppError)) return;
+  const event =
+    err.status === 401
+      ? 'unauthorized'
+      : err.status === 403
+        ? 'forbidden'
+        : err.status === 429
+          ? 'rate_limited'
+          : err.code === 'amount_mismatch'
+            ? 'price_mismatch'
+            : null;
+  if (!event) return;
+  const actor = await ctx.actor().catch(() => null);
+  securityLog(event, {
+    ip: ctx.ip,
+    userId: actor?.userId,
+    method,
+    path: ctx.url.pathname,
+    detail: err.code,
+  });
+}
+
+/** endpoint ที่สร้างคำสั่งซื้อหรือใส่ของลงตะกร้า (ตรวจช่องราคาที่หน้าเว็บส่งมา) */
+function isPurchaseRoute(pattern: string) {
+  return (
+    pattern === '/orders' ||
+    pattern.startsWith('/cart') ||
+    pattern.includes('/buy') ||
+    pattern.endsWith('/checkout') ||
+    pattern.endsWith('/orders')
+  ) && !pattern.startsWith('/admin');
+}
+
+/** บทบาทที่เข้าหลังบ้านได้ (ตรงกับ worklist.service.ts requireStaff และ canAccessBackOffice ฝั่งหน้าเว็บ) */
+const STAFF_ROLES = new Set(['super_admin', 'admin', 'secretary']);
+const isAdminRoute = (pattern: string) =>
+  pattern === '/admin' || pattern.startsWith('/admin/');
