@@ -32,6 +32,7 @@ import {
   topupSubmit,
 } from './dtos/wallet.dto';
 import { missingGatewayTable } from './wallet-gateway.service';
+import { assertUploadedFile } from '../../shared/security/upload-check';
 
 const EXT: Record<string, string> = {
   'image/png': 'png',
@@ -174,6 +175,8 @@ export const walletService = {
     await assertCanSubmitTopup(a.userId);
     const { expected_fee_satang, ...data } = topupSubmit.parse(input);
     if (!data.storage_path.startsWith(`${a.userId}/`)) throw errors.forbidden();
+    // ตรวจชนิดไฟล์จากเนื้อไฟล์จริง (shared/security/upload-check.ts)
+    await assertUploadedFile('payment-slips', data.storage_path, { userId: a.userId });
     const info = (await settingsService.getPublic()).payment_info;
     const { fee_bps, fee_satang } = creditQuote(creditRules.parse(info?.wallet_credit ?? {}), 'bank', data.amount_satang);
     if (expected_fee_satang !== undefined && expected_fee_satang !== fee_satang)

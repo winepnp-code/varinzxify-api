@@ -17,6 +17,7 @@ import { spentByUser } from '../users/user.service';
 
 import { toCsv } from './csv';
 import { assertUploadSpace } from './storage.service';
+import { assertUploadedFile } from '../../shared/security/upload-check';
 
 const term = (q: unknown) =>
   typeof q === 'string'
@@ -108,6 +109,7 @@ export const opsService = {
     if (path.startsWith('library/')) {
       unwrap(await db().from('shop_media').select('path').eq('path',path).single(),'รูปในคลัง');
     } else if (!path.startsWith(`${productId}/`)) throw errors.forbidden();
+    else await assertUploadedFile('product-images', path); // ตรวจชนิดไฟล์จากเนื้อไฟล์จริง (shared/security/upload-check.ts)
     unwrap(
       await db()
         .from('product_images')

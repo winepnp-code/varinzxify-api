@@ -4,6 +4,7 @@ import { requirePermission, type Actor } from '../../common/guards/actor.guard';
 import { errors, paginationSchema, rangeOf, pageMeta, unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 import { readStorageUsage } from './storage.service';
+import { assertUploadedFile } from '../../shared/security/upload-check';
 
 const fields = 'path,label,folder,bytes,sha256';
 type Media = { path:string;label:string;folder:string;bytes:number;sha256:string };
@@ -24,6 +25,7 @@ export const mediaService = {
     const row=z.object({path:z.string().max(180),folder,label:z.string().trim().min(1).max(120)}).parse(input);
     const bucket=db().storage.from('product-images');
     if (!row.path.startsWith('library/'+a.userId+'/') || !/^library\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(webp|jpg|png|avif)$/.test(row.path)) throw errors.forbidden();
+    await assertUploadedFile('product-images', row.path, { userId: a.userId }); // ตรวจชนิดไฟล์จากเนื้อไฟล์จริง (shared/security/upload-check.ts)
     const blob=unwrap(await bucket.download(row.path),'ไฟล์รูปภาพ');
     if(!blob.size || blob.size>2097152) throw errors.badRequest('ไฟล์ต้องไม่เกิน 2 MB');
     const bytes=Buffer.from(await blob.arrayBuffer());

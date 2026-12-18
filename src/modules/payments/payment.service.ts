@@ -22,6 +22,7 @@ import { startFeelFreePay } from './feelfreepay.service';
 import { paymentRepository } from './payment.repository';
 import { checkSlip, type SlipCheckOutcome } from './slip-check';
 import type { PaymentNext } from './types/payment.type';
+import { assertUploadedFile } from '../../shared/security/upload-check';
 
 export const paymentService = {
   /** เริ่มชำระเงินตามช่องทางของคำสั่งซื้อ (เรียกครั้งเดียวต่อคำสั่งซื้อ; ถ้ามีอยู่แล้วคืนของเดิม) */
@@ -159,6 +160,8 @@ export const paymentService = {
     const data = slipSubmit.parse(input);
     if (!data.storage_path.startsWith(`${a.userId}/`)) throw errors.forbidden();
     const payment = await assertOwnPayment(a, data.payment_id);
+    // ตรวจชนิดไฟล์จากเนื้อไฟล์จริง (shared/security/upload-check.ts)
+    await assertUploadedFile('payment-slips', data.storage_path, { userId: a.userId });
     // ต่อเวลาจองสินค้าระหว่างรอตรวจ
     await db()
       .from('orders')

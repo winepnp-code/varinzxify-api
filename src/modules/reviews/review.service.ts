@@ -7,6 +7,7 @@ import {
 } from '../../common/guards/actor.guard';
 import { errors, unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
+import { assertUploadedFile } from '../../shared/security/upload-check';
 
 export const reviewInput = z.object({
   order_item_id: z.uuid(),
@@ -71,6 +72,9 @@ export const reviewService = {
       throw errors.unprocessable('not_delivered', 'รีวิวได้หลังได้รับสินค้าแล้ว');
     if (data.image_paths.some((p) => !p.startsWith(`${a.userId}/`)))
       throw errors.forbidden();
+    // ตรวจชนิดไฟล์จากเนื้อไฟล์จริง (shared/security/upload-check.ts)
+    for (const p of data.image_paths)
+      await assertUploadedFile('review-images', p, { userId: a.userId });
     const review = unwrap(
       await db()
         .from('reviews')

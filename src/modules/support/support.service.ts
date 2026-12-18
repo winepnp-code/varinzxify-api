@@ -10,6 +10,7 @@ import { errors, unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
 import { ticketInput } from './dtos/support.dto';
+import { assertUploadedFile } from '../../shared/security/upload-check';
 
 export const supportService = {
   /** แจ้งปัญหา / แจ้งเคลมตามเงื่อนไขรับประกัน */
@@ -54,6 +55,12 @@ export const supportService = {
       !data.attachment_path.startsWith(`${a.userId}/`)
     )
       throw errors.forbidden();
+    // ตรวจชนิดไฟล์จากเนื้อไฟล์จริง (shared/security/upload-check.ts)
+    if (data.attachment_path)
+      await assertUploadedFile('support-attachments', data.attachment_path, {
+        userId: a.userId,
+        allowPdf: true,
+      });
 
     const ticket = unwrap(
       await db()
