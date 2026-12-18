@@ -45,6 +45,27 @@ describe('settingSchemas', () => {
     ).toBe(false);
   });
 
+  it('theme.logo_anim ได้ค่าเริ่มต้นเมื่อไม่มี และปฏิเสธค่าเกินช่วง', () => {
+    const colors = { primary: '#b83e78', background: '#fffbfc', mode: 'light' };
+    expect(settingSchemas.theme.parse(colors).logo_anim).toEqual({
+      enabled: true,
+      style: 'mask',
+      loop: true,
+      speed: 1,
+      hold: 2.5,
+      hover: true,
+    });
+    expect(
+      settingSchemas.theme.parse({ ...colors, logo_anim: { style: 'sweep', loop: false } })
+        .logo_anim,
+    ).toMatchObject({ style: 'sweep', loop: false, hold: 2.5 });
+    for (const bad of [{ speed: 5 }, { hold: 0 }, { style: 'spin' }]) {
+      expect(
+        settingSchemas.theme.safeParse({ ...colors, logo_anim: bad }).success,
+      ).toBe(false);
+    }
+  });
+
   it('home_design accepts original, presets and ordered overrides', () => {
     const schema = settingSchemas.home_design;
     const showcase = { template: 'showcase', card: 'purchase' };

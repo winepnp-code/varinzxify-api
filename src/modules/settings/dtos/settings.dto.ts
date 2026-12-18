@@ -122,6 +122,9 @@ export const TOAST_POSITIONS = [
 export const MOTION_LEVELS = ['full', 'calm', 'off'] as const;
 /** แบบแบนเนอร์หลักหน้าแรก (setting "home_text".hero_style) */
 export const HERO_STYLES = ['classic', 'carousel', 'fullwidth'] as const;
+/** แบบแอนิเมชันโลโก้หัวเว็บ: 01 เผยซ้ายไปขวา · 02 ทีละตัวอักษร · 03 แสงวิ่งผ่าน (theme.logo_anim.style) */
+export const LOGO_ANIM_STYLES = ['mask', 'letters', 'sweep'] as const;
+
 export const BUTTON_EFFECTS = [
   'classic',
   'lift',
@@ -302,6 +305,25 @@ export const settingSchemas = {
     radius: z.number().min(0).max(2).default(1.25),
     heading_font: z.enum(THEME_FONTS).default(DEFAULT_HEADING_FONT),
     body_font: z.enum(THEME_FONTS).default(DEFAULT_BODY_FONT),
+    // แอนิเมชันโลโก้บนหัวเว็บ → AnimatedLogo (varinzxify-client/src/components/ui/animated-logo.tsx)
+    // ร้านเก่าที่ยังไม่มีช่องนี้ได้ค่าเริ่มต้นทั้งหมด
+    logo_anim: z
+      .object({
+        enabled: z.boolean().default(true),
+        style: z.enum(LOGO_ANIM_STYLES).default('mask'),
+        loop: z.boolean().default(true), // false = เล่นครั้งเดียวแล้วค้างไว้
+        speed: z.number().min(0.5).max(2).default(1), // ตัวคูณความเร็ว (2 = เร็วขึ้น 2 เท่า)
+        hold: z.number().min(1).max(6).default(2.5), // วินาทีที่ค้างไว้ก่อนซ่อน
+        hover: z.boolean().default(true), // ชี้/แตะโลโก้แล้วเล่นใหม่
+      })
+      .default({
+        enabled: true,
+        style: 'mask',
+        loop: true,
+        speed: 1,
+        hold: 2.5,
+        hover: true,
+      }),
   }),
   contact: z.object({
     hours: z.string().max(80).nullable(),
