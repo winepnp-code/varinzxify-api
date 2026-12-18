@@ -51,7 +51,12 @@ r.post(
 );
 /** เปลี่ยนรหัสผ่านเอง (ต้องใส่รหัสเดิม) — จำกัดความถี่ใน service */
 r.post('/password', async (c) =>
-  userService.changePassword(await c.actor(), await c.body()),
+  userService.changePassword(
+    await c.actor(),
+    await c.body(),
+    // token ของเครื่องนี้ ใช้ออกจากระบบเครื่องอื่นหลังเปลี่ยนรหัส (เครื่องนี้ยังอยู่)
+    c.request.headers.get('authorization')?.slice(7) ?? null,
+  ),
 );
 /** ลบบัญชีของตัวเอง (ล้างข้อมูลส่วนตัว + ระงับถาวร) — จำกัดความถี่ใน service */
 r.post('/delete', async (c) =>
@@ -78,10 +83,11 @@ pub.get('/username-available', async (c) =>
   userService.usernameAvailable(c.query, c.ip),
 );
 
-/** สาธารณะ: เข้าสู่ระบบด้วยชื่อผู้ใช้ (หน้า /login → server action loginWithUsername) */
+/** สาธารณะ: เข้าสู่ระบบด้วยอีเมลหรือชื่อผู้ใช้ (หน้า /login → server action loginWithPassword) · /login-username = ชื่อเดิม เก็บไว้ให้หน้าเว็บรุ่นก่อน */
 const auth = routes('/auth');
 auth.post('/owner-invite', async (c) => dispatchOwnerInvitation(await c.body()));
 r.post('/accept-owner-invite', async (c) => acceptOwnerInvitation(await c.actor()));
+auth.post('/login', async (c) => userService.login(await c.body(), c.ip));
 auth.post('/login-username', async (c) =>
   userService.loginWithUsername(await c.body(), c.ip),
 );

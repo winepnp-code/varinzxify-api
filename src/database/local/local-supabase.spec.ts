@@ -2247,14 +2247,21 @@ describe('local supabase', () => {
     for (let i = 0; i < 5; i++)
       statuses.push(
         (
-          await call('POST', '/auth/login-username', undefined, {
-            username: 'ratelimit_me',
+          await call('POST', '/auth/login', undefined, {
+            // ผิดด้วยชื่อผู้ใช้ 3 ครั้ง + อีเมล 2 ครั้ง → นับรวมที่บัญชีเดียวกัน (users/login-guard.ts)
+            identifier: i < 3 ? 'ratelimit_me' : 'RL-User@test.local',
             password: 'wrong-pass-1',
           })
         ).status,
       );
-    // ครั้งที่ 1 สำเร็จ + ผิด 4 ครั้ง = 5 ครั้งในโควตา · ครั้งที่ 6 ต้องถูกกัน
-    expect(statuses).toEqual([401, 401, 401, 401, 429]);
+    // นับเฉพาะครั้งที่ผิด: ล็อกอินสำเร็จครั้งแรกไม่นับ · ผิด 5 ครั้งยังตอบ 401 ตามปกติ
+    expect(statuses).toEqual([401, 401, 401, 401, 401]);
+    // ครั้งที่ 6 โดนล็อก 15 นาที → 429 แม้รหัสถูก
+    const locked = await call('POST', '/auth/login', undefined, {
+      identifier: 'ratelimit_me',
+      password: 'limit-pass-1',
+    });
+    expect(locked.status).toBe(429);
   });
 
   it('signup, resend and password reset emails come from the API (no Supabase mailer limit)', async () => {

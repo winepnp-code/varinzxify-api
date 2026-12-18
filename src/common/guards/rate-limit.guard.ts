@@ -28,6 +28,10 @@ export const LIMITS = {
   signup: { limit: 10, windowSeconds: 600 },
   /** อีเมลบัญชีต่อ 1 อีเมลปลายทาง — กันยิงอีเมลใส่คนอื่น */
   authEmail: { limit: 3, windowSeconds: 600 },
+  /** รหัสผ่านผิดต่อ 1 บัญชี (อีเมล/ชื่อผู้ใช้) — นับเฉพาะครั้งที่ผิด → users/login-guard.ts */
+  loginFail: { limit: 5, windowSeconds: 900 },
+  /** รหัสผ่านผิดต่อ 1 IP — นับเฉพาะครั้งที่ผิด → users/login-guard.ts */
+  loginFailIp: { limit: 20, windowSeconds: 900 },
 } as const;
 
 const REDIS_UNAVAILABLE_RETRY_SECONDS = 30;
@@ -38,14 +42,19 @@ const DB_FALLBACK = new Set<keyof typeof LIMITS>([
   'auth',
   'signup',
   'authEmail',
+  'loginFail',
+  'loginFailIp',
 ]);
+
+/** bucket ที่ production ต้องปิด (fail-closed) เมื่อนับไม่ได้เลย เพราะเป็นด่านกันสุ่มรหัส */
+const FAIL_CLOSED = new Set<keyof typeof LIMITS>(['auth', 'loginFail', 'loginFailIp']);
 
 /**
  * production ต้องหยุดงาน auth เมื่อ Redis ใช้งานไม่ได้ เพราะไม่มีตัวกัน brute-force
  * local/test ยังทำงานต่อได้เพื่อให้พัฒนาและรัน integration test โดยไม่ต้องมี Redis
  */
 function unavailable(bucket: keyof typeof LIMITS): RateLimitResult {
-  const failClosed = bucket === 'auth' && process.env.NODE_ENV === 'production';
+  const failClosed = FAIL_CLOSED.has(bucket) && process.env.NODE_ENV === 'production';
   return failClosed
     ? {
         ok: false,
@@ -148,6 +157,68 @@ async function dbRateLimit(
     };
   } catch {
     console.error('[rate-limit] database fallback unavailable', { bucket });
+    return unavailable(bucket);
+  }
+}
+
+/**
+ * ดูว่าเกินโควตาแล้วหรือยัง "โดยไม่นับเพิ่ม" — ใช้กับด่านรหัสผิด (users/login-guard.ts)
+ * ล็อกอินต้องเช็กก่อนตรวจรหัส แล้วค่อยนับเพิ่มด้วย rateLimit() เฉพาะครั้งที่รหัสผิด
+ * Redis ใช้ไม่ได้ → อ่านตาราง rate_limit_hits ตรง (service role) · อ่านไม่ได้เลย → production ปิด (fail-closed)
+ */
+export async function peekLimit(
+  bucket: keyof typeof LIMITS,
+  identifier: string,
+  now = Date.now(),
+): Promise<RateLimitResult> {
+  const { limit, windowSeconds } = LIMITS[bucket];
+  const windowStart = now - windowSeconds * 1000;
+  const result = (count: number, oldest: number): RateLimitResult => {
+    const ok = count < limit;
+    return {
+      ok,
+      remaining: Math.max(0, limit - count),
+      retryAfterSeconds: ok
+        ? 0
+        : Math.max(1, Math.ceil((oldest + windowSeconds * 1000 - now) / 1000)),
+    };
+  };
+  const redis = getRedis();
+  // ตั้ง Redis ไว้แต่ยังไม่เชื่อม: เชื่อมก่อน (ตัวนับจริงอยู่ใน Redis ถ้าไปอ่านฐานข้อมูลจะนับขาด)
+  if (redis && (redis.status === 'wait' || redis.status === 'end'))
+    await redis.connect().catch(() => undefined);
+  if (redis && redis.status === 'ready') {
+    try {
+      const key = `rl:${bucket}:${identifier}`;
+      const res = await redis
+        .multi()
+        .zremrangebyscore(key, 0, windowStart)
+        .zcard(key)
+        .zrange(key, 0, 0, 'WITHSCORES')
+        .exec();
+      if (res && res.length === 3 && !res.some(([err]) => err)) {
+        const count = Number(res[1]?.[1]);
+        const oldest = Number((res[2]?.[1] as string[] | undefined)?.[1] ?? now);
+        if (Number.isInteger(count)) return result(count, oldest);
+      }
+    } catch {
+      console.error('[rate-limit] redis peek unavailable', { bucket });
+    }
+  }
+  try {
+    // ตัวนับสำรองใช้ key `${bucket}:${identifier}` แบบเดียวกับ rpc rate_limit_hit
+    const { data, count, error } = await db()
+      .from('rate_limit_hits')
+      .select('hit_at', { count: 'exact' })
+      .eq('key', `${bucket}:${identifier}`)
+      .gte('hit_at', new Date(windowStart).toISOString())
+      .order('hit_at', { ascending: true })
+      .limit(1);
+    if (error) throw error;
+    const first = (data as { hit_at: string }[] | null)?.[0];
+    return result(count ?? 0, first ? Date.parse(first.hit_at) : now);
+  } catch {
+    console.error('[rate-limit] database peek unavailable', { bucket });
     return unavailable(bucket);
   }
 }

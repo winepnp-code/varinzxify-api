@@ -14,6 +14,7 @@ vi.mock('../../config/env.validation', () => ({
 }));
 vi.mock('../../common/guards/rate-limit.guard', () => ({
   rateLimit: async () => ({ ok: true }),
+  peekLimit: async () => ({ ok: true, remaining: 5, retryAfterSeconds: 0 }),
 }));
 vi.mock('../../database/supabase.service', () => ({ db: vi.fn() }));
 vi.mock('../../database/supabase-admin', () => ({

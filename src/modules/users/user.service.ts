@@ -17,6 +17,7 @@ import {
   unwrap,
 } from '../../common/http/http';
 import { logger } from '../../common/logger/logger';
+import { securityLog } from '../../common/logger/security-log';
 import { createAdminClient } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
 import {
@@ -27,6 +28,7 @@ import {
   usernameSet,
 } from '../../shared/validators/profile';
 
+import { assertLoginAllowed, recordLoginFailure } from './login-guard';
 import { verifyUsernameLogin } from './login-turnstile';
 import {
   diffProfile,
@@ -34,6 +36,7 @@ import {
   logProfileChanges,
   logProfileEvent,
 } from './profile-history';
+import { assertUploadedFile } from '../../shared/security/upload-check';
 
 /** ช่องข้อมูลบัญชีที่หน้าเว็บอ่านได้ (ของตัวเองเท่านั้น) */
 export const PROFILE_COLUMNS =
@@ -180,6 +183,9 @@ export const userService = {
     const data = profileSelfUpdate.parse(input);
     if (data.avatar_path && !data.avatar_path.startsWith(`${a.userId}/`))
       throw errors.forbidden();
+    // ตรวจชนิดไฟล์จากเนื้อไฟล์จริง (shared/security/upload-check.ts)
+    if (data.avatar_path)
+      await assertUploadedFile('avatars', data.avatar_path, { userId: a.userId });
     const keys = Object.keys(data);
     if (!keys.length) return { id: a.userId };
     const before = unwrap(
@@ -262,40 +268,69 @@ export const userService = {
   },
 
   /**
-   * POST /auth/login-username — เข้าสู่ระบบด้วยชื่อผู้ใช้ (หน้าเว็บ login-form.tsx → server action loginWithUsername)
-   * หาอีเมลจากชื่อผู้ใช้ฝั่ง API เท่านั้น (ไม่ส่งอีเมลกลับไป กันคนเดาอีเมลจากชื่อ)
-   * ตรวจรหัสด้วย client แยกตัว (แบบ changePassword) แล้วคืน token ให้ server action ตั้ง session ผ่าน Supabase SSR
-   * ผิดทุกกรณีตอบข้อความเดียวกัน (ไม่บอกว่ามีชื่อนี้ไหม) · จำกัดครั้งต่อ IP และต่อชื่อ กันสุ่มรหัส
+   * POST /auth/login (และ /auth/login-username เดิม) — เข้าสู่ระบบด้วยอีเมลหรือชื่อผู้ใช้
+   * หน้าเว็บ login-form.tsx → server action loginWithPassword → ที่นี่ (เบราว์เซอร์ไม่ยิงรหัสผ่านตรงไป Supabase แล้ว)
+   * - ชื่อผู้ใช้: หาอีเมลฝั่ง API เท่านั้น (ไม่ส่งอีเมลกลับไป กันคนเดาอีเมลจากชื่อ)
+   * - ตรวจรหัสด้วย client แยกตัว (แบบ changePassword) แล้วคืน token ให้ server action ตั้ง session ผ่าน Supabase SSR
+   * - ผิดทุกกรณีตอบข้อความเดียวกัน (ไม่บอกว่ามีบัญชีนี้ไหม)
+   * - ด่านรหัสผิด: login-guard.ts (นับเฉพาะครั้งที่ผิด 5/บัญชี 20/IP ต่อ 15 นาที · ระหว่างล็อกตอบ 429 แม้รหัสถูก)
    */
-  async loginWithUsername(input: unknown, ip: string) {
+  async login(input: unknown, ip: string) {
+    // กันยิงรัวทั่วไปต่อ IP (นับทุกครั้ง) — ด่านรหัสผิดจริงอยู่ใน login-guard.ts
     const ipLimit = await rateLimit('api', `login-ip:${ip}`);
-    if (!ipLimit.ok) throw errors.tooMany(ipLimit.retryAfterSeconds);
-    const { username, password, captchaToken } = z
+    if (!ipLimit.ok) {
+      securityLog('rate_limited', { ip, path: '/auth/login' });
+      throw errors.tooMany(ipLimit.retryAfterSeconds);
+    }
+    const body = z
       .object({
-        username: z.string().trim().toLowerCase().min(1).max(40),
+        identifier: z.string().trim().toLowerCase().min(1).max(254).optional(),
+        username: z.string().trim().toLowerCase().min(1).max(40).optional(),
         password: z.string().min(1).max(72),
         captchaToken: z.string().trim().max(2048).optional(),
       })
       .parse(input);
-    await verifyUsernameLogin(captchaToken);
-    const userLimit = await rateLimit('auth', `login-user:${username}`);
-    if (!userLimit.ok) throw errors.tooMany(userLimit.retryAfterSeconds);
+    const identifier = body.identifier ?? body.username;
+    if (!identifier) throw errors.badRequest('กรุณากรอกอีเมลหรือชื่อผู้ใช้');
+    await verifyUsernameLogin(body.captchaToken);
+    const byEmail = identifier.includes('@');
     const invalid = () =>
-      new AppError(401, 'invalid_login', 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
-    const { data: profile, error } = await db()
-      .from('profiles')
-      .select('email')
-      .eq('username', username)
-      .maybeSingle();
-    if (error) throw error;
-    const email = (profile as { email: string | null } | null)?.email;
-    if (!email) throw invalid();
+      new AppError(
+        401,
+        'invalid_login',
+        byEmail
+          ? 'อีเมลหรือรหัสผ่านไม่ถูกต้อง'
+          : 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง',
+      );
+
+    // หาอีเมลของบัญชี (ชื่อผู้ใช้ → อีเมลในโปรไฟล์)
+    let email: string | null = byEmail ? identifier : null;
+    if (!byEmail) {
+      const { data: profile, error } = await db()
+        .from('profiles')
+        .select('email')
+        .eq('username', identifier)
+        .maybeSingle();
+      if (error) throw error;
+      email =
+        (profile as { email: string | null } | null)?.email?.toLowerCase() ??
+        null;
+    }
+    // key ของด่าน: อีเมล (ชื่อผู้ใช้ที่ไม่มีจริงก็ล็อกเหมือนกัน ไม่บอกว่ามีไหม)
+    const account = email ?? `name:${identifier}`;
+    await assertLoginAllowed(account, ip);
+    if (!email) {
+      await recordLoginFailure(account, ip);
+      throw invalid();
+    }
+
     const res = await createAdminClient().auth.signInWithPassword({
       email,
-      password,
+      password: body.password,
     });
     if (res.error || !res.data.session) {
       const msg = res.error?.message ?? '';
+      // 2 กรณีนี้ Supabase ตอบหลังตรวจรหัสถูกแล้ว จึงไม่นับเป็นรหัสผิด
       if (/email not confirmed/i.test(msg))
         throw new AppError(
           403,
@@ -304,12 +339,23 @@ export const userService = {
         );
       if (/banned/i.test(msg))
         throw new AppError(403, 'banned', 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อร้าน');
+      await recordLoginFailure(account, ip);
       throw invalid();
     }
+    securityLog('login_success', {
+      ip,
+      account,
+      userId: res.data.session.user?.id ?? null,
+    });
     return {
       access_token: res.data.session.access_token,
       refresh_token: res.data.session.refresh_token,
     };
+  },
+
+  /** ชื่อเดิม (endpoint /auth/login-username และ spec เก่า) — ใช้ด่านเดียวกับ login */
+  loginWithUsername(input: unknown, ip: string) {
+    return userService.login(input, ip);
   },
 
   /** POST /me/avatar/upload — ออก signed upload URL ไปโฟลเดอร์ของตัวเองใน bucket avatars */
@@ -332,7 +378,11 @@ export const userService = {
    * POST /me/password — ลูกค้าเปลี่ยนรหัสผ่านเอง ต้องใส่รหัสเดิมให้ถูก
    * ตรวจรหัสเดิมด้วย client ตัวใหม่ที่ทิ้งหลังใช้ (ห้ามใช้ db() ตัวกลาง เพราะ session จะติดไปกับทุก query)
    */
-  async changePassword(actor: Actor | null, input: unknown) {
+  async changePassword(
+    actor: Actor | null,
+    input: unknown,
+    currentToken: string | null = null,
+  ) {
     const a = requireActor(actor);
     const limit = await rateLimit('auth', `password:${a.userId}`);
     if (!limit.ok) throw errors.tooMany(limit.retryAfterSeconds);
@@ -351,6 +401,12 @@ export const userService = {
       if (/password/i.test(error.message))
         throw errors.unprocessable('weak_password', 'รหัสผ่านไม่ปลอดภัยพอ');
       throw error;
+    }
+    // ตั้งรหัสใหม่แล้ว session เก่าบนเครื่องอื่นต้องใช้ไม่ได้ (ตรวจความปลอดภัยข้อ 17)
+    // สั่งชัดเจนไม่พึ่งพฤติกรรมของ Supabase · ทำไม่สำเร็จ = แจ้ง log (รหัสเปลี่ยนแล้ว ไม่ย้อนกลับ)
+    if (currentToken) {
+      const { error: outErr } = await db().auth.admin.signOut(currentToken, 'others');
+      if (outErr) logger.warn('password.signout_others_failed', { userId: a.userId });
     }
     await logProfileEvent(a.userId, a.userId, 'self', 'password', 'เปลี่ยนแล้ว');
     return { ok: true };
