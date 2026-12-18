@@ -131,6 +131,19 @@ const DB_ERRORS: Record<string, [number, string]> = {
   refund_not_allowed: [409, 'คืนเงินได้เฉพาะรายการที่ยังไม่ได้ส่งของ'],
   refund_needs_account: [422, 'คำสั่งซื้อนี้ไม่มีบัญชีสมาชิก คืนเป็นยอดเงินไม่ได้'],
   provider_incomplete: [502, 'ผู้ให้บริการส่งข้อมูลมาไม่ครบ'],
+  // หมวดหมู่แบบต้นไม้ (migrations/20270106000000_category_tree.sql)
+  category_not_found: [404, 'ไม่พบหมวดหมู่'],
+  category_cycle: [422, 'ย้ายหมวดเข้าไปอยู่ใต้หมวดย่อยของตัวเองไม่ได้'],
+  category_too_deep: [422, 'หมวดหมู่ซ้อนกันได้ไม่เกิน 3 ชั้น'],
+  category_parent_has_products: [
+    409,
+    'หมวดปลายทางมีสินค้าอยู่ ย้ายสินค้าออกก่อน แล้วจึงใส่หมวดย่อยได้',
+  ],
+  category_has_children: [
+    422,
+    'หมวดนี้มีหมวดย่อย ให้เลือกหมวดย่อยที่อยู่ด้านในแทน',
+  ],
+  category_mixed_groups: [422, 'จัดลำดับได้ทีละกลุ่ม (หมวดแม่เดียวกัน)'],
 };
 
 export function fromDbError(

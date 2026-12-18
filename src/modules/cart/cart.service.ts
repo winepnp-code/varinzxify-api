@@ -1,7 +1,11 @@
 import { errors } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
-import { applyClearance, liveClearance } from '../products/clearance';
+import {
+  applyClearance,
+  categoryPrices,
+  liveClearance,
+} from '../products/clearance';
 // เติมเกม: ขายได้ไหม + ตรวจ UID ตามรูปแบบของเกม → modules/game-topup/game-topup.rules.ts
 import {
   assertPlayerRef,
@@ -17,13 +21,15 @@ export const cartService = {
     const cartId = owner ? await cartRepository.find(owner) : null;
     if (!cartId) return { id: null, lines: [], subtotal_satang: 0, count: 0 };
     // ราคาในตะกร้า = ราคาเดียวกับที่ place_order คิดจริง (ลดค้างสต๊อกอัตโนมัติ ← products/clearance.ts)
-    const [raw, live] = await Promise.all([
+    // + ส่วนลดหมวด (ใช้ราคาที่ถูกกว่า) เหมือน store_unit_price ในฐานข้อมูล
+    const [raw, live, category] = await Promise.all([
       cartRepository.lines(cartId),
       liveClearance(),
+      categoryPrices(),
     ]);
     const lines = raw.map((l) => ({
       ...l,
-      variant: applyClearance(l.variant, live),
+      variant: applyClearance(l.variant, live, category),
     }));
     const sellable = lines.filter(
       (l) => l.variant.active && l.variant.product.status === 'active',
