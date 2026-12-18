@@ -1,7 +1,9 @@
 -- ศูนย์คู่มือ: บทความที่ร้านเขียนเพิ่มเองจากหลังบ้าน (คู่มือหลักอยู่ในโค้ด varinzxify-client/src/content/guides/)
 -- API: src/modules/help (README.md) · หน้าแก้: /admin/help/articles
 -- blocks = รายการขั้นตอน/กล่องเตือน เป็นข้อความล้วน ตรวจรูปแบบด้วย zod ที่ API (help.dto.ts) ไม่รับ HTML
-create table public.help_articles (
+-- เดิมชื่อ 20270105003000_help_articles.sql (เลขซ้ำกับ secretary_role) → เปลี่ยนเลขแล้วเขียนให้รันซ้ำได้
+-- ฐานจำลองในเครื่องที่เคยรันชื่อเดิมไปแล้วจะรันไฟล์นี้อีกรอบโดยไม่พัง
+create table if not exists public.help_articles (
   id uuid primary key default gen_random_uuid(),
   slug text not null unique check (slug ~ '^[a-z0-9][a-z0-9-]{1,59}$'),
   audience text not null check (audience in ('admin', 'customer')),
@@ -16,16 +18,19 @@ create table public.help_articles (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
-create index help_articles_list_idx on public.help_articles (audience, status, sort, title);
+create index if not exists help_articles_list_idx on public.help_articles (audience, status, sort, title);
 
+drop trigger if exists help_articles_touch on public.help_articles;
 create trigger help_articles_touch before update on public.help_articles
   for each row execute function public.touch_updated_at();
+drop trigger if exists help_articles_audit on public.help_articles;
 create trigger help_articles_audit
   after insert or update or delete on public.help_articles
   for each row execute function public.audit_row();
 
 alter table public.help_articles enable row level security;
 -- อ่านผ่าน API เท่านั้น (API ใช้ service_role และกรองตามผู้อ่านเอง)
+drop policy if exists "rbac write" on public.help_articles;
 create policy "rbac write" on public.help_articles for all
   using (public.has_permission('content.manage'))
   with check (public.has_permission('content.manage'));
