@@ -175,6 +175,16 @@ export function json(data: unknown, init?: ResponseInit & { meta?: unknown }) {
   return Response.json(meta ? { data, meta } : { data }, rest);
 }
 
+/** รหัส error ของ Postgres กลุ่ม 22xxx ที่เกิดจากค่าที่ผู้ใช้ส่งมา (invalid_text_representation, string too long, ...) */
+const BAD_INPUT_CODES = new Set(['22P02', '22001', '22003', '22007', '22008', '22021', '22023', '22P05']);
+function postgresCode(err: unknown): string | null {
+  for (const e of [err, (err as { cause?: unknown } | null)?.cause]) {
+    const code = (e as { code?: unknown } | null)?.code;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
+  }
+  return null;
+}
+
 export function errorResponse(err: unknown): Response {
   if (err instanceof AppError) {
     const headers = new Headers();
@@ -212,6 +222,13 @@ export function errorResponse(err: unknown): Response {
       { status: 400 },
     );
   }
+  // ข้อมูลจากผู้ใช้รูปแบบผิดที่หลุดไปถึงฐานข้อมูล (เช่น id ไม่ใช่ uuid, ข้อความมี byte แปลก, ตัวเลขเกินช่วง) = 400 ไม่ใช่ 500
+  const pgCode = postgresCode(err);
+  if (pgCode && BAD_INPUT_CODES.has(pgCode))
+    return Response.json(
+      { error: { code: 'bad_request', message: 'ข้อมูลไม่ถูกต้อง' } },
+      { status: 400 },
+    );
   const id = crypto.randomUUID();
   logger.error('unhandled', { id, err });
   // ไม่ส่งรายละเอียดภายในกลับไปให้ผู้ใช้

@@ -165,13 +165,17 @@ export const productRepository = {
     if (query.category) req = req.eq('cat.slug', query.category);
     if (query.kind) req = req.eq('kind', query.kind); // ช่องทางขาย (channels.controller.ts)
     if (query.featured) req = req.eq('is_featured', true);
-    if (query.q)
+    // คำค้นสาธารณะ: เหลือเฉพาะตัวอักษร/ตัวเลขของทุกภาษา ตัดเครื่องหมายของ tsquery (& | ! ( ) : ' *) ออก
+    // ค่าถูกส่งเป็นพารามิเตอร์อยู่แล้ว แต่เครื่องหมายพวกนี้ทำให้ to_tsquery พังเป็น error 500
+    const words = (query.q ?? '')
+      .split(/\s+/)
+      .map((w) => w.replace(/[^\p{L}\p{M}\p{N}]/gu, ''))
+      .filter((w) => /[\p{L}\p{N}]/u.test(w))
+      .slice(0, 8);
+    if (words.length)
       req = req.textSearch(
         'search',
-        query.q
-          .split(/\s+/)
-          .map((w) => `${w}:*`)
-          .join(' & '),
+        words.map((w) => `${w}:*`).join(' & '),
         { config: 'simple' },
       );
 
