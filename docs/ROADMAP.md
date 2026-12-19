@@ -379,6 +379,16 @@
 - ส่งแบบเบื้องหลัง: `src/shared/notify/telegram.ts` + คิวตาราง `outbox` เดิม (kind `telegram`, ข้อความอยู่ใน `payload`) · ฐานข้อมูลใส่คิวผ่าน `queue_telegram()` · งาน `outbox` (ทุก 1 นาที, `premium/premium.outbox.ts`) ส่งออก (รวมข้อความที่รอเป็นก้อนเดียว กัน Telegram จำกัด ~20 ข้อความ/นาที)
 - API: `GET/PUT /admin/settings/telegram` · `GET/PUT /admin/telegram/token` · `POST /admin/telegram/test` (ส่งข้อความทดสอบ)
 - คำขอใบกำกับภาษี + สลิปเติมเงินรอตรวจ + เงินเข้ากระเป๋า: trigger ใน `20261224000000_telegram_tax_topup.sql` (ส่งแค่ยอดเงินและชนิด ไม่ส่งเลขภาษี/ที่อยู่/อีเมลลูกค้า)
+- ✅ **ฟีดร้านแบบแชต** (`20270107000000_telegram_alert_feed.sql`) รูปแบบ `[หัวข้อ]` + บรรทัด ชื่อผู้ใช้ `ชื่อ(รหัส 8 ตัว)` / สินค้า / จำนวน / ราคา
+  - ขายแล้วทุกชนิด: constraint trigger `orders_telegram_feed` (deferred = ทำงานตอน commit เห็นรายการสินค้าครบ) · key ต่อเหตุการณ์ใน `queue_telegram_once()` กันส่งซ้ำ · ข้ามออเดอร์ทดสอบและออเดอร์ LINE (มีแจ้งของตัวเอง)
+    สวิตช์: `on_order_paid` แอปพรีเมียม/สินค้าทั่วไป/สมาชิก · `on_order_game` เกม/มือถือ/บัตร · `on_order_font` · `on_preorder` พรีออเดอร์ใหม่+ส่งของแล้ว · `on_order_issue` จ่ายแล้วแต่ล้มเหลว/คืนเงิน/ยกเลิก
+    ข้อความ "ขายแล้ว" เดิมใน `mark_order_paid` ถูกข้ามใน `queue_telegram()` (ย้ายมาฟีดนี้)
+  - เติมเงิน/สลิปรอตรวจ: มีชื่อผู้ใช้ ช่องทาง รหัสอ้างอิง (ไม่ส่งหมายเหตุที่ทีมงานพิมพ์)
+  - `on_staff_login` ทีมงาน (ไม่ใช่ customer/reseller) ล็อกอิน ← trigger บน `auth.users.last_sign_in_at`
+  - `on_site_change` ทีมงานแก้สินค้า/ค่าตั้ง/สิทธิ์ ← trigger บน `audit_logs` (คน+หมวดเดียวกันใน 10 นาที = ครั้งเดียว · ส่งแค่ชื่อรายการ ไม่ส่งค่าที่แก้)
+  - `on_system` เว็บล่ม/กลับมาปกติ: งาน monitor ส่งตรงไม่ผ่านคิว (`admin/monitor-telegram.ts`) · ฐานข้อมูลล่ม = ใช้ `TELEGRAM_BOT_TOKEN` + `TELEGRAM_ALERT_CHAT_ID` จาก env (ครั้งแรก + ซ้ำทุก 1 ชม. + แจ้งตอนกลับมา · กันซ้ำด้วย Redis ถ้ามี)
+  - `on_deploy` อัปเดตเวอร์ชัน: monitor เทียบ `VERCEL_GIT_COMMIT_SHA` กับ `monitor_state.version`
+  - ⬜ API ดับทั้งตัว = แจ้งเองไม่ได้ ต้องใช้ตัวเช็ก uptime ภายนอกยิง `GET /api/v1/health/ready`
 
 ---
 

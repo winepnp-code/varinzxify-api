@@ -5,6 +5,12 @@ import { isLocalSupabase } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
 import { categoryService } from '../categories/category.service';
 import { runOutbox } from '../premium/premium.outbox';
+import {
+  alertDatabaseDown,
+  alertDatabaseRecovered,
+  deployMessage,
+  sendSystemTelegram,
+} from './monitor-telegram';
 import { settingsService } from '../settings/settings.service';
 
 /**
@@ -32,6 +38,8 @@ export interface MonitorState {
   last_recovery_at?: string | null;
   last_recovery_kind?: 'outbox' | 'cache' | null;
   checked_at?: string;
+  /** เวอร์ชันที่ deploy ล่าสุดที่เห็น (VERCEL_GIT_COMMIT_SHA) → แจ้ง "อัปเดตระบบ" เมื่อเปลี่ยน */
+  version?: string | null;
 }
 
 const STATE_KEY = 'monitor_state';
@@ -338,6 +346,8 @@ export async function runMonitor() {
   const [database, queue] = runtime;
   if (database.level === 'fail') {
     logger.error('monitor.database_unavailable');
+    // ฐานข้อมูลล่ม = อ่านค่าตั้ง Telegram ไม่ได้ → ส่งผ่าน env token + chat สำรอง (monitor-telegram.ts)
+    await alertDatabaseDown(database.detail);
     return {
       level: 'fail',
       issues: runtime
@@ -346,6 +356,7 @@ export async function runMonitor() {
       alerted: false,
     };
   }
+  await alertDatabaseRecovered();
   const prev = await readState();
   const shopUrl = new URL(env().SITE_URL);
   const probeEnabled = !isLocalSupabase() && shopUrl.protocol === 'https:';
@@ -380,10 +391,20 @@ export async function runMonitor() {
         ? now.toISOString()
         : (prev?.last_recovery_at ?? null),
       last_recovery_kind: recovery ?? prev?.last_recovery_kind ?? null,
+      version: env().VERCEL_GIT_COMMIT_SHA ?? prev?.version ?? null,
     },
     p_message: text,
   });
   if (error) throw error;
+  // Telegram: ระบบมีปัญหา/กลับมาปกติ (ส่งตรง) + อัปเดตเวอร์ชัน (ผ่านคิว queue_telegram เช็กสวิตช์ on_deploy เอง)
+  if (committed && text) await sendSystemTelegram(text);
+  const deployed = committed
+    ? deployMessage(prev?.version, env().VERCEL_GIT_COMMIT_SHA, env().VERCEL_GIT_COMMIT_MESSAGE)
+    : null;
+  if (deployed) {
+    const { error: queueError } = await db().rpc('queue_telegram', { p_event: 'deploy', p_text: deployed });
+    if (queueError) logger.warn('monitor.deploy_queue_failed');
+  }
   if (committed && recovery) {
     try {
       if (recovery === 'outbox') {

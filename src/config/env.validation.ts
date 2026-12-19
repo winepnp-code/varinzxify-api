@@ -36,6 +36,11 @@ const schema = z.object({
   RDCW_CLIENT_SECRET: z.string().optional(),
   // แจ้งร้านผ่าน Telegram (ฝั่ง API เท่านั้น ห้ามส่งไปหน้าเว็บ) → shared/notify/telegram.ts
   TELEGRAM_BOT_TOKEN: z.string().regex(/^\d+:[\w-]{20,}$/).optional(),
+  // chat สำรองสำหรับแจ้ง "เว็บล่ม" ตอนฐานข้อมูลใช้ไม่ได้ (อ่าน chat id จากค่าตั้งไม่ได้) → admin/system-monitor.ts
+  TELEGRAM_ALERT_CHAT_ID: z.string().optional(), // ไม่บังคับรูปแบบที่นี่ (ผิด = API ไม่ล่ม แค่ไม่ส่ง)
+  // เวอร์ชันที่ deploy (Vercel ใส่ให้เอง) → แจ้ง "อัปเดตระบบ" ใน Telegram
+  VERCEL_GIT_COMMIT_SHA: z.string().optional(),
+  VERCEL_GIT_COMMIT_MESSAGE: z.string().optional(),
 });
 
 function read() {
@@ -63,6 +68,9 @@ function read() {
     RDCW_CLIENT_ID: e.RDCW_CLIENT_ID || undefined,
     RDCW_CLIENT_SECRET: e.RDCW_CLIENT_SECRET || undefined,
     TELEGRAM_BOT_TOKEN: e.TELEGRAM_BOT_TOKEN || undefined,
+    TELEGRAM_ALERT_CHAT_ID: e.TELEGRAM_ALERT_CHAT_ID?.trim() || undefined,
+    VERCEL_GIT_COMMIT_SHA: e.VERCEL_GIT_COMMIT_SHA || undefined,
+    VERCEL_GIT_COMMIT_MESSAGE: e.VERCEL_GIT_COMMIT_MESSAGE || undefined,
   });
 }
 
