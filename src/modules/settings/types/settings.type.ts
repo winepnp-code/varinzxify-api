@@ -107,7 +107,12 @@ export interface MusicSettings {
 /** ช่องทางขาย / โหมดหน้าเว็บ (ดู settingSchemas.channels และ modules/channels/channel.registry.ts) */
 export type ChannelSettings = { home: ChannelKey } & Partial<
   Record<ChannelKey, boolean>
->;
+> & {
+    /** แท็บหัวเว็บที่แอดมินเลือก (id จาก varinzxify-client/src/lib/nav-links.ts) · ไม่ตั้ง = ค่าเริ่มต้น */
+    header_tabs?: string[];
+    /** ปุ่มลัดใต้แบนเนอร์หน้าแรกร้านแน่น · ไม่ตั้ง = ค่าเริ่มต้น */
+    home_chips?: string[];
+  };
 
 /** ดันสินค้าค้างสต๊อก (ดู settingSchemas.stock_push) */
 export interface StockPushSettings {

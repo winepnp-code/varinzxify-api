@@ -66,6 +66,18 @@ describe('settingSchemas', () => {
     }
   });
 
+  it('channels เก็บแท็บหัวเว็บ/ปุ่มลัดหน้าแรกตามลำดับ และปฏิเสธ id ซ้ำหรือรูปแบบแปลก', () => {
+    const parse = (v: unknown) => settingSchemas.channels.safeParse(v);
+    // ไม่ตั้ง = ไม่มีช่อง (หน้าเว็บใช้ค่าเริ่มต้น) · ข้อมูลเก่ายังผ่าน
+    expect(parse({}).data?.header_tabs).toBeUndefined();
+    const ok = parse({ header_tabs: ['home', 'fonts', 'line-stickers'], home_chips: [] });
+    expect(ok.data?.header_tabs).toEqual(['home', 'fonts', 'line-stickers']);
+    expect(ok.data?.home_chips).toEqual([]);
+    expect(parse({ header_tabs: ['home', 'home'] }).success).toBe(false);
+    expect(parse({ header_tabs: ['javascript:alert(1)'] }).success).toBe(false);
+    expect(parse({ header_tabs: Array.from({ length: 13 }, (_, i) => `t${i}`) }).success).toBe(false);
+  });
+
   it('home_design accepts original, presets and ordered overrides', () => {
     const schema = settingSchemas.home_design;
     const showcase = { template: 'showcase', card: 'purchase' };

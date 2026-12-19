@@ -161,6 +161,12 @@ const musicTrack = z.object({
   title: z.string().trim().max(100).default(''),
 });
 const musicPlaylist = z.array(musicTrack).max(50).default([]);
+/** รายการ id ลิงก์เมนู (ไม่ซ้ำ) ← channels.header_tabs / home_chips */
+const navLinkIds = (max: number) =>
+  z
+    .array(z.string().regex(/^[a-z][a-z0-9-]{0,39}$/))
+    .max(max)
+    .refine((ids) => new Set(ids).size === ids.length, 'ลิงก์ซ้ำกัน');
 
 export const settingSchemas = {
   home_design: homeDesignSchema,
@@ -289,6 +295,10 @@ export const settingSchemas = {
     mobile: z.boolean().default(false), // เติมเงินมือถือ /mobile (wePAY mtopup)
     cards: z.boolean().default(false), // บัตรเงินสด/บัตรเกม /cards (wePAY cashcard)
     'line-stickers': z.boolean().default(true),
+    // แท็บหัวเว็บ / ปุ่มลัดหน้าแรก ที่แอดมินเลือก + เรียงเอง (id ลิงก์จาก varinzxify-client/src/lib/nav-links.ts)
+    // ไม่ตั้ง = ค่าเริ่มต้นของหน้าเว็บ · เก็บเป็นข้อความ: เว็บเพิ่มลิงก์ใหม่ได้โดยไม่ต้องแก้ API (ไม่รู้จัก = ข้าม)
+    header_tabs: navLinkIds(12).optional(),
+    home_chips: navLinkIds(20).optional(),
   }),
   store: z.object({
     name: z.string().min(1).max(60),
