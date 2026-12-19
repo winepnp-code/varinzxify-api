@@ -6,6 +6,8 @@ export interface OrderItemView {
   unit_price_satang: number;
   player_uid: string | null;
   player_server?: string | null;
+  /** จ่ายบิล: ยอดบิลไม่รวมค่าบริการ (ประเภทอื่น = null) */
+  bill_amount_satang?: number | null;
   requires_delivery_login?: boolean;
   delivery_mode_snapshot?: 'inventory' | 'manual' | 'provider' | null;
   game_delivery?: {

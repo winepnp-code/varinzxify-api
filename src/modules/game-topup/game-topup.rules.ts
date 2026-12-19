@@ -7,7 +7,14 @@ import { errors } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 import { mockGameDeliveryEnabled } from '../orders/game-delivery.mock';
 
-import { needsServer, ref1Of, uidRegex, wepayConfigured } from './wepay.client';
+import { type PricingRule, salePrice } from './topup-pricing';
+import {
+  type BillMeta,
+  needsServer,
+  ref1Of,
+  uidRegex,
+  wepayConfigured,
+} from './wepay.client';
 
 // ---------------------------------------------------------------------
 // รหัสแพ็กเกจ (product_variants.provider_sku)
@@ -42,9 +49,10 @@ export const TYPE_META = {
     code: 'wpm',
   },
   cashcard: { kind: 'card', slug: 'card', label: 'บัตร', code: 'wpc' },
+  billpay: { kind: 'bill', slug: 'bill', label: 'จ่ายบิล', code: 'wpb' },
 } as const;
 
-/** ค่า pay_to_ref1 ตามประเภท: เกม = "UID เซิร์ฟเวอร์" · มือถือ = เบอร์ · บัตร = 0000000000 (เอกสาร wePAY) */
+/** ค่า pay_to_ref1 ตามประเภท: เกม = "UID เซิร์ฟเวอร์" · มือถือ = เบอร์ · บัตร = 0000000000 (เอกสาร wePAY) · บิล = เลขอ้างอิงที่ 1 */
 export function payRef1(
   type: string,
   uid: string,
@@ -52,7 +60,56 @@ export function payRef1(
 ) {
   if (type === 'cashcard') return '0000000000';
   if (type === 'mtopup') return uid.replace(/\D/g, '');
+  if (type === 'billpay') return uid.trim();
   return ref1Of(uid, server);
+}
+
+// ---------------------------------------------------------------------
+// จ่ายบิล (billpay)
+// ---------------------------------------------------------------------
+/** ราคาแพ็กเกจจ่ายบิล = ค่าบริการ (หน้าบัตร = ค่าธรรมเนียม wePAY ต่อรายการ) → ใช้ตอนนำเข้า + ซิงก์ */
+export function billPackagePrice(feeBaht: number, rule: PricingRule) {
+  return salePrice(feeBaht, 0, rule);
+}
+
+/** เลขอ้างอิงบิล: ตัวอักษร/ตัวเลข/ขีด/จุด/ช่องว่าง ≤ 40 ตัว (กันอักขระแปลกส่งต่อให้ wePAY) */
+const BILL_REF = /^[0-9A-Za-z][0-9A-Za-z .\-/]{0,39}$/;
+
+/**
+ * ตรวจยอดบิล + เลขอ้างอิงตามข้อมูลบิลจาก wePAY ก่อนรับเงิน (place_order ตรวจยอดซ้ำอีกชั้น)
+ * คืนค่าที่ทำความสะอาดแล้ว: ref1 (เก็บใน player_uid), ref2/ref3 (เก็บใน order_items.bill_refs)
+ */
+export function checkBillInput(
+  bill: BillMeta,
+  input: { amount_baht?: number; ref1?: string; ref2?: string; ref3?: string },
+) {
+  const amount = Math.round((input.amount_baht ?? 0) * 100);
+  if (!(amount > 0) || amount < Math.round(bill.min * 100) || amount > Math.round(bill.max * 100))
+    throw errors.unprocessable(
+      'bill_amount_invalid',
+      `ยอดบิลต้องอยู่ระหว่าง ${bill.min.toLocaleString('th-TH')} – ${bill.max.toLocaleString('th-TH')} บาท`,
+    );
+  const refs: Record<'ref1' | 'ref2' | 'ref3', string> = { ref1: '', ref2: '', ref3: '' };
+  for (const r of bill.refs) {
+    const v = (input[r.key] ?? '').trim().replace(/\s+/g, ' ');
+    if (!v) throw errors.unprocessable('bill_ref_required', `กรุณากรอก ${r.name}`);
+    if (!BILL_REF.test(v))
+      throw errors.unprocessable('bill_ref_invalid', `${r.name} มีตัวอักษรที่ไม่รองรับ`);
+    refs[r.key] = v;
+  }
+  if (!refs.ref1) throw errors.unprocessable('bill_ref_required', 'กรุณากรอกเลขอ้างอิงของบิล');
+  return { amount_satang: amount, ...refs };
+}
+
+/** ข้อมูลบิลที่นำเข้าแล้วของผู้ให้บริการนี้ (null = ยังไม่นำเข้า) */
+export async function importedBill(company: string): Promise<BillMeta | null> {
+  const { data } = await db()
+    .from('game_topup_games')
+    .select('bill')
+    .eq('type', 'billpay')
+    .eq('company_id', company)
+    .maybeSingle();
+  return ((data as { bill: BillMeta | null } | null)?.bill) ?? null;
 }
 
 /** 90 → "90" · 90.02 → "90.02" (ตรงกับที่ wePAY ใช้แยกแพ็กเกจ) */
@@ -106,6 +163,8 @@ export async function gameTopupLive() {
 /** แพ็กเกจโหมด provider นี้ขายได้ตอนนี้ไหม (wepay = ต้องเปิดจริง · อื่นๆ = โหมดทดสอบเท่านั้น) */
 export async function providerSellable(sku: string | null | undefined) {
   if (!sku) return false;
+  // จ่ายบิลต้องกรอกยอดบิล → ซื้อได้ที่หน้า /bills เท่านั้น (ไม่ผ่านตะกร้า · place_order ปฏิเสธถ้าไม่มียอด)
+  if (parseWepaySku(sku)?.type === 'billpay') return false;
   if (parseWepaySku(sku)) return gameTopupLive();
   return mockGameDeliveryEnabled();
 }
@@ -131,6 +190,7 @@ export async function assertPlayerRef(
   const parsed = parseWepaySku(sku);
   if (!parsed) return;
   if (parsed.type === 'cashcard') return; // บัตร: ไม่ต้องกรอกอะไร
+  if (parsed.type === 'billpay') return; // บิล: ตรวจด้วย checkBillInput() ใน game-topup.service.ts
   if (parsed.type === 'mtopup') {
     // เติมผิดเบอร์ = เงินเข้าเบอร์คนอื่น → ตรวจเข้มก่อนรับเงิน
     if (!/^0\d{9}$/.test((uid ?? '').replace(/[\s-]/g, '')))

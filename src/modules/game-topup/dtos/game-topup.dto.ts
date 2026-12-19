@@ -2,13 +2,18 @@ import { z } from 'zod';
 
 import { pricingRule, WEPAY_TYPES } from '../topup-pricing';
 
-/** POST /game-topup/orders — สั่งเติมเกม/เติมมือถือ/ซื้อบัตรทันที (จ่ายด้วยยอดเงินในกระเป๋า ไม่ผ่านตะกร้า)
+/** POST /game-topup/orders — สั่งเติมเกม/เติมมือถือ/ซื้อบัตร/จ่ายบิลทันที (จ่ายด้วยยอดเงินในกระเป๋า ไม่ผ่านตะกร้า)
  *  player_uid: เกม = UID · มือถือ = เบอร์ 10 หลัก · บัตร = ไม่ต้องส่ง (service ใส่ 'CARD' ให้) */
 export const gameTopupOrderInput = z.object({
   variant_id: z.uuid(),
   player_uid: z.string().trim().max(60).optional(),
   player_server: z.string().trim().max(60).optional(),
   coupon_code: z.string().trim().max(40).optional(),
+  // จ่ายบิลเท่านั้น: ยอดบิล (บาท ทศนิยม 2 ตำแหน่ง) + เลขอ้างอิงตามช่องที่บิลกำหนด (player_uid ไม่ใช้)
+  bill_amount: z.number().positive().max(100_000).multipleOf(0.01).optional(),
+  bill_ref1: z.string().trim().max(40).optional(),
+  bill_ref2: z.string().trim().max(40).optional(),
+  bill_ref3: z.string().trim().max(40).optional(),
   // ป้องกันกดซ้ำ/เน็ตหลุดแล้วส่งใหม่ → ได้คำสั่งซื้อเดิม ไม่ตัดเงินซ้ำ
   idempotency_key: z.string().min(8).max(100),
 });

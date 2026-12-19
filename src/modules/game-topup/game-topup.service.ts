@@ -32,7 +32,10 @@ import {
 import { gameTopupReport } from './game-topup.report';
 import {
   assertPlayerRef,
+  billPackagePrice,
+  checkBillInput,
   gameTopupLive,
+  importedBill,
   gameTopupSettings,
   parseWepaySku,
   TYPE_META,
@@ -48,15 +51,21 @@ import {
   type WepayType,
   wepayRates,
 } from './topup-pricing';
-import { needsServer, publicApiUrl, wepay } from './wepay.client';
+import {
+  type BillMeta,
+  needsServer,
+  publicApiUrl,
+  wepay,
+} from './wepay.client';
 import { wepayCredentials } from './wepay.credentials';
 import { runWepaySync } from './wepay-sync';
 
-/** หน้าร้านส่ง ?type=game|mobile|card (ชื่อเดียวกับ products.kind) → ประเภท wePAY */
+/** หน้าร้านส่ง ?type=game|mobile|card|bill (ชื่อเดียวกับ products.kind) → ประเภท wePAY */
 const KIND_TO_TYPE: Record<string, WepayType> = {
   game: 'gtopup',
   mobile: 'mtopup',
   card: 'cashcard',
+  bill: 'billpay',
 };
 export function typeOfKind(kind: string | undefined): WepayType {
   return KIND_TO_TYPE[kind ?? 'game'] ?? 'gtopup';
@@ -71,6 +80,7 @@ const SHORT_DESC: Record<WepayType, string> = {
   gtopup: 'เติมตรงเข้า UID อัตโนมัติ ภายในไม่กี่นาที',
   mtopup: 'เติมเงิน/แพ็กเสริมเข้าเบอร์มือถือทันที ตรวจเบอร์ก่อนจ่ายทุกครั้ง',
   cashcard: 'ได้รหัสบัตรทันทีหลังจ่าย ดูรหัสได้ที่ประวัติคำสั่งซื้อ',
+  billpay: 'จ่ายบิลด้วยยอดเงินในกระเป๋า กรอกเลขอ้างอิงและยอดตามใบแจ้งหนี้',
 };
 
 type GameRow = {
@@ -79,6 +89,7 @@ type GameRow = {
   name: string;
   servers: { value: string; name: string }[];
   uid_pattern: string | null;
+  bill: BillMeta | null;
   product: {
     id: string;
     slug: string;
@@ -99,13 +110,14 @@ type GameRow = {
 };
 
 const GAME_COLUMNS =
-  'type, company_id, name, servers, uid_pattern, product:products(id, slug, name, status, short_description, images:product_images(storage_path, alt, sort), variants:product_variants(id, name, sale_price_satang, original_price_satang, provider_sku, active, sort))';
+  'type, company_id, name, servers, uid_pattern, bill, product:products(id, slug, name, status, short_description, images:product_images(storage_path, alt, sort), variants:product_variants(id, name, sale_price_satang, original_price_satang, provider_sku, active, sort))';
 
 /** ตัวอย่าง UID ที่แสดงใต้ช่องกรอก (อ่านจากรูปแบบของ wePAY แบบง่าย) */
 function uidHint(game: Pick<GameRow, 'type' | 'servers' | 'uid_pattern'>) {
   if (game.type === 'mtopup')
     return 'เบอร์มือถือ 10 หลัก เช่น 0812345678 (ตรวจให้ถูกก่อนจ่าย)';
   if (game.type === 'cashcard') return '';
+  if (game.type === 'billpay') return 'กรอกเลขอ้างอิงและยอดเงินตามใบแจ้งหนี้ให้ตรงทุกตัว';
   const p = game.uid_pattern ?? '';
   if (game.servers.length) return 'UID ตัวเลข แล้วเลือกเซิร์ฟเวอร์';
   if (/ \[0-9\]|\s\\d| \\d/.test(p))
@@ -162,8 +174,15 @@ export const gameTopupService = {
     if (!game) throw errors.notFound('เกม');
     const p = game.product!;
     // หน้าเว็บใช้ตัดสินใจว่าต้องแสดงช่องกรอกอะไร: uid (เกม) / phone (มือถือ) / none (บัตร)
-    const input: 'phone' | 'none' | 'uid' =
-      game.type === 'mtopup' ? 'phone' : game.type === 'cashcard' ? 'none' : 'uid';
+    // bill = จ่ายบิล: ช่องเลขอ้างอิงตาม bill.refs + ช่องยอดเงิน (min–max)
+    const input: 'phone' | 'none' | 'uid' | 'bill' =
+      game.type === 'mtopup'
+        ? 'phone'
+        : game.type === 'cashcard'
+          ? 'none'
+          : game.type === 'billpay'
+            ? 'bill'
+            : 'uid';
     return {
       live: await gameTopupLive(),
       type: game.type,
@@ -177,6 +196,7 @@ export const gameTopupService = {
       servers: game.servers,
       needs_server: needsServer(game),
       uid_hint: uidHint(game),
+      bill: game.type === 'billpay' ? game.bill : null,
       packages: p.variants
         .filter((v) => v.active && parseWepaySku(v.provider_sku))
         .sort((a, b) => a.sort - b.sort)
@@ -226,9 +246,33 @@ export const gameTopupService = {
     )
       throw errors.conflict('variant_unavailable', 'แพ็กเกจนี้ปิดขายแล้ว');
     // บัตร: ไม่ต้องกรอก แต่ place_order ต้องมีค่า → 'CARD' · มือถือ: เก็บเบอร์ตัวเลขล้วน
-    const type = parseWepaySku(variant.provider_sku)!.type;
+    const sku = parseWepaySku(variant.provider_sku)!;
+    const type = sku.type;
+    // จ่ายบิล: ตรวจยอด + เลขอ้างอิงตามข้อมูลบิลที่นำเข้า → ref1 เก็บใน player_uid, ref2/3 + ยอด ส่งให้ place_order
+    let billItem: { bill_amount_satang?: number; bill_refs?: { ref2?: string; ref3?: string } } = {};
+    let billRef1 = '';
+    if (type === 'billpay') {
+      const meta = await importedBill(sku.company);
+      if (!meta) throw errors.conflict('variant_unavailable', 'บิลนี้ปิดรับชำระแล้ว');
+      const checked = checkBillInput(meta, {
+        amount_baht: data.bill_amount,
+        ref1: data.bill_ref1,
+        ref2: data.bill_ref2,
+        ref3: data.bill_ref3,
+      });
+      billRef1 = checked.ref1;
+      billItem = {
+        bill_amount_satang: checked.amount_satang,
+        bill_refs: {
+          ...(checked.ref2 ? { ref2: checked.ref2 } : {}),
+          ...(checked.ref3 ? { ref3: checked.ref3 } : {}),
+        },
+      };
+    }
     const uid =
-      type === 'cashcard'
+      type === 'billpay'
+        ? billRef1
+        : type === 'cashcard'
         ? 'CARD'
         : type === 'mtopup'
           ? (data.player_uid ?? '').replace(/[\s-]/g, '')
@@ -246,6 +290,7 @@ export const gameTopupService = {
           player_uid: uid,
           ...(data.player_server ? { player_server: data.player_server } : {}),
           provider_live: true,
+          ...billItem,
         },
       ],
       paymentMethod: 'wallet',
@@ -309,6 +354,8 @@ export const gameTopupService = {
         name: `${i.variant.product.name} · ${i.variant.name}`,
         player_uid: i.player_uid,
         player_server: i.player_server,
+        // จ่ายบิล: ยอดบิล (ไม่รวมค่าบริการ) · ประเภทอื่น = null
+        bill_amount_satang: i.bill_amount_satang ?? null,
         // queued/processing = กำลังเติม · succeeded = สำเร็จ · refunded = ไม่สำเร็จ คืนเงินแล้ว · review = ทีมงานกำลังตรวจ
         status: jobs.get(i.id)?.status ?? 'queued',
         refunded_satang: jobs.get(i.id)?.refunded_satang ?? null,
@@ -388,11 +435,12 @@ export const gameTopupService = {
         needs_server: needsServer(g),
         discount_percent: discount,
         // ตัวอย่าง: ยอด 100 บาท → ขาย/ทุน/กำไร ตามกฎที่ตั้งตอนนี้
-        example_100: salePrice(
-          100,
-          discount,
-          ruleFor(rules, type, g.company_id),
-        ),
+        // จ่ายบิล: ราคาแพ็กเกจ = ค่าบริการต่อรายการ (ไม่ขึ้นกับยอดบิล)
+        example_100:
+          type === 'billpay'
+            ? billPackagePrice(g.bill?.fee ?? 0, ruleFor(rules, type, g.company_id))
+            : salePrice(100, discount, ruleFor(rules, type, g.company_id)),
+        bill: g.bill,
         // แคตตาล็อกใหญ่เลือกยอดขายเองได้
         amounts:
           g.packages.length > 30
@@ -497,7 +545,11 @@ export const gameTopupService = {
 
     const server = needsServer(game);
     const variants = unique.map((p, i) => {
-      const price = salePrice(p.price, discount, rule);
+      // จ่ายบิล: ราคาแพ็กเกจ = ค่าธรรมเนียม wePAY + ค่าบริการร้าน (ยอดบิลบวกตอนสั่ง)
+      const price =
+        type === 'billpay'
+          ? billPackagePrice(game.bill?.fee ?? 0, rule)
+          : salePrice(p.price, discount, rule);
       const code=wepayVariantCode(game.company_id,p.price,type);
       const override=manual.get(code);
       const sell=override?.sale_price_satang??price.sale_satang;
@@ -568,6 +620,7 @@ export const gameTopupService = {
             name: game.name,
             servers: game.servers,
             uid_pattern: game.uid_pattern,
+            bill: game.bill,
             updated_at: new Date().toISOString(),
           },
           { onConflict: 'type,company_id' },

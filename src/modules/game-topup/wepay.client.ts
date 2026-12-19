@@ -3,7 +3,9 @@
  *
  * เอกสาร wePAY API (POST x-www-form-urlencoded):
  *   client_api.json.php  type=balance_inquiry  → ยอดเงินคงเหลือในบัญชี wePAY ของร้าน
- *   client_api.json.php  type=gtopup|mtopup|cashcard + pay_to_* → สั่งเติมเกม/เติมมือถือ/ซื้อบัตร
+ *   client_api.json.php  type=gtopup|mtopup|cashcard|billpay + pay_to_* → สั่งเติมเกม/เติมมือถือ/ซื้อบัตร/จ่ายบิล
+ *                        (จ่ายบิลส่ง pay_to_ref2/pay_to_ref3 เพิ่ม — ชื่อช่องเดาตามแบบ pay_to_ref1 ยังไม่มีเอกสารยืนยัน
+ *                         แก้ที่ BILL_REF_FIELDS จุดเดียว · ต้องลองจ่ายจริง 1 รายการก่อนเปิดขาย)
  *                        (ตอบรับทันที + total_amount = ยอดที่ wePAY ตัดจริงหลังส่วนลด · ผลจริงตามมาทาง resp_url 1–5 นาที)
  *   client_api.json.php  type + pay_to_company + payee_info=true → ส่วนลด %, ยอดต่ำสุด/สูงสุด ของค่ายนั้น
  *   client_api.json.php  type=get_output        → ถามผลย้อนหลังด้วย transaction_id (ใช้ยืนยัน webhook)
@@ -150,6 +152,9 @@ export const wepay = {
     company: string;
     amount: string;
     ref1: string;
+    /** จ่ายบิลเท่านั้น: เลขอ้างอิงที่ 2/3 (ว่าง = ไม่ส่ง) */
+    ref2?: string | null;
+    ref3?: string | null;
   }) {
     const r = await postJson({
       type: args.type,
@@ -158,6 +163,8 @@ export const wepay = {
       pay_to_amount: args.amount,
       pay_to_company: args.company,
       pay_to_ref1: args.ref1,
+      ...(args.ref2 ? { [BILL_REF_FIELDS.ref2]: args.ref2 } : {}),
+      ...(args.ref3 ? { [BILL_REF_FIELDS.ref3]: args.ref3 } : {}),
     });
     const total = Number(r.total_amount);
     return {
@@ -223,6 +230,10 @@ export const wepay = {
           cashcard: (json.data?.cashcard ?? []).map((g) =>
             toGame(g, 'cashcard'),
           ),
+          // จ่ายบิล: เฉพาะรายชื่อที่เจ้าของร้านเลือก และไม่บังคับบาร์โค้ด
+          billpay: (json.data?.billpay ?? [])
+            .filter((g) => BILL_ALLOWED.has(g.company_id) && !g.barcode_only)
+            .map((g) => toGame(g, 'billpay')),
         },
       };
     }
@@ -230,7 +241,25 @@ export const wepay = {
   },
 };
 
-export type CatalogType = 'gtopup' | 'mtopup' | 'cashcard';
+export type CatalogType = 'gtopup' | 'mtopup' | 'cashcard' | 'billpay';
+
+/**
+ * บิลที่เปิดให้จ่าย (เจ้าของร้านเลือก 2026-12-20): ไฟฟ้า · ประปา · เน็ตบ้าน · มือถือรายเดือน · ทีวี · บัตรทางด่วน
+ * ไม่เปิด: บัตรเครดิต/สินเชื่อ/ลีสซิ่ง/ประกัน/ภาษี/ตัวแทนเติมเงิน
+ *   (ถ้ามีคนเติมกระเป๋าด้วยเงินโกงแล้วเอาไปจ่ายหนี้ตัวเอง ร้านรับเคราะห์)
+ * ประปา (MWA/PWA) ตอนนี้ wePAY บังคับบาร์โค้ด → catalog กรองออกเอง จะโผล่เมื่อ wePAY เลิกบังคับ
+ */
+export const BILL_ALLOWED = new Set([
+  'MEA', 'PEA', // ไฟฟ้า
+  'MWA', 'PWA', // ประปา
+  'TRMV', 'DTAC', 'TCG', // มือถือรายเดือน / รวมบิลกลุ่มทรู
+  'TI', 'TIC', 'AISFIBRE', 'TOT', 'CAT', 'TTTI', 'CSLOXINFO', // เน็ตบ้าน/โทรศัพท์บ้าน
+  'DSTV', 'GMMZ', // ทีวี
+  'EXAT', 'MPASS', // บัตรทางด่วน
+]);
+
+/** ชื่อช่องเลขอ้างอิงที่ 2/3 ที่ส่งให้ wePAY (เดาตามแบบ pay_to_ref1 — ถ้า wePAY แจ้งชื่ออื่น แก้ที่นี่ที่เดียว) */
+export const BILL_REF_FIELDS = { ref2: 'pay_to_ref2', ref3: 'pay_to_ref3' } as const;
 let catalogCache:
   { at: number; data: Record<CatalogType, WepayGame[]> } | undefined;
 /** ใช้ในเทสต์ */
@@ -273,6 +302,22 @@ type RawGame = {
   }[];
   gameservers?: { value: string; name: string }[];
   refs_format?: { ref1?: string };
+  // จ่ายบิล
+  fee?: number | string;
+  barcode_only?: boolean;
+  refs?: { key: string; name: string | null }[];
+  additional_info?: string | null;
+};
+
+/** ข้อมูลบิล (เก็บใน game_topup_games.bill → place_order ใช้ตรวจยอด, หน้าร้านใช้สร้างช่องกรอก) */
+export type BillMeta = {
+  /** ช่องที่ต้องกรอก ตามลำดับ ref1, ref2, ref3 */
+  refs: { key: 'ref1' | 'ref2' | 'ref3'; name: string }[];
+  min: number;
+  max: number;
+  /** ค่าธรรมเนียมที่ wePAY เก็บต่อรายการ (บาท) */
+  fee: number;
+  info: string;
 };
 
 export type WepayGame = {
@@ -285,6 +330,8 @@ export type WepayGame = {
   servers: { value: string; name: string }[];
   uid_pattern: string | null;
   packages: { price: number; label: string; available: boolean }[];
+  /** จ่ายบิลเท่านั้น (ประเภทอื่น = null) */
+  bill: BillMeta | null;
 };
 
 /** คำอธิบายแพ็กเกจจาก wePAY เป็น HTML → ตัดแท็กเหลือข้อความสั้น */
@@ -318,14 +365,35 @@ function toGame(g: RawGame, type: CatalogType): WepayGame {
     uid_pattern:
       type === 'mtopup'
         ? PHONE_PATTERN
-        : type === 'cashcard'
+        : type === 'cashcard' || type === 'billpay'
           ? null
           : (g.refs_format?.ref1 ?? null),
-    packages: (g.denomination ?? []).map((d) => ({
-      price: Number(d.price),
-      label: plainText(d.description) || `${d.price} บาท`,
-      available: d.product_availability !== false,
-    })),
+    // จ่ายบิล: แพ็กเกจเดียว "ชำระตามยอดบิล" (sku ลงท้าย .0) · ราคาขายคิดจากค่าธรรมเนียม (billPackagePrice)
+    packages:
+      type === 'billpay'
+        ? [{ price: 0, label: 'ชำระตามยอดบิล', available: true }]
+        : (g.denomination ?? []).map((d) => ({
+            price: Number(d.price),
+            label: plainText(d.description) || `${d.price} บาท`,
+            available: d.product_availability !== false,
+          })),
+    bill: type === 'billpay' ? billMeta(g) : null,
+  };
+}
+
+/** ข้อมูลบิลจาก comp_export → ช่องกรอก + ยอดต่ำสุด/สูงสุด + ค่าธรรมเนียม */
+function billMeta(g: RawGame): BillMeta {
+  return {
+    refs: (g.refs ?? [])
+      .filter((r) => ['ref1', 'ref2', 'ref3'].includes(r.key) && r.name)
+      .map((r) => ({
+        key: r.key as 'ref1' | 'ref2' | 'ref3',
+        name: String(r.name).trim(),
+      })),
+    min: Number(g.minimum_amount ?? 0) || 0,
+    max: Number(g.maximum_amount ?? 0) || 0,
+    fee: Number(g.fee ?? 0) || 0,
+    info: plainText(g.additional_info).slice(0, 500),
   };
 }
 

@@ -6,7 +6,7 @@ import type { OrderItemView, OrderView } from './types/order.type';
 
 export const ORDER_VIEW = `id, order_no, kind, email, status, subtotal_satang, discount_satang, amount_satang, payment_method,
   reserved_until, paid_at, delivered_at, created_at, user_id,
-  items:order_items(id, quantity, unit_price_satang, player_uid, player_server, delivered_at, delivery_note,
+  items:order_items(id, quantity, unit_price_satang, player_uid, player_server, bill_amount_satang, delivered_at, delivery_note,
     requires_delivery_login, delivery_mode_snapshot, game_delivery:game_delivery_jobs(status), line_sticker_delivery:line_sticker_deliveries(status),
     variant:product_variants(name, duration_days, warranty_days, lead_days_min, lead_days_max, form_template_id, product:products(slug, name, kind))),
   payments(id, method, status, qr_url, authorize_uri, expires_at)`;
@@ -43,6 +43,8 @@ export const orderRepository = {
       player_server?: string;
       provider_test?: boolean;
       provider_live?: boolean; // เติมเกมจริงผ่าน wePAY (modules/game-topup)
+      bill_amount_satang?: number; // จ่ายบิล: ยอดบิลที่ลูกค้ากรอก (place_order บวกค่าบริการให้)
+      bill_refs?: { ref2?: string; ref3?: string };
       renewal_of?: string;
     }[];
     paymentMethod: string;

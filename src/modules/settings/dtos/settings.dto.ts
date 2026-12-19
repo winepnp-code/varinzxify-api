@@ -294,6 +294,7 @@ export const settingSchemas = {
     fonts: z.boolean().default(false), // ขายฟอนต์ /fonts
     mobile: z.boolean().default(false), // เติมเงินมือถือ /mobile (wePAY mtopup)
     cards: z.boolean().default(false), // บัตรเงินสด/บัตรเกม /cards (wePAY cashcard)
+    bills: z.boolean().default(false), // จ่ายบิล /bills (wePAY billpay · ค่าไฟ/เน็ต/มือถือรายเดือน)
     'line-stickers': z.boolean().default(true),
     // แท็บหัวเว็บ / ปุ่มลัดหน้าแรก ที่แอดมินเลือก + เรียงเอง (id ลิงก์จาก varinzxify-client/src/lib/nav-links.ts)
     // ไม่ตั้ง = ค่าเริ่มต้นของหน้าเว็บ · เก็บเป็นข้อความ: เว็บเพิ่มลิงก์ใหม่ได้โดยไม่ต้องแก้ API (ไม่รู้จัก = ข้าม)

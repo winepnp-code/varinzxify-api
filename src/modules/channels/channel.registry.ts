@@ -19,8 +19,8 @@
  */
 
 /** ชนิดสินค้า (ตรงกับ enum public.product_kind ในฐานข้อมูล) */
-/** mobile = เติมเงินมือถือ · card = บัตรเงินสด/บัตรเกม (นำเข้าจาก wePAY — game-topup/) */
-export const PRODUCT_KINDS = ['app', 'game', 'font', 'mobile', 'card'] as const;
+/** mobile = เติมเงินมือถือ · card = บัตรเงินสด/บัตรเกม · bill = จ่ายบิล (นำเข้าจาก wePAY — game-topup/) */
+export const PRODUCT_KINDS = ['app', 'game', 'font', 'mobile', 'card', 'bill'] as const;
 export type ProductKind = (typeof PRODUCT_KINDS)[number];
 
 export const CHANNEL_KEYS = [
@@ -30,6 +30,7 @@ export const CHANNEL_KEYS = [
   'fonts',
   'mobile',
   'cards',
+  'bills',
   'line-stickers',
 ] as const;
 export type ChannelKey = (typeof CHANNEL_KEYS)[number];
@@ -105,6 +106,18 @@ export const CHANNELS: ChannelDef[] = [
     defaultOn: false,
     api: [
       'GET /api/v1/game-topup/games?type=card',
+      'GET /api/v1/game-topup/games/:slug',
+      'POST /api/v1/game-topup/orders',
+    ],
+  },
+  {
+    key: 'bills',
+    label: 'จ่ายบิล',
+    href: '/bills',
+    kind: 'bill',
+    defaultOn: false,
+    api: [
+      'GET /api/v1/game-topup/games?type=bill',
       'GET /api/v1/game-topup/games/:slug',
       'POST /api/v1/game-topup/orders',
     ],

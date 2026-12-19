@@ -5130,6 +5130,268 @@ describe('local supabase', () => {
     }
   });
 
+  it('wePAY bill payment: allowlist only, fee pricing, bill amount + refs checked, full refund on failure', async () => {
+    // ---- wePAY จำลอง: บิล MEA (เปิด) · KBANKC บัตรเครดิต (ไม่เปิด) · MWA บังคับบาร์โค้ด (ไม่เปิด) ----
+    const { clearWepayCatalogCache } =
+      await import('../../modules/game-topup/wepay.client');
+    const { handleWepayCallback } =
+      await import('../../modules/game-topup/wepay.callback');
+    const SECRET = 'test-callback-secret-1234567890';
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      WEPAY_USERNAME: 'shop',
+      WEPAY_PASSWORD: 'pw',
+      WEPAY_CALLBACK_SECRET: SECRET,
+      WEPAY_API_URL: 'https://wepay.test',
+    });
+    clearWepayCatalogCache();
+    const bill = (id: string, name: string, extra: object = {}) => ({
+      company_id: id,
+      company_name: name,
+      fee: 6,
+      minimum_amount: 10,
+      maximum_amount: 30000,
+      barcode_only: false,
+      refs: [
+        { key: 'ref1', name: 'บัญชีแสดงสัญญาเลขที่ (9 หลัก)' },
+        { key: 'ref2', name: 'เลขที่บนใบแจ้งหนี้ (11 หลัก)' },
+        { key: 'ref3', name: null },
+      ],
+      additional_info: '- ตัดชำระภายใน <b>1 วัน</b>',
+      ...extra,
+    });
+    const catalog = {
+      data: {
+        gtopup: [],
+        mtopup: [],
+        cashcard: [],
+        billpay: [
+          bill('MEA', 'การไฟฟ้านครหลวง'),
+          bill('KBANKC', 'บัตรเครดิตกสิกรไทย'),
+          bill('MWA', 'การประปานครหลวง', { barcode_only: true }),
+        ],
+      },
+    };
+    const paid: Record<string, string>[] = [];
+    const txns = new Map<string, { dest: string; status: string }>();
+    let nextTxn = 9000;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith('https://wepay.test')) return realFetch(input, init);
+      if (url.includes('comp_export')) return Response.json(catalog);
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      if (form.get('type') === 'balance_inquiry')
+        return Response.json({ code: '00000', available_balance: 5000 });
+      if (form.get('type') === 'get_output') {
+        const t = txns.get(form.get('transaction_id') ?? '');
+        if (!t || t.status === '0') return Response.json({ code: '30004' });
+        return Response.json({
+          code: '00000',
+          output: `dest_ref=${t.dest}&transaction_id=${form.get('transaction_id')}&sms=&status=${t.status}`,
+        });
+      }
+      paid.push(Object.fromEntries(form.entries()));
+      const txn = String(nextTxn++);
+      txns.set(txn, { dest: form.get('dest_ref')!, status: '0' });
+      return Response.json({
+        code: '00000',
+        transaction_id: Number(txn),
+        total_amount: Number(form.get('pay_to_amount')) + 6,
+      });
+    }) as typeof fetch;
+    const database = await localDb();
+
+    try {
+      const categories = (await call('GET', '/categories')).body!.data as {
+        id: string;
+      }[];
+      // ---- หลังบ้าน: เห็นเฉพาะบิลที่อนุญาตและไม่บังคับบาร์โค้ด ----
+      const cat = (
+        await call('GET', '/admin/game-topup/catalog?type=billpay', adminToken)
+      ).body!.data as {
+        company_id: string;
+        example_100: { sale_satang: number; cost_satang: number };
+      }[];
+      expect(cat.map((c) => c.company_id)).toEqual(['MEA']);
+      // ค่าเริ่มต้น: ค่าธรรมเนียม wePAY 6 + ค่าบริการร้าน 10 บาท
+      expect(cat[0]!.example_100).toMatchObject({ sale_satang: 1600, cost_satang: 600 });
+      expect(
+        (
+          await call('POST', '/admin/game-topup/import', adminToken, {
+            type: 'billpay',
+            company_id: 'KBANKC',
+            category_id: categories[0]!.id,
+          })
+        ).status,
+      ).toBe(404);
+
+      const imp = await call('POST', '/admin/game-topup/import', adminToken, {
+        type: 'billpay',
+        company_id: 'MEA',
+        category_id: categories[0]!.id,
+        status: 'active',
+      });
+      expect(imp.status, JSON.stringify(imp.body)).toBe(200);
+      expect(imp.body!.data).toMatchObject({ slug: 'bill-mea', packages: 1 });
+
+      // หน้าร้าน /bills: ช่องกรอกตามบิล + ช่วงยอด
+      const list = (await call('GET', '/game-topup/games?type=bill')).body!
+        .data as { items: { slug: string }[] };
+      expect(list.items.map((i) => i.slug)).toEqual(['bill-mea']);
+      const detail = (await call('GET', '/game-topup/games/bill-mea')).body!
+        .data as {
+        input: string;
+        bill: { refs: { key: string }[]; min: number; max: number; info: string };
+        packages: { variant_id: string; price_satang: number }[];
+      };
+      expect(detail.input).toBe('bill');
+      expect(detail.bill.refs.map((r) => r.key)).toEqual(['ref1', 'ref2']);
+      expect(detail.bill).toMatchObject({ min: 10, max: 30000, info: '- ตัดชำระภายใน 1 วัน' });
+      expect(detail.packages).toHaveLength(1);
+      expect(detail.packages[0]!.price_satang).toBe(1600);
+      const variant = detail.packages[0]!.variant_id;
+
+      // ---- ลูกค้าจ่ายบิล ----
+      await call('PUT', '/admin/settings/game_topup', adminToken, {
+        enabled: true,
+        markup_percent: 5,
+        review_after_minutes: 30,
+      });
+      const { data: signup } = await browser().auth.signUp({
+        email: 'bill-buyer@test.local',
+        password: 'bill-pass-123',
+      });
+      const token = signup.session!.access_token;
+      await database.query(
+        'update public.profiles set balance_satang = 100000 where id = $1',
+        [signup.user!.id],
+      );
+      const balance = async () =>
+        Number(
+          (
+            await database.query<{ b: string }>(
+              'select balance_satang as b from public.profiles where id = $1',
+              [signup.user!.id],
+            )
+          ).rows[0]!.b,
+        );
+      const pay = (body: Record<string, unknown>) =>
+        call('POST', '/game-topup/orders', token, {
+          variant_id: variant,
+          idempotency_key: crypto.randomUUID(),
+          ...body,
+        });
+
+      // ขาดเลขอ้างอิงที่ 2 / ยอดต่ำกว่าขั้นต่ำ / อักขระแปลก → 422 ไม่ตัดเงิน
+      const noRef2 = await pay({ bill_amount: 500, bill_ref1: '012345678' });
+      expect(noRef2.status).toBe(422);
+      expect(noRef2.body?.error?.code).toBe('bill_ref_required');
+      const tooLow = await pay({
+        bill_amount: 5,
+        bill_ref1: '012345678',
+        bill_ref2: '12345678901',
+      });
+      expect(tooLow.body?.error?.code).toBe('bill_amount_invalid');
+      const weird = await pay({
+        bill_amount: 500,
+        bill_ref1: '0123<script>',
+        bill_ref2: '12345678901',
+      });
+      expect(weird.body?.error?.code).toBe('bill_ref_invalid');
+      expect(await balance()).toBe(100000);
+
+      // ฐานข้อมูลกันอีกชั้น: เรียก place_order ตรงด้วยยอดเกินช่วง → ปฏิเสธ
+      await expect(
+        database.query(
+          `select public.place_order($1, 'bill-buyer@test.local', $2::jsonb, 'wallet')`,
+          [
+            signup.user!.id,
+            JSON.stringify([
+              {
+                variant_id: variant,
+                player_uid: '012345678',
+                provider_live: 'true',
+                bill_amount_satang: 5_000_000,
+              },
+            ]),
+          ],
+        ),
+      ).rejects.toThrow(/bill_amount_invalid/);
+
+      // สำเร็จ: ตัด ยอดบิล + ค่าบริการ · ส่ง ref2 ให้ wePAY · ไม่ส่ง ref3
+      const ok = await pay({
+        bill_amount: 734.5,
+        bill_ref1: '012345678',
+        bill_ref2: '12345678901',
+      });
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      expect(await balance()).toBe(100000 - 73450 - 1600);
+      const sent = paid.at(-1)!;
+      expect(sent).toMatchObject({
+        type: 'billpay',
+        pay_to_company: 'MEA',
+        pay_to_amount: '734.50',
+        pay_to_ref1: '012345678',
+        pay_to_ref2: '12345678901',
+      });
+      expect(sent.pay_to_ref3).toBeUndefined();
+      const orderId = (ok.body!.data as { order_id: string }).order_id;
+      const status = (await call('GET', `/game-topup/orders/${orderId}`, token))
+        .body!.data as { items: { bill_amount_satang: number | null }[] };
+      expect(status.items[0]!.bill_amount_satang).toBe(73450);
+      const { rows: cost } = await database.query<{ c: string }>(
+        'select unit_cost_satang as c from public.order_items where order_id = $1',
+        [orderId],
+      );
+      expect(Number(cost[0]!.c)).toBe(74050); // ทุนจริงจาก total_amount = ยอดบิล + 6
+
+      // wePAY แจ้งล้มเหลว → คืนเงินเต็ม (ยอดบิล + ค่าบริการ) ครั้งเดียว
+      const txn = [...txns.entries()].find(([, t]) => t.dest === sent.dest_ref)!;
+      txn[1].status = '4';
+      const res = await handleWepayCallback(
+        new Request(`http://localhost:3001/api/webhooks/wepay?key=${SECRET}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            dest_ref: sent.dest_ref!,
+            transaction_id: txn[0],
+            status: '4',
+          }).toString(),
+        }),
+      ).then((r) => r.text());
+      expect(res).toMatch(/^SUCCEED/);
+      expect(await balance()).toBe(100000);
+      const { rows: notes } = await database.query<{ title: string }>(
+        'select title from public.notifications where user_id = $1 order by created_at desc limit 1',
+        [signup.user!.id],
+      );
+      expect(notes[0]!.title).toBe('จ่ายบิลไม่สำเร็จ');
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const k of [
+        'WEPAY_USERNAME',
+        'WEPAY_PASSWORD',
+        'WEPAY_CALLBACK_SECRET',
+        'WEPAY_API_URL',
+      ])
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      clearWepayCatalogCache();
+      await call('PUT', '/admin/settings/game_topup', adminToken, {
+        enabled: false,
+        markup_percent: 5,
+        review_after_minutes: 30,
+      });
+      await database.exec(
+        "update public.products set status = 'archived' where slug = 'bill-mea'",
+      );
+    }
+  });
+
   it('premium apps: template, rules, multi-form stock split by screen, buy now without reservation', async () => {
     // ---- เตรียมสินค้า + แพ็กเกจ (ส่งทันที โหมดสต๊อก) ----
     const database = await localDb();

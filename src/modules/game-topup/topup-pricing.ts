@@ -12,7 +12,8 @@ import { z } from 'zod';
 
 import { db } from '../../database/supabase.service';
 
-export const WEPAY_TYPES = ['gtopup', 'mtopup', 'cashcard'] as const;
+// billpay = จ่ายบิล: ราคาแพ็กเกจ = ค่าบริการ (หน้าบัตร = ค่าธรรมเนียม wePAY) · ยอดบิลลูกค้ากรอกเองตอนสั่ง
+export const WEPAY_TYPES = ['gtopup', 'mtopup', 'cashcard', 'billpay'] as const;
 export type WepayType = (typeof WEPAY_TYPES)[number];
 
 export const pricingRule = z.object({
@@ -46,6 +47,14 @@ export const DEFAULT_RULES: Record<WepayType, PricingRule> = {
     markup_baht: 0,
     round: 'none',
     cap_at_face: true,
+  },
+  // จ่ายบิล: ค่าธรรมเนียม wePAY + ค่าบริการร้าน 10 บาท (ตรงกับ migration 20270108000100)
+  billpay: {
+    mode: 'face_plus',
+    markup_percent: 0,
+    markup_baht: 10,
+    round: 'none',
+    cap_at_face: false,
   },
 };
 

@@ -8,7 +8,7 @@ import { type Actor, requirePermission } from '../../common/guards/actor.guard';
 import { unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
-export type TopupKind = 'game' | 'mobile' | 'card';
+export type TopupKind = 'game' | 'mobile' | 'card' | 'bill';
 
 type Sums = {
   succeeded: number;
@@ -73,7 +73,7 @@ export async function gameTopupReport(actor: Actor | null, daysInput?: string) {
   });
 
   const totals = empty();
-  const byKind: Record<TopupKind, Sums> = { game: empty(), mobile: empty(), card: empty() };
+  const byKind: Record<TopupKind, Sums> = { game: empty(), mobile: empty(), card: empty(), bill: empty() };
   for (const r of rows) {
     add(totals, r);
     if (byKind[r.kind]) add(byKind[r.kind], r);

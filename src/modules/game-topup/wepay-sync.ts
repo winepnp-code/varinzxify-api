@@ -13,7 +13,7 @@
 import { logger } from '../../common/logger/logger';
 import { db } from '../../database/supabase.service';
 
-import { parseWepaySku } from './game-topup.rules';
+import { billPackagePrice, parseWepaySku } from './game-topup.rules';
 import {
   discountFor,
   learnRate,
@@ -68,7 +68,9 @@ export async function runWepaySync(opts: { ratesLimit?: number } = {}) {
         known.find((k) => k.type === r.type && k.company_id === r.company_id)
           ?.synced_at ?? 0,
       ).getTime();
-    const due = [...imported]
+    // จ่ายบิลไม่มีส่วนลด % (มีค่าธรรมเนียมต่อรายการแทน อ่านจาก comp_export ในขั้นที่ 2)
+    const due = imported
+      .filter((r) => r.type !== 'billpay')
       .sort((a, b) => age(a) - age(b))
       .slice(0, opts.ratesLimit ?? 10);
     for (const r of due) {
@@ -106,6 +108,13 @@ export async function runWepaySync(opts: { ratesLimit?: number } = {}) {
     const list = catalogs.get(row.type);
     if (!list || !row.product_id) continue; // ดึงรายการไม่ได้ → ไม่แตะ (กันปิดทั้งร้านเพราะเน็ตหลุด)
     const game = list.find((g) => g.company_id === row.company_id);
+    // จ่ายบิล: อัปเดตยอดต่ำสุด/สูงสุด/ค่าธรรมเนียม/ช่องกรอก ให้ place_order ตรวจด้วยค่าล่าสุด
+    if (row.type === 'billpay' && game?.bill)
+      await db()
+        .from('game_topup_games')
+        .update({ bill: game.bill })
+        .eq('type', 'billpay')
+        .eq('company_id', row.company_id);
     const rule = ruleFor(rules, row.type, row.company_id);
     const discount = discountFor(rates, row.type, row.company_id);
     const { data: vs } = await db()
@@ -144,7 +153,11 @@ export async function runWepaySync(opts: { ratesLimit?: number } = {}) {
         }
         continue;
       }
-      const price = salePrice(pkg.price, discount, rule);
+      // จ่ายบิล: ราคา = ค่าธรรมเนียม wePAY + ค่าบริการร้าน · ประเภทอื่น: หน้าบัตร − ส่วนลด + กำไร
+      const price =
+        row.type === 'billpay'
+          ? billPackagePrice(game?.bill?.fee ?? 0, rule)
+          : salePrice(pkg.price, discount, rule);
       const manual=v.wepay_synced_satang!=null && v.sale_price_satang!==v.wepay_synced_satang;
       if(manual) price.sale_satang=v.sale_price_satang;
       const patch: Record<string, unknown> = {};

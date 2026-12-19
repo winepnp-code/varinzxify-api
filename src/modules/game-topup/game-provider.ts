@@ -8,7 +8,7 @@
 import { logger } from '../../common/logger/logger';
 import { db } from '../../database/supabase.service';
 
-import { parseWepaySku, payRef1 } from './game-topup.rules';
+import { parseWepaySku, payRef1, priceText } from './game-topup.rules';
 import { learnRate, type WepayType } from './topup-pricing';
 import { wepay } from './wepay.client';
 
@@ -67,12 +67,32 @@ async function recordRealCost(
     .from('order_items')
     .update({ unit_cost_satang: Math.round(total * 100) })
     .eq('id', itemId);
+  // จ่ายบิล: total = ยอดบิล + ค่าธรรมเนียม ไม่ใช่ส่วนลด → บันทึกทุนอย่างเดียว
+  if (type === 'billpay') return;
   await learnRate(
     type as WepayType,
     company,
     { discount_percent: Math.max(0, (1 - total / face) * 100) },
     'paid',
   );
+}
+
+/** ยอดบิล + เลขอ้างอิงของรายการจ่ายบิล (บันทึกโดย place_order) */
+async function billOf(itemId: string) {
+  const { data } = await db()
+    .from('order_items')
+    .select('bill_amount_satang, bill_refs')
+    .eq('id', itemId)
+    .maybeSingle();
+  const row = data as {
+    bill_amount_satang: number | null;
+    bill_refs: { ref2?: string; ref3?: string } | null;
+  } | null;
+  if (!row?.bill_amount_satang) return null;
+  return {
+    amount_satang: Number(row.bill_amount_satang),
+    refs: { ref2: row.bill_refs?.ref2 || null, ref3: row.bill_refs?.ref3 || null },
+  };
 }
 
 export interface GameProvider {
@@ -126,14 +146,21 @@ export const wepayProvider: GameProvider = {
     }
 
     // ยังไม่มีเลขรายการ → ส่ง (ส่งซ้ำด้วย dest_ref เดิมได้ wePAY จะตอบ 30016 ไม่ตัดเงินซ้ำ)
+    // จ่ายบิล: ยอดบิล + เลขอ้างอิงที่ 2/3 อยู่ในรายการสั่งซื้อ (sku ลงท้าย .0 ไม่ใช่ยอดจริง)
+    const bill = sku.type === 'billpay' ? await billOf(job.item_id) : null;
+    if (sku.type === 'billpay' && !bill)
+      return { status: 'review', reference: null, reason: 'ไม่พบยอดบิลของรายการนี้' };
+    const amount = bill ? priceText(bill.amount_satang / 100) : sku.amount;
     let res: Awaited<ReturnType<typeof wepay.pay>>;
     try {
       res = await wepay.pay({
         destRef: job.dest_ref,
         type: sku.type,
         company: sku.company,
-        amount: sku.amount,
+        amount,
         ref1: payRef1(sku.type, job.uid, job.server),
+        ref2: bill?.refs.ref2,
+        ref3: bill?.refs.ref3,
       });
     } catch (err) {
       // เน็ตหลุด/หมดเวลา: ไม่รู้ว่าถึง wePAY ไหม → ลองส่งซ้ำรอบหน้า (ปลอดภัยด้วย dest_ref)
@@ -147,7 +174,7 @@ export const wepayProvider: GameProvider = {
             job.item_id,
             sku.type,
             sku.company,
-            sku.amount,
+            amount,
             res.totalAmount,
           ).catch((err: unknown) =>
             logger.warn('wepay.cost_record_failed', {

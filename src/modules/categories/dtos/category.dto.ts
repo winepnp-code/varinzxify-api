@@ -22,7 +22,7 @@ export const categoryUpsert = z.object({
 export const categoryCreate = z.object({
   name: z.string().trim().min(1).max(60),
   slug,
-  kind: z.enum(['app', 'game', 'font', 'mobile', 'card']).default('app'),
+  kind: z.enum(['app', 'game', 'font', 'mobile', 'card', 'bill']).default('app'),
   parent_id: uuid.nullable().default(null),
 });
 

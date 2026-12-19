@@ -132,7 +132,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         .nullish()
         .or(z.literal('').transform(() => null)),
       slug: z.string().regex(/^[a-z0-9-]{2,60}$/),
-      kind: z.enum(['app', 'game', 'font', 'mobile', 'card']), // ตรงกับ PRODUCT_KINDS (channels/channel.registry.ts)
+      kind: z.enum(['app', 'game', 'font', 'mobile', 'card', 'bill']), // ตรงกับ PRODUCT_KINDS (channels/channel.registry.ts)
       icon: textOrNull(40),
       image_path: z.string().regex(/^library\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(webp|png|jpg|avif)$/).nullish().or(z.literal('').transform(()=>null)),
       sort: z.number().int().default(0),
