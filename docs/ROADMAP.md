@@ -377,7 +377,8 @@
 - ตั้งค่า Telegram ในหลังบ้านสำหรับเหตุงานร้าน เช่น ออเดอร์ สต๊อก และรายงาน ระบบเฝ้าระวังส่งเหตุขัดข้องและการกลับมาปกติผ่านการแจ้งเตือนในบัญชีผู้ดูแล
 - **Bot token** กรอกได้จากหลังบ้าน ตรวจสอบกับ Telegram และเก็บแบบเข้ารหัสในข้อมูลส่วนตัว ระบบใช้ `TELEGRAM_BOT_TOKEN` จาก environment เมื่อยังไม่มีค่าที่บันทึก API ตอบกลับเพียงสถานะ
 - ส่งแบบเบื้องหลัง: `src/shared/notify/telegram.ts` + คิวตาราง `outbox` เดิม (kind `telegram`, ข้อความอยู่ใน `payload`) · ฐานข้อมูลใส่คิวผ่าน `queue_telegram()` · งาน `outbox` (ทุก 1 นาที, `premium/premium.outbox.ts`) ส่งออก (รวมข้อความที่รอเป็นก้อนเดียว กัน Telegram จำกัด ~20 ข้อความ/นาที)
-- API: `GET/PUT /admin/settings/telegram` · `GET/PUT /admin/telegram/token` · `POST /admin/telegram/test` (ส่งข้อความทดสอบ)
+- API: `GET/PUT /admin/settings/telegram` · `GET/PUT/DELETE /admin/telegram/token` (สถานะ + ชื่อบอต / บันทึกเข้ารหัส / ลบ) · `GET /admin/telegram/chats` (ห้องที่บอตได้รับข้อความล่าสุด) · `POST /admin/telegram/chat { chat_id }` (ส่งข้อความยืนยัน → บันทึก + เปิดแจ้งเตือน) · `POST /admin/telegram/test` (ส่งข้อความทดสอบด้วยชื่อร้าน)
+- ✅ **ร้านเช่าตั้งเองได้** การ์ด 3 ขั้นที่ `/admin/settings/telegram` (`telegram-test.tsx`): ใส่โทเคน → ค้นหาห้อง + "ใช้ห้องนี้" → ทดสอบ · โทเคนเก็บต่อฐานข้อมูลร้าน (แยกตามผู้เช่า) และมาก่อน env
 - คำขอใบกำกับภาษี + สลิปเติมเงินรอตรวจ + เงินเข้ากระเป๋า: trigger ใน `20261224000000_telegram_tax_topup.sql` (ส่งแค่ยอดเงินและชนิด ไม่ส่งเลขภาษี/ที่อยู่/อีเมลลูกค้า)
 - ✅ **ฟีดร้านแบบแชต** (`20270107000000_telegram_alert_feed.sql`) รูปแบบ `[หัวข้อ]` + บรรทัด ชื่อผู้ใช้ `ชื่อ(รหัส 8 ตัว)` / สินค้า / จำนวน / ราคา
   - ขายแล้วทุกชนิด: constraint trigger `orders_telegram_feed` (deferred = ทำงานตอน commit เห็นรายการสินค้าครบ) · key ต่อเหตุการณ์ใน `queue_telegram_once()` กันส่งซ้ำ · ข้ามออเดอร์ทดสอบและออเดอร์ LINE (มีแจ้งของตัวเอง)

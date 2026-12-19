@@ -1,11 +1,16 @@
 import { routes } from '../../common/router/router';
 
 import { requirePermission } from '../../common/guards/actor.guard';
+import { errors } from '../../common/http/http';
 import {
+  findTelegramChats,
+  removeTelegramToken,
   saveTelegramToken,
   sendTelegram,
   telegramTokenStatus,
 } from '../../shared/notify/telegram';
+import { readSetting } from '../settings/read-setting';
+import { settingsService } from '../settings/settings.service';
 
 import { premiumOps } from './premium.ops';
 import { providerService } from './premium.provider';
@@ -47,6 +52,9 @@ import { premiumKinds, premiumService } from './premium.service';
  *   GET|POST /api/v1/admin/premium/providers               ตัวเชื่อมผู้ให้บริการ (products.manage)
  *   PUT|DELETE /api/v1/admin/premium/providers/:id
  *   POST /api/v1/admin/telegram/test                       ส่งข้อความทดสอบเข้า Telegram ร้าน (settings.manage)
+ *   GET|PUT|DELETE /api/v1/admin/telegram/token            สถานะ/บันทึก/ลบ Bot Token ของร้าน (settings.manage · ไม่ส่งโทเคนออก)
+ *   GET  /api/v1/admin/telegram/chats                      ห้องที่บอตได้รับข้อความล่าสุด → เลือกแทนการหา Chat ID เอง
+ *   POST /api/v1/admin/telegram/chat                       { chat_id } ส่งข้อความยืนยันเข้าห้อง → สำเร็จแล้วบันทึก + เปิดแจ้งเตือน
  * คลังกฎใช้ทรัพยากรหลังบ้านทั่วไป: /api/v1/admin/resources/rule_sets (admin/resources.ts)
  */
 const r = routes('');
@@ -214,12 +222,48 @@ r.put(
   },
   { rate: 'write' },
 );
-// ปุ่ม "ส่งข้อความทดสอบ" ที่ /admin/settings/telegram (shared/notify/telegram.ts)
+r.delete(
+  '/admin/telegram/token',
+  async (c) => {
+    requirePermission(await c.actor(), 'settings.manage');
+    return removeTelegramToken();
+  },
+  { rate: 'write' },
+);
+// ปุ่ม "ค้นหาห้อง" (หน้าเว็บ components/features/admin/telegram-test.tsx) · จำกัดถี่เหมือนงานเขียน กันยิง Telegram รัว
+r.get(
+  '/admin/telegram/chats',
+  async (c) => {
+    requirePermission(await c.actor(), 'settings.manage');
+    return findTelegramChats();
+  },
+  { rate: 'write' },
+);
+// เลือกห้อง: ส่งข้อความยืนยันก่อน (พิสูจน์ว่าบอตส่งเข้าห้องนี้ได้จริง) แล้วบันทึก chat_id + เปิดแจ้งเตือน
+r.post(
+  '/admin/telegram/chat',
+  async (c) => {
+    const actor = requirePermission(await c.actor(), 'settings.manage');
+    const body = (await c.body()) as { chat_id?: unknown } | null;
+    const chatId = String(body?.chat_id ?? '').trim();
+    if (!/^(-?\d{1,20}|@[A-Za-z0-9_]{4,32})$/.test(chatId))
+      throw errors.badRequest('Chat ID ต้องเป็นตัวเลข หรือ @ชื่อช่อง');
+    const store = await readSetting('store');
+    await sendTelegram(`✅ เชื่อมแจ้งเตือนร้าน ${store.name} กับห้องนี้แล้ว`, { chatId });
+    const current = await readSetting('telegram');
+    // updateSetting ตรวจรูปแบบ chat id (settings.dto.ts) + สิทธิ์ + ล้างแคช
+    await settingsService.updateSetting(actor, 'telegram', { ...current, chat_id: chatId, enabled: true });
+    return { chat_id: chatId, enabled: true };
+  },
+  { rate: 'write' },
+);
+// ปุ่ม "ส่งข้อความทดสอบ" ที่ /admin/settings/telegram (shared/notify/telegram.ts) · ใช้ชื่อร้านของผู้เช่าแต่ละร้าน
 r.post(
   '/admin/telegram/test',
   async (c) => {
     requirePermission(await c.actor(), 'settings.manage');
-    await sendTelegram('✅ ทดสอบการแจ้งเตือนจากร้าน VARINZXIFY');
+    const store = await readSetting('store');
+    await sendTelegram(`✅ ทดสอบการแจ้งเตือนจากร้าน ${store.name}`);
     return { ok: true };
   },
   { rate: 'write' },
