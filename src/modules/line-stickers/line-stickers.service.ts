@@ -395,7 +395,8 @@ export const lineStickers = {
     return products
       .filter((product) => product.product_code !== code && product.active && product.price_satang !== null)
       .toSorted((a, b) => related(b) - related(a))
-      .slice(0, 4)
+      // 8 ชุด = 2 แถวบนจอกว้าง (หน้าเว็บ line-sticker-recommendations.tsx แสดง 4 คอลัมน์)
+      .slice(0, 8)
       .flatMap(({ product_code, name, image_url, price_satang }) =>
         price_satang === null ? [] : [{ product_code, name, image_url, price_satang }]);
   },
