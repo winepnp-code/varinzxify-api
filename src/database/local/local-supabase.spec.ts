@@ -4754,7 +4754,7 @@ describe('local supabase', () => {
       // คืนค่า Telegram + ล้างคิวแจ้งเตือนที่เทสต์นี้สร้าง
       await database.exec(
         `update public.store_settings set value = value || '{"enabled": false, "chat_id": ""}'::jsonb where key = 'telegram';
-         delete from public.outbox where kind = 'telegram' and payload->>'event' in ('game_review', 'wepay_balance', 'order_game', 'order_issue');`,
+         delete from public.outbox where kind = 'telegram';`,
       );
     }
   });
@@ -8146,8 +8146,12 @@ describe('telegram alert feed', () => {
       const pre = await buy('app', { preorder: true });
       expect((await feed('preorder'))[0]).toContain('[พรีออเดอร์ใหม่]');
       expect((await feed('preorder'))[0]).toContain('สถานะ: รอของเข้า');
+      // จำลองงาน retention ลบแถวคิวที่ส่งแล้ว (key กันซ้ำหาย) → ของเข้าทีหลังต้องไม่แจ้ง "ขายแล้ว" ซ้ำ
+      await db.query("delete from public.outbox where kind = 'telegram' and payload ->> 'event' = 'preorder' and id > $1", [before]);
       await db.query("update public.orders set status = 'delivered' where id = $1", [pre.order_id]);
-      expect((await feed('preorder'))[1]).toMatch(/^\[พรีออเดอร์ส่งของแล้ว\]/);
+      const preFeed = await feed('preorder');
+      expect(preFeed).toHaveLength(1);
+      expect(preFeed[0]).toMatch(/^\[พรีออเดอร์ส่งของแล้ว\]/);
       expect((await feed('order_paid')).filter((t) => t.includes(pre.order_no))).toEqual([]);
 
       // เติมเงินด้วยสลิป → รูปแบบเดียวกับแชต (ชื่อผู้ใช้ ช่องทาง รหัสอ้างอิง)
@@ -8169,18 +8173,22 @@ describe('telegram alert feed', () => {
       expect(login).toContain('[Login]');
       expect(login).toContain(`มีแอดมินหรือพนักงานเข้าสู่ระบบ: ${who}`);
 
-      // ทีมงานแก้หน้าเว็บ: แจ้งครั้งเดียวต่อคน/หมวด/10 นาที · ไม่ส่งค่าที่แก้ · ไม่แจ้งค่าตั้ง Telegram เอง
-      const audit = (table: string, record: string, after: object) => db.query(
-        "insert into public.audit_logs (actor_id, action, table_name, record_id, after) values ($1, 'update', $2, $3, $4::jsonb)",
-        [user, table, record, JSON.stringify(after)]);
-      await audit('products', 'p1', { name: 'Netflix แอคนอก', sale_price_satang: 99 });
-      await audit('products', 'p2', { name: 'Disney+' });
-      await audit('store_settings', 'telegram', { value: { chat_id: '-100123' } });
+      // ทีมงานแก้หน้าเว็บผ่าน API: แจ้งครั้งเดียวต่อคน/หมวด/10 นาที · ไม่ส่งค่าที่แก้ · ไม่แจ้งค่าตั้ง Telegram เอง
+      // (audit_logs จาก service role ไม่มี actor → ไม่แจ้งจากฐานข้อมูล ← migration 20270107000100)
+      await db.query("delete from public.outbox where kind = 'telegram' and payload ->> 'event' = 'site_change'"); // แถวจากเทสต์ก่อนในช่วง 10 นาทีเดียวกัน
+      await db.query(
+        "insert into public.audit_logs (actor_id, action, table_name, record_id, after) values ($1, 'update', 'products', 'p1', '{}'::jsonb)", [user]);
+      expect(await feed('site_change')).toEqual([]);
+      const { data: adminLogin } = await browser().auth.signInWithPassword({ email: 'admin@test.local', password: 'admin-pass-1234' });
+      const admin = adminLogin.session!.access_token;
+      const store = (await call('GET', '/admin/settings/store', admin)).body!.data;
+      expect((await call('PUT', '/admin/settings/store', admin, store)).status).toBe(200);
+      expect((await call('PUT', '/admin/settings/store', admin, store)).status).toBe(200);
+      const tg = (await call('GET', '/admin/settings/telegram', admin)).body!.data;
+      expect((await call('PUT', '/admin/settings/telegram', admin, tg)).status).toBe(200);
       const changes = await feed('site_change');
       expect(changes.length).toBe(1);
-      expect(changes[0]).toContain(`โดย: ${who}`);
-      expect(changes[0]).toContain('แก้ไขสินค้า: Netflix แอคนอก');
-      expect(changes[0]).not.toContain('99');
+      expect(changes[0]).toMatch(/^\[อัปเดตเว็บ\]\nโดย: .+\(.{8}\)\nแก้ไขตั้งค่าร้าน: store\n/);
     } finally {
       await db.query("update public.store_settings set value = $1::jsonb where key = 'telegram'", [JSON.stringify(saved!.value)]);
       await db.query("delete from public.outbox where kind = 'telegram' and id > $1", [before]);

@@ -20,8 +20,9 @@ const CHAT_ID = /^(-?\d{1,20}|@[A-Za-z0-9_]{4,32})$/;
 const memory = { downSince: 0, lastSent: 0 };
 
 const now = () => Date.now();
+// เวลาไทย 19/12/2026 10:43:34 (ปี ค.ศ. ให้ตรงกับข้อความจากฐานข้อมูล tg_time())
 const timeTh = (at: number) =>
-  new Date(at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok', hour12: false });
+  new Date(at).toLocaleString('en-GB', { timeZone: 'Asia/Bangkok', hour12: false }).replace(',', '');
 
 /** ส่งข้อความ "ระบบมีปัญหา/กลับมาปกติ" เข้าห้องร้าน (ถ้าเปิดสวิตช์) · พลาด = แค่ลง log */
 export async function sendSystemTelegram(text: string) {
