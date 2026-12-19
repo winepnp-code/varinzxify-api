@@ -11,6 +11,19 @@
 - `provider_sku` = `wepay.gtopup.<รหัสเกม>.<ราคาทุนบาท>` เช่น `wepay.gtopup.ROV-M.90` (wePAY แยกแพ็กเกจด้วยราคา)
 - คำสั่งซื้อผ่าน `place_order` เดิม (ส่งธง `provider_live`) · คิว `game_delivery_jobs` เดิม
 
+## จ่ายบิล (billpay) — เพิ่ม 2026-12-20
+- หน้าร้าน `/bills` (ช่องทาง `bills` ปิดเริ่มต้น) · หลังบ้านแท็บ "จ่ายบิล" ที่ `/admin/game-topup?tab=billpay`
+- เปิดเฉพาะ `BILL_ALLOWED` ใน `wepay.client.ts`: ไฟฟ้า (MEA/PEA) · มือถือรายเดือน/เน็ตบ้าน/โทรศัพท์บ้าน · ทีวี · บัตรทางด่วน
+  ไม่เปิดบัตรเครดิต/สินเชื่อ/ประกัน/ภาษี/ตัวแทนเติมเงิน (เสี่ยงฟอกเงิน) · บิลที่ wePAY บังคับบาร์โค้ด (ประปา) ถูกกรองออกเอง
+- สินค้า 1 ชิ้นต่อบิล (`kind = 'bill'`) แพ็กเกจเดียว sku `wepay.billpay.<รหัส>.0` · ราคาแพ็กเกจ = **ค่าบริการ** (ค่าธรรมเนียม wePAY + กฎกำไร ค่าเริ่มต้น +10 บาท)
+- ลูกค้ากรอกเลขอ้างอิง (ref1–3 ตามบิล) + ยอดบิล → `POST /game-topup/orders` `{ variant_id, bill_amount, bill_ref1, bill_ref2?, bill_ref3?, idempotency_key }`
+  - ตรวจที่ `checkBillInput()` + `place_order` ตรวจยอด min/max ซ้ำจาก `game_topup_games.bill`
+  - ยอดหัก = ยอดบิล + ค่าบริการ · VIP/คูปองลดเฉพาะค่าบริการ · ref1 เก็บใน `player_uid` · ยอด/ref2/ref3 ใน `order_items.bill_amount_satang / bill_refs`
+  - ไม่ขายผ่านตะกร้า (`providerSellable` = false)
+- ส่ง wePAY: `type=billpay`, `pay_to_amount` = ยอดบิล, `pay_to_ref1`, `pay_to_ref2/3`
+  ⚠ ชื่อช่อง ref2/ref3 **ยังเดาตามแบบ pay_to_ref1** (ไม่มีเอกสาร) → แก้ที่ `BILL_REF_FIELDS` จุดเดียว · **ลองจ่ายบิลจริง 1 รายการก่อนเปิดช่องทาง**
+- ผลสำเร็จ/ล้มเหลว/คืนเงินเต็ม ใช้คิวและ `settle_game_delivery` เดิม (ข้อความ "จ่ายบิล…")
+
 ## ไฟล์
 | ไฟล์ | หน้าที่ |
 | --- | --- |
