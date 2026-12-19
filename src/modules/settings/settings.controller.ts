@@ -16,15 +16,11 @@ r.get(
   },
   { cache: PUBLIC_CACHE(120) },
 );
-r.get('/storefront/settings', () => settingsService.getPublic(), {
-  cache: PUBLIC_CACHE(60),
-});
-r.get('/storefront/sections', () => settingsService.getSections(), {
-  cache: PUBLIC_CACHE(60),
-});
-r.get('/storefront/content', () => settingsService.getContent(), {
-  cache: PUBLIC_CACHE(60),
-});
+// 3 เส้นนี้หน้าเว็บ (varinzxify-client/src/lib/api/client.ts) เก็บแคชเองแล้ว และล้างทันทีเมื่อแอดมินบันทึก (revalidatePath)
+// → ไม่ให้ Vercel CDN แคชซ้ำ (เดิม s-maxage=60 + stale-while-revalidate ทำให้ค่าตั้งร้าน/แบนเนอร์ขึ้นช้า 1–2 นาทีหลังบันทึก)
+r.get('/storefront/settings', () => settingsService.getPublic());
+r.get('/storefront/sections', () => settingsService.getSections());
+r.get('/storefront/content', () => settingsService.getContent());
 
 r.get(
   '/storefront/activity',
