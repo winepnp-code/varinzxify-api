@@ -313,6 +313,13 @@ export interface PrivateSettings {
     on_line_order_paid: boolean;
     on_line_order_failed: boolean;
     on_system: boolean;
+    on_order_game: boolean;
+    on_order_font: boolean;
+    on_preorder: boolean;
+    on_order_issue: boolean;
+    on_staff_login: boolean;
+    on_site_change: boolean;
+    on_deploy: boolean;
   };
   /** ลบสลิป/ประวัติเก่าอัตโนมัติ → modules/admin/retention.service.ts */
   retention: {

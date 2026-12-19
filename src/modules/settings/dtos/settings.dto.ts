@@ -563,7 +563,7 @@ export const settingSchemas = {
     on_report: z.boolean().default(true),
     on_tax_request: z.boolean().default(true), // คำขอใบกำกับภาษี (migration 20261224000000)
     on_topup: z.boolean().default(true), // สลิปรอตรวจ + เงินเข้ากระเป๋า
-    on_system: z.boolean().default(true), // ค่าตั้งเดิมสำหรับความเข้ากันได้ การแจ้งเตือนระบบใช้กล่องข้อความผู้ดูแล
+    on_system: z.boolean().default(true), // ระบบล่ม/กลับมาปกติ ส่งตรงจากงาน monitor (admin/system-monitor.ts) + กล่องข้อความผู้ดูแล
     on_storage: z.boolean().default(true), // พื้นที่เว็บใกล้เต็ม ≥ 80% (admin/storage.service.ts · migration 20261225000100)
     on_game_review: z.boolean().default(true), // งานเติมเกม/มือถือ/บัตรรอทีมงานตรวจ (migration 20270103000000)
     on_wepay_balance: z.boolean().default(true), // ยอดเงิน wePAY ต่ำกว่าที่ตั้ง (game-topup/wepay-balance.ts)
@@ -571,6 +571,14 @@ export const settingSchemas = {
     nethinat_low_balance_baht: z.number().int().min(0).max(1_000_000).default(100), // 0 = ปิดการเตือนเครดิต Nethinat ต่ำ
     on_line_order_paid: z.boolean().default(true),
     on_line_order_failed: z.boolean().default(true),
+    // ฟีดออเดอร์/ทีมงาน (migration 20270107000000_telegram_alert_feed.sql)
+    on_order_game: z.boolean().default(true), // เติมเกม · เติมเงินมือถือ · บัตรเงินสด/บัตรเกม
+    on_order_font: z.boolean().default(true), // ซื้อฟอนต์
+    on_preorder: z.boolean().default(true), // พรีออเดอร์ใหม่ + ส่งของแล้ว
+    on_order_issue: z.boolean().default(true), // จ่ายแล้วแต่ล้มเหลว / คืนเงิน / ยกเลิก
+    on_staff_login: z.boolean().default(true), // แอดมิน/พนักงานเข้าสู่ระบบ
+    on_site_change: z.boolean().default(true), // ทีมงานแก้สินค้า ค่าตั้ง สิทธิ์ (จาก audit_logs)
+    on_deploy: z.boolean().default(true), // อัปเดตเวอร์ชันระบบ (admin/system-monitor.ts)
   }),
   // ลบสลิป/ประวัติเก่าอัตโนมัติ (งาน cron cleanup ← admin/retention.service.ts · migration 20261225000200)
   //   ขั้นต่ำกันตั้งพลาด: สลิป 30 วัน · ประวัติทีมงาน 90 วัน · บันทึกอื่น 7 วัน (ฐานข้อมูลบังคับขั้นต่ำซ้ำอีกชั้น)

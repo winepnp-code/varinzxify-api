@@ -4754,7 +4754,7 @@ describe('local supabase', () => {
       // คืนค่า Telegram + ล้างคิวแจ้งเตือนที่เทสต์นี้สร้าง
       await database.exec(
         `update public.store_settings set value = value || '{"enabled": false, "chat_id": ""}'::jsonb where key = 'telegram';
-         delete from public.outbox where kind = 'telegram' and payload->>'event' in ('game_review', 'wepay_balance');`,
+         delete from public.outbox where kind = 'telegram' and payload->>'event' in ('game_review', 'wepay_balance', 'order_game', 'order_issue');`,
       );
     }
   });
@@ -6856,10 +6856,12 @@ describe('local supabase', () => {
       [userId, t[0]!.id],
     );
     const topups = await events('topup');
-    expect(topups.slice(beforeTopup)).toEqual([
-      '📥 สลิปเติมเงินรอตรวจ · ฿1,500.00',
-      '💰 เติมเงินเข้าแล้ว · ฿1,500.00',
+    // รูปแบบใหม่แบบแชตร้าน (migration 20270107000000_telegram_alert_feed.sql)
+    expect(topups.slice(beforeTopup).map((t) => t.split('\n')[0])).toEqual([
+      '[สลิปรอตรวจ]',
+      '[เติมเงิน]',
     ]);
+    expect(topups.slice(beforeTopup).join('\n')).toContain('จำนวน: 1,500.00 บาท');
 
     const { rows: tr } = await database.query<{ id: string }>(
       `insert into public.tax_requests (user_id, topup_id, amount_satang, buyer_type, buyer_name, buyer_tax_id, buyer_address, email)
@@ -6925,9 +6927,7 @@ describe('local supabase', () => {
       };
       await runOutbox({ limit: 200 });
       expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain(
-        '📥 สลิปเติมเงินรอตรวจ · ฿1,500.00\n\n💰 เติมเงินเข้าแล้ว · ฿1,500.00',
-      );
+      expect(sent[0]).toMatch(/\[สลิปรอตรวจ\][\s\S]*\n\n\[เติมเงิน\]/);
       expect(sent[0]).toContain('🧾 ลูกค้าแก้คำขอใบกำกับภาษีแล้ว รอตรวจ');
       expect(await pendingIds()).toEqual([]);
     } finally {
@@ -8068,5 +8068,123 @@ describe('category tree', () => {
     const hidden = (await db.query('select active from public.categories where id = any($1)', [[mid, leaf]])).rows;
     expect(hidden).toEqual([{ active: false }, { active: false }]);
     await db.query('update public.categories set active = true where id = any($1)', [[root, mid, leaf]]);
+  });
+});
+
+// Telegram ฟีดร้าน (migration 20270107000000_telegram_alert_feed.sql): ขายแล้วทุกชนิด · พรีออเดอร์ · ปัญหาหลังจ่าย · ล็อกอินทีมงาน · แก้หน้าเว็บ
+describe('telegram alert feed', () => {
+  it('queues one formatted alert per event and respects switches', async () => {
+    const db = await localDb();
+    const before = (await db.query<{ id: number }>("select coalesce(max(id), 0)::int as id from public.outbox")).rows[0]!.id;
+    const feed = async (event: string) =>
+      (await db.query<{ text: string }>(
+        "select payload ->> 'text' as text from public.outbox where kind = 'telegram' and payload ->> 'event' = $1 and id > $2 order by id",
+        [event, before],
+      )).rows.map((r) => r.text);
+    const { rows: [saved] } = await db.query<{ value: unknown }>("select value from public.store_settings where key = 'telegram'");
+    const setTelegram = (patch: object) =>
+      db.query("update public.store_settings set value = value || $1::jsonb where key = 'telegram'", [JSON.stringify(patch)]);
+
+    const account = await browser().auth.signUp({ email: 'tg-feed@test.local', password: 'tg-feed-fixture' });
+    const user = account.data.user!.id;
+    await db.query("update public.profiles set display_name = 'ลูกค้าฟีด' where id = $1", [user]);
+    const who = `ลูกค้าฟีด(${user.slice(0, 8)})`;
+
+    // สร้างสินค้า + ออเดอร์ที่จ่ายแล้วในคำสั่งเดียว (trigger ทำงานตอน commit จึงเห็นรายการสินค้าครบ)
+    const buy = async (kind: string, opts: { status?: string; preorder?: boolean; test?: boolean } = {}) => {
+      const slug = `tg-feed-${kind}-${Math.random().toString(36).slice(2, 8)}`;
+      const { rows } = await db.query<{ order_id: string; order_no: string }>(`with product as (
+        insert into public.products (category_id, slug, name, kind, status)
+          select id, $1, 'สินค้า ' || $2, $2::public.product_kind, 'draft' from public.categories limit 1 returning id
+      ), variant as (
+        insert into public.product_variants (product_id, code, name, sale_price_satang, delivery_mode, sale_type)
+          select id, 'v', '30 วัน', 36000, 'manual', $5::public.sale_type from product returning id
+      ), purchase as (
+        insert into public.orders (user_id, email, subtotal_satang, amount_satang, payment_method, status, paid_at, is_test)
+          values ($3, 'tg-feed@test.local', 36000, 36000, 'wallet', $4::public.order_status, now(), $6) returning id, order_no
+      ), item as (
+        insert into public.order_items (order_id, variant_id, unit_price_satang, delivery_mode_snapshot, delivery_note)
+          select purchase.id, variant.id, 36000, 'manual', $7 from purchase cross join variant returning id
+      ) select purchase.id as order_id, purchase.order_no from purchase, item`,
+        [slug, kind, user, opts.status ?? 'processing', opts.preorder ? 'preorder' : 'instant', opts.test ?? false,
+         opts.preorder ? 'paid_no_stock' : null]);
+      return rows[0]!;
+    };
+
+    try {
+      // ปิด Telegram อยู่ → ไม่เข้าคิว
+      await setTelegram({ enabled: false });
+      await buy('game');
+      expect(await feed('order_game')).toEqual([]);
+
+      await setTelegram({ enabled: true, chat_id: '-100123' });
+      const game = await buy('game');
+      const [gameText] = await feed('order_game');
+      expect(gameText).toBe([
+        '[เติมเกม]', `ออเดอร์: ${game.order_no}`, `ชื่อผู้ใช้: ${who}`, 'สินค้า: สินค้า game · 30 วัน',
+        'จำนวน: 1', 'ราคา: 360.00 บาท', 'ชำระด้วย: ยอดเงินในเว็บ', 'สถานะ: กำลังดำเนินการ',
+      ].join('\n'));
+      expect(gameText).not.toContain('tg-feed@test.local');
+
+      // สถานะเปลี่ยนต่อ = ไม่แจ้ง "ขายแล้ว" ซ้ำ · คืนเงินหลังจ่าย = แจ้งปัญหา
+      await db.query("update public.orders set status = 'delivered' where id = $1", [game.order_id]);
+      expect((await feed('order_game')).length).toBe(1);
+      await db.query("update public.orders set status = 'refunded' where id = $1", [game.order_id]);
+      expect((await feed('order_issue'))[0]).toMatch(/^\[คืนเงินแล้ว\]\nออเดอร์: /);
+
+      // ออเดอร์ทดสอบไม่แจ้ง · ฟอนต์แยกสวิตช์ · ปิดสวิตช์ = เงียบ
+      await buy('font', { test: true });
+      expect(await feed('order_font')).toEqual([]);
+      await buy('font', { status: 'delivered' });
+      expect((await feed('order_font'))[0]).toContain('[ซื้อฟอนต์]');
+      expect((await feed('order_font'))[0]).toContain('สถานะ: ส่งมอบแล้ว');
+      await setTelegram({ on_order_font: false });
+      await buy('font');
+      expect((await feed('order_font')).length).toBe(1);
+
+      // พรีออเดอร์: จ่ายแล้วรอของ → ของเข้าในรอบถัดไป = แจ้งส่งของแล้ว
+      const pre = await buy('app', { preorder: true });
+      expect((await feed('preorder'))[0]).toContain('[พรีออเดอร์ใหม่]');
+      expect((await feed('preorder'))[0]).toContain('สถานะ: รอของเข้า');
+      await db.query("update public.orders set status = 'delivered' where id = $1", [pre.order_id]);
+      expect((await feed('preorder'))[1]).toMatch(/^\[พรีออเดอร์ส่งของแล้ว\]/);
+      expect((await feed('order_paid')).filter((t) => t.includes(pre.order_no))).toEqual([]);
+
+      // เติมเงินด้วยสลิป → รูปแบบเดียวกับแชต (ชื่อผู้ใช้ ช่องทาง รหัสอ้างอิง)
+      const { rows: [slip] } = await db.query<{ id: string }>(
+        "insert into public.wallet_topups (user_id, amount_satang, storage_path) values ($1, 36000, 'tg-feed/slip.jpg') returning id", [user]);
+      await db.query("select public.wallet_apply($1, 36000, 'topup', $2)", [user, slip!.id]);
+      const topups = await feed('topup');
+      expect(topups.slice(-2)).toEqual([
+        `[สลิปรอตรวจ]\nชื่อผู้ใช้: ${who}\nจำนวน: 360.00 บาท\nตรวจที่: หลังบ้าน → เติมเงิน`,
+        `[เติมเงิน]\nชื่อผู้ใช้: ${who}\nจำนวน: 360.00 บาท\nช่องทางการเติมเงิน: QRSlip (เช็คสลิปธนาคาร)\nรหัสอ้างอิง: ${slip!.id}`,
+      ]);
+
+      // ล็อกอิน: ลูกค้าไม่แจ้ง · ทีมงานแจ้ง
+      await db.query('update auth.users set last_sign_in_at = now() + interval \'1 second\' where id = $1', [user]);
+      expect(await feed('staff_login')).toEqual([]);
+      await db.query("insert into public.user_roles (user_id, role_code) values ($1, 'staff') on conflict do nothing", [user]);
+      await db.query('update auth.users set last_sign_in_at = now() + interval \'2 second\' where id = $1', [user]);
+      const [login] = await feed('staff_login');
+      expect(login).toContain('[Login]');
+      expect(login).toContain(`มีแอดมินหรือพนักงานเข้าสู่ระบบ: ${who}`);
+
+      // ทีมงานแก้หน้าเว็บ: แจ้งครั้งเดียวต่อคน/หมวด/10 นาที · ไม่ส่งค่าที่แก้ · ไม่แจ้งค่าตั้ง Telegram เอง
+      const audit = (table: string, record: string, after: object) => db.query(
+        "insert into public.audit_logs (actor_id, action, table_name, record_id, after) values ($1, 'update', $2, $3, $4::jsonb)",
+        [user, table, record, JSON.stringify(after)]);
+      await audit('products', 'p1', { name: 'Netflix แอคนอก', sale_price_satang: 99 });
+      await audit('products', 'p2', { name: 'Disney+' });
+      await audit('store_settings', 'telegram', { value: { chat_id: '-100123' } });
+      const changes = await feed('site_change');
+      expect(changes.length).toBe(1);
+      expect(changes[0]).toContain(`โดย: ${who}`);
+      expect(changes[0]).toContain('แก้ไขสินค้า: Netflix แอคนอก');
+      expect(changes[0]).not.toContain('99');
+    } finally {
+      await db.query("update public.store_settings set value = $1::jsonb where key = 'telegram'", [JSON.stringify(saved!.value)]);
+      await db.query("delete from public.outbox where kind = 'telegram' and id > $1", [before]);
+      await db.query("delete from public.user_roles where user_id = $1", [user]);
+    }
   });
 });
