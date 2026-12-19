@@ -1,7 +1,9 @@
+import { after } from 'next/server';
 import { z } from 'zod';
 
 import { type Actor, requireActor, requirePermission } from '../../common/guards/actor.guard';
 import { AppError, errors, unwrap } from '../../common/http/http';
+import { logger } from '../../common/logger/logger';
 import { db } from '../../database/supabase.service';
 import { normalizeLineFriendLink } from '../../shared/validators/line-recipient';
 import { channelService } from '../channels/channel.service';
@@ -10,7 +12,7 @@ import { settingsService } from '../settings/settings.service';
 
 import { lineChecksAtDelivery, lineGiftProductCode, lineGiftShop, lineStickerProductCode, lineThemeProductCode } from './line-product';
 import { queueLineCheckoutFailure } from './line-order-alerts';
-import { PRICE_CHECK_FIELDS, queuedStickerCoins, runSingleLinePriceCheck, type PriceCheck } from './line-sticker-price-checks';
+import { PRICE_CHECK_FIELDS, queuedStickerCoins, runLineStickerPriceChecks, runSingleLinePriceCheck, type PriceCheck } from './line-sticker-price-checks';
 import { checkedLineRecipient, encryptLineDelivery, lineRecipientCapabilities, presentMessage, verifyLineRecipient } from './line-recipient';
 import { queueNethinatBalanceAlert, readNethinatBalance, syncNethinatRates } from './nethinat.connection';
 import { browseNethinatExtra, browseNethinatStickers, browseNethinatThemes, extraLineId, lineStickerCode, lookupNethinatExtra, lookupNethinatSticker, lookupNethinatTheme, type ExtraLineKind, type PublicLineSticker } from './nethinat.catalog';
@@ -194,6 +196,24 @@ async function loadRates(configured: boolean) {
   return refreshed ? unwrap<Rate[]>(await db().from('line_sticker_rates').select(RATE_FIELDS)) : rates;
 }
 
+let lastPriceCheckKick = 0;
+
+/**
+ * มีลูกค้าเปิดหน้าร้าน → ตรวจจำนวนเหรียญในคิวต่ออีกรอบ (ครั้งละ 24 ชุด) หลังตอบลูกค้าแล้ว (after)
+ * ชุดที่ยังขึ้น "เปิดชุดเพื่อดูราคา" จะได้ราคาเองเมื่อเปิดหน้าครั้งถัดไป ไม่ต้องรอ cron line-sticker-rates
+ * ทำได้นาทีละครั้งต่อเครื่อง · เรียกนอก request (เช่นเทสต์) = ข้าม
+ */
+function kickPriceChecks() {
+  if (Date.now() - lastPriceCheckKick < 60_000) return;
+  lastPriceCheckKick = Date.now();
+  try {
+    after(() => runLineStickerPriceChecks().then(() => undefined)
+      .catch(() => logger.warn('line_sticker.price_checks_failed')));
+  } catch {
+    // ไม่ได้อยู่ใน request ของ Next.js
+  }
+}
+
 type BrowseResult = { products: LineStickerPreview[]; hasMore: boolean };
 
 async function browseLineStoreCatalog(search: string, code: string | undefined, page: number, group?: 'bestseller' | 'new'): Promise<BrowseResult> {
@@ -258,6 +278,7 @@ export const lineStickers = {
     await channelService.assertOn('line-stickers');
     const search = query.trim().slice(0, 500);
     if (kind === 'theme') {
+      kickPriceChecks();
       const [official, partner] = await Promise.all([
         getLinePreviews(kind, catalogPage(pageParam), search, item),
         browseNethinatThemes(search).catch(() => new Map<string, number>()),
@@ -320,6 +341,7 @@ export const lineStickers = {
     const search = query.trim().slice(0, 500);
     const code = lineStickerCode(search);
     const storefront = source === 'storefront';
+    if (storefront) kickPriceChecks();
     const browse = storefront || source === 'line-store' || source === 'nethinat';
     const group = tab === 'bestseller' || tab === 'new' ? tab : undefined;
     const page = !code && (storefront || source === 'line-store') && /^[1-9]\d{0,3}$/.test(pageParam ?? '') ? Number(pageParam) : 1;
