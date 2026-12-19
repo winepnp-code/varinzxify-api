@@ -385,7 +385,7 @@
     ข้อความ "ขายแล้ว" เดิมใน `mark_order_paid` ถูกข้ามใน `queue_telegram()` (ย้ายมาฟีดนี้)
   - เติมเงิน/สลิปรอตรวจ: มีชื่อผู้ใช้ ช่องทาง รหัสอ้างอิง (ไม่ส่งหมายเหตุที่ทีมงานพิมพ์)
   - `on_staff_login` ทีมงาน (ไม่ใช่ customer/reseller) ล็อกอิน ← trigger บน `auth.users.last_sign_in_at`
-  - `on_site_change` ทีมงานแก้สินค้า/ค่าตั้ง/สิทธิ์ ← trigger บน `audit_logs` (คน+หมวดเดียวกันใน 10 นาที = ครั้งเดียว · ส่งแค่ชื่อรายการ ไม่ส่งค่าที่แก้)
+  - `on_site_change` ทีมงานแก้สินค้า/ค่าตั้ง/สิทธิ์/บัญชีลูกค้า ← แจ้งจาก API หลัง route `/admin/*` ที่ไม่ใช่ GET สำเร็จ (`common/router/router.ts` → `shared/notify/site-change.ts`) · ไม่ใช้ trigger บน `audit_logs` เพราะ API เขียนด้วย service role → `actor_id` เป็น null (migration `20270107000100`) · ข้ามงานประจำวัน (ตรวจสลิป ส่งของ รีวิว) และปุ่มตรวจ/ทดสอบ · คน+หมวดเดียวกันใน 10 นาที = ครั้งเดียว · ไม่ส่งค่าที่แก้
   - `on_system` เว็บล่ม/กลับมาปกติ: งาน monitor ส่งตรงไม่ผ่านคิว (`admin/monitor-telegram.ts`) · ฐานข้อมูลล่ม = ใช้ `TELEGRAM_BOT_TOKEN` + `TELEGRAM_ALERT_CHAT_ID` จาก env (ครั้งแรก + ซ้ำทุก 1 ชม. + แจ้งตอนกลับมา · กันซ้ำด้วย Redis ถ้ามี)
   - `on_deploy` อัปเดตเวอร์ชัน: monitor เทียบ `VERCEL_GIT_COMMIT_SHA` กับ `monitor_state.version`
   - ⬜ API ดับทั้งตัว = แจ้งเองไม่ได้ ต้องใช้ตัวเช็ก uptime ภายนอกยิง `GET /api/v1/health/ready`

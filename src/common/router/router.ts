@@ -2,6 +2,7 @@ import { checkTenantRoute } from '../../modules/rental/tenant';
 import { type LIMITS, rateLimit } from '../guards/rate-limit.guard';
 import { AppError, errorResponse, errors, json } from '../http/http';
 import { logIgnoredPriceFields, securityLog } from '../logger/security-log';
+import { notifySiteChange } from '../../shared/notify/site-change';
 
 import { RequestContext } from './request-context';
 
@@ -156,6 +157,14 @@ export function createRouter(all: Route[]) {
             method: route.method,
             path: ctx.url.pathname,
           });
+          // แจ้ง Telegram "[อัปเดตเว็บ]" เมื่อทีมงานแก้หน้าเว็บ → shared/notify/site-change.ts (พลาด = ไม่กระทบคำขอ)
+          if (actor && route.method !== 'GET')
+            await notifySiteChange({
+              actorId: actor.userId,
+              method: route.method,
+              pattern: route.pattern,
+              params: ctx.params,
+            });
         }
         if (result instanceof Response) return result;
         const headers = { 'Cache-Control': route.cache ?? NO_STORE };
