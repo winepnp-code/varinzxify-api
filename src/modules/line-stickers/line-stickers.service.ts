@@ -89,10 +89,9 @@ const priceCheckQuery = z.object({
 const priceCheckPageSize = 15;
 
 async function priceCheckContext() {
-  const [rates, keys] = await Promise.all([
-    db().from('line_sticker_rates').select(RATE_FIELDS), db().from('nethinat_credentials').select('id').limit(1),
-  ]);
-  return { rates: new Map(unwrap<Rate[]>(rates).map(rate => [rate.coins, rate])), configured: unwrap(keys).length > 0,
+  const configured = unwrap(await db().from('nethinat_credentials').select('id').limit(1)).length > 0;
+  const rates = await loadRates(configured);
+  return { rates: new Map(rates.map(rate => [rate.coins, rate])), configured,
     freshSince: new Date(Date.now() - 3_600_000).toISOString() };
 }
 
@@ -179,6 +178,22 @@ async function refreshExpiredRates() {
   return pendingRates;
 }
 
+/**
+ * อ่านเรทเหรียญสำหรับแสดงราคา — ถ้าระดับที่ตั้งราคาขายไว้มีทุนเกิน 15 นาที ดึงทุนใหม่จาก Nethinat ก่อน
+ * หน้าร้านจึงไม่ต้องรอ cron line-sticker-rates (jobs/index.ts) · รอ Nethinat สูงสุด 5 วินาที ไม่ทันก็ใช้เรทเดิม
+ * ใช้ใน: catalog · priceGiftCards (ธีม/อิโมจิ/เมโลดี้) · priceCheckContext (แนะนำ/คิวตรวจราคา)
+ */
+async function loadRates(configured: boolean) {
+  const rates = unwrap<Rate[]>(await db().from('line_sticker_rates').select(RATE_FIELDS));
+  const stale = rates.some(rate => rate.retail_markup_satang != null && rate.pending_retail_satang == null && !currentRate(rate));
+  if (!configured || !stale) return rates;
+  const refreshed = await Promise.race([
+    refreshExpiredRates()?.then(() => true).catch(() => false),
+    new Promise<false>(resolve => setTimeout(resolve, 5_000, false)),
+  ]);
+  return refreshed ? unwrap<Rate[]>(await db().from('line_sticker_rates').select(RATE_FIELDS)) : rates;
+}
+
 type BrowseResult = { products: LineStickerPreview[]; hasMore: boolean };
 
 async function browseLineStoreCatalog(search: string, code: string | undefined, page: number, group?: 'bestseller' | 'new'): Promise<BrowseResult> {
@@ -214,15 +229,15 @@ const catalogPage = (page?: string) => /^[1-9]\d{0,3}$/.test(page ?? '') ? Numbe
 
 async function priceGiftCards<T extends { id: string; coins: number | null }>(actor: Actor | null, kind: ExtraLineKind | 'theme', items: T[]) {
   const codes = items.map(({ id }) => kind === 'theme' ? id : `${kind}-${id}`);
-  const [availableRates, keys, settings, listings] = await Promise.all([
-    db().from('line_sticker_rates').select(RATE_FIELDS),
+  const [keys, settings, listings] = await Promise.all([
     db().from('nethinat_credentials').select('id').limit(1),
     settingsService.getPublic(),
     codes.length ? db().from('line_sticker_catalog').select(PRODUCT_FIELDS).in('product_code', codes).then(result => unwrap<Sticker[]>(result)) : [],
   ]);
   const reseller = actor?.roles.includes('reseller') ?? false;
   const configured = unwrap(keys).length > 0;
-  const rates = new Map(unwrap<Rate[]>(availableRates).map(rate => [rate.coins, rate]));
+  // ทุนหมดอายุ → ดึงใหม่จาก Nethinat ก่อนคิดราคา (loadRates)
+  const rates = new Map((await loadRates(configured)).map(rate => [rate.coins, rate]));
   const overrides = new Map(listings.map(product => [product.product_code, product]));
   const products = items.map((item, index) => {
     const product_code = codes[index]!;
@@ -317,18 +332,18 @@ export const lineStickers = {
     let request = db().from('line_sticker_catalog').select(PRODUCT_FIELDS).eq('active', true).not('product_code', 'like', '%-%').order('name').limit(100);
     if (code) request = request.eq('product_code', code);
     else if (search) request = request.ilike('name', `%${search.replace(/[\\_%]/g, '\\$&')}%`);
-    const [products, availableRates, keys, previews, settings] = await Promise.all([
+    const [products, [configured, availableRates], previews, settings] = await Promise.all([
       // เก็บรายการที่ผู้ดูแลเคยบันทึกไว้ไว้เป็น fallback เมื่อแคตตาล็อกภายนอกไม่ตอบ
       request.then(result => unwrap<Sticker[]>(result)),
-      db().from('line_sticker_rates').select(RATE_FIELDS),
-      db().from('nethinat_credentials').select('id').limit(1),
+      // มีคีย์ Nethinat แล้วค่อยอ่านเรท (ทุนหมดอายุ → loadRates ดึงใหม่ให้เอง) ทำคู่กับโหลดแคตตาล็อก
+      db().from('nethinat_credentials').select('id').limit(1)
+        .then(async result => { const ok = unwrap(result).length > 0; return [ok, await loadRates(ok)] as const; }),
       loadPreviews().catch(() => null),
       settingsService.getPublic(),
     ]);
     const feed = previews?.products;
-    const rates = new Map(unwrap<Rate[]>(availableRates).map((rate) => [rate.coins, rate]));
+    const rates = new Map(availableRates.map((rate) => [rate.coins, rate]));
     const reseller = actor?.roles.includes('reseller') ?? false;
-    const configured = unwrap(keys).length > 0;
     const manual = new Map(products.map(product => [product.product_code, product]));
     if (feed?.length) {
       // การเปิดหรือปิดขายของร้านมีผลกับชุดที่ตรงกันใน LINE STORE
