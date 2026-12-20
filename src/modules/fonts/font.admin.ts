@@ -32,7 +32,7 @@ const MAX_FILE = 50 * 1024 * 1024;
 
 const detailsInput = z.object({
   file_format: z.string().trim().min(1).max(40).default('.TTF'),
-  compatible_apps: z.string().trim().max(200).default(''),
+  compatible_apps: z.string().trim().max(600).default(''),
   tags: z.array(z.string().trim().min(1).max(30)).max(20).default([]),
   // แถว "ฟอนต์แนะนำ" / ปักหมุด "ขายดี" บนหน้า /fonts (เฉพาะร้านฟอนต์)
   featured: z.boolean().default(false),

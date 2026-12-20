@@ -278,6 +278,12 @@ describe('Discord Gift and manual font email', () => {
     });
     expect(saved.status).toBe(200);
     expect((await db.query(`select font_id from public.font_bundle_items where bundle_id = $1`, [ids.rows[0]!.bundle])).rows).toEqual([{ font_id: font }]);
+    // "ใช้งานได้กับ" ติ๊กได้หลายแอป → ข้อความยาวเกิน 200 ได้ (สูงสุด 600 · migration 20270114000000_font_compatible_apps.sql)
+    const manyApps = Array.from({ length: 30 }, (_, i) => `แอปทดสอบ ${i + 1}`).join(', ');
+    expect(manyApps.length).toBeGreaterThan(200);
+    expect((await call('PUT', `/admin/fonts/products/${font}`, adminToken, { compatible_apps: manyApps })).status).toBe(200);
+    expect((await db.query(`select compatible_apps from public.font_details where product_id = $1`, [font])).rows[0]).toEqual({ compatible_apps: manyApps });
+    expect((await call('PUT', `/admin/fonts/products/${font}`, adminToken, { compatible_apps: 'x'.repeat(601) })).status).toBe(400);
     expect((await call('POST', `/admin/fonts/licenses/${license.id}/revoke`, adminToken, { reason: 'คืนเงินแล้ว' })).status).toBe(200);
     expect((await call('GET', `/fonts/verify/${license.verify_token}`)).body?.data).toMatchObject({ status: 'revoked' });
     expect((await call('GET', `/fonts/licenses/${license.id}/download`, token)).status).toBe(403);
