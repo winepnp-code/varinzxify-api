@@ -8,9 +8,9 @@ const config: NextConfig = {
   // subset-font (ย่อไฟล์ตัวอย่างฟอนต์ modules/fonts/font-subset.ts) โหลด WASM ของ harfbuzzjs/wawoff2 ด้วย require.resolve — ห้าม bundle
   serverExternalPackages: ['@electric-sql/pglite', 'imapflow', 'postal-mime', 'subset-font', 'harfbuzzjs', 'fontverter', 'wawoff2'],
   // ฟอนต์ไทยสำหรับ PDF ใบกำกับภาษี (modules/invoices/tax-pdf.ts อ่านด้วย fs) — แนบไฟล์ไปกับ function ตอน deploy
-  // + WASM ของ harfbuzzjs (npm workspaces ติดตั้งไว้ที่ node_modules ของโฟลเดอร์รวม)
+  // + WASM ของ harfbuzzjs: บน Vercel repo API อยู่เดี่ยว → node_modules อยู่ในโปรเจกต์ (ห้ามใช้ ../ ออกนอกโปรเจกต์ Turbopack จะ build ไม่ผ่าน)
   outputFileTracingIncludes: {
-    '/api/**': ['./assets/fonts/**', '../node_modules/harfbuzzjs/dist/*.wasm', './node_modules/harfbuzzjs/dist/*.wasm'],
+    '/api/**': ['./assets/fonts/**', './node_modules/harfbuzzjs/dist/*.wasm'],
   },
   async headers() {
     return [
