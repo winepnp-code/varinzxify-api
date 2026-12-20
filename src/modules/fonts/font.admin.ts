@@ -34,6 +34,9 @@ const detailsInput = z.object({
   file_format: z.string().trim().min(1).max(40).default('.TTF'),
   compatible_apps: z.string().trim().max(200).default(''),
   tags: z.array(z.string().trim().min(1).max(30)).max(20).default([]),
+  // แถว "ฟอนต์แนะนำ" / ปักหมุด "ขายดี" บนหน้า /fonts (เฉพาะร้านฟอนต์)
+  featured: z.boolean().default(false),
+  bestseller: z.boolean().default(false),
   sample_text: z.string().trim().max(80).nullish().transform((v) => v || null),
   file_name: z
     .string()
@@ -113,7 +116,7 @@ export const fontAdmin = {
     ]);
     const d = maybe(detail) as
       | (PreviewPaths & { file_path: string | null; file_name: string | null; file_size: number | null;
-          file_format: string; compatible_apps: string; tags: string[]; sample_text: string | null; is_bundle: boolean })
+          file_format: string; compatible_apps: string; tags: string[]; sample_text: string | null; is_bundle: boolean; featured: boolean; bestseller: boolean })
       | null;
     return {
       preview_path: d?.preview_path ?? null,
@@ -128,6 +131,8 @@ export const fontAdmin = {
       tags: d?.tags ?? [],
       sample_text: d?.sample_text ?? null,
       is_bundle: d?.is_bundle ?? false,
+      featured: d?.featured ?? false,
+      bestseller: d?.bestseller ?? false,
       bundle_font_ids: (unwrap(bundle) as { font_id: string }[]).map((b) => b.font_id),
       tiers,
       fonts: unwrap(fonts) as { id: string; name: string; status: string }[],

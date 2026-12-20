@@ -15,6 +15,7 @@ import { buildLicensePdf } from './license-pdf';
 import type {
   FamilyColor,
   FontCard,
+  FontDeal,
   FontDetail,
   FontHome,
   FontLicenseCheck,
@@ -44,6 +45,8 @@ type DetailRow = {
   product_id: string;
   preview_path: string | null;
   preview_thin_path?: string | null;
+  featured?: boolean;
+  bestseller?: boolean;
   preview_bold_path?: string | null;
   file_path: string | null;
   file_name: string | null;
@@ -85,7 +88,7 @@ async function allCards(): Promise<{ cards: FontCard[]; families: (FamilyRow & {
   const [items, details, bundles] = await Promise.all([
     productRepository.byIds(ids),
     ids.length
-      ? db().from('font_details').select('product_id, preview_path, tags, sample_text, is_bundle').in('product_id', ids)
+      ? db().from('font_details').select('product_id, preview_path, tags, sample_text, is_bundle, featured, bestseller').in('product_id', ids)
       : Promise.resolve({ data: [], error: null }),
     ids.length
       ? db().from('font_bundle_items').select('bundle_id').in('bundle_id', ids)
@@ -114,6 +117,8 @@ async function allCards(): Promise<{ cards: FontCard[]; families: (FamilyRow & {
       from_price_satang: p.from_price_satang,
       original_price_satang: p.original_price_satang,
       sold_count: p.sold_count,
+      featured: d?.featured ?? false,
+      bestseller: d?.bestseller ?? false,
       rating_avg: p.rating_avg,
       rating_count: p.rating_count,
       created_at: p.created_at,
@@ -125,6 +130,23 @@ async function allCards(): Promise<{ cards: FontCard[]; families: (FamilyRow & {
 }
 
 const loadCards = () => cached('catalog:v1:fonts:cards', TTL, allCards);
+
+/** โปรร้านฟอนต์ที่เปิดอยู่ตอนนี้ (ตาราง font_deals) · แคช 60 วิ แอดมินแก้แล้วล้างแคช catalog:v1:* */
+async function activeDeals(): Promise<FontDeal[]> {
+  const now = new Date().toISOString();
+  const rows = unwrap(
+    await db()
+      .from('font_deals')
+      .select('id, title, description, qty, tier_code, deal_price_satang, discount_percent, ends_at, tier:font_license_tiers(name)')
+      .eq('active', true)
+      .or(`starts_at.is.null,starts_at.lte.${now}`)
+      .or(`ends_at.is.null,ends_at.gt.${now}`)
+      .order('sort')
+      .order('qty'),
+  ) as unknown as (Omit<FontDeal, 'tier_name'> & { tier: { name: string } | null })[];
+  return rows.map(({ tier, ...d }) => ({ ...d, tier_name: tier?.name ?? d.tier_code }));
+}
+const loadDeals = () => cached('catalog:v1:fonts:deals', TTL, activeDeals);
 
 /** ชื่อบนใบรับรอง: ชื่อที่ลูกค้าตั้ง → ชื่อโปรไฟล์ → อีเมลแบบปิดบางส่วน */
 function maskEmail(email: string) {
@@ -209,9 +231,10 @@ export const fontService = {
   /** หน้า /fonts: เครือ แท็ก การ์ดฟอนต์ทั้งหมด และประเภทสิทธิ์ (ช่องทางปิด = 403) */
   async home(): Promise<FontHome> {
     await channelService.assertOn('fonts');
-    const [{ cards, families }, tiers] = await Promise.all([
+    const [{ cards, families }, tiers, deals] = await Promise.all([
       loadCards(),
       cached('catalog:v1:fonts:tiers', TTL, activeTiers),
+      loadDeals(),
     ]);
     const tagCount = new Map<string, number>();
     for (const c of cards) for (const t of c.tags) tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
@@ -221,6 +244,7 @@ export const fontService = {
       tags,
       fonts: cards,
       tiers,
+      deals,
     };
   },
 
@@ -229,7 +253,7 @@ export const fontService = {
     await channelService.assertOn('fonts');
     const product = await productService.getBySlug(slug);
     if (product.kind !== 'font') throw errors.notFound('ฟอนต์');
-    const [detailRes, tiers, { cards }, bundleRes, inRes] = await Promise.all([
+    const [detailRes, tiers, { cards }, bundleRes, inRes, deals] = await Promise.all([
       db()
         .from('font_details')
         .select('product_id, preview_path, preview_thin_path, preview_bold_path, file_format, compatible_apps, tags, sample_text, is_bundle')
@@ -239,6 +263,7 @@ export const fontService = {
       loadCards(),
       db().from('font_bundle_items').select('font_id, sort').eq('bundle_id', product.id).order('sort'),
       db().from('font_bundle_items').select('bundle_id').eq('font_id', product.id),
+      loadDeals(),
     ]);
     const d = maybe(detailRes) as DetailRow | null;
     const byId = new Map(cards.map((c) => [c.id, c]));
@@ -271,6 +296,8 @@ export const fontService = {
       family_fonts: me?.family
         ? cards.filter((c) => c.id !== product.id && !c.is_bundle && c.family?.slug === me.family?.slug).slice(0, 12)
         : [],
+      // โปรใช้กับฟอนต์เดี่ยวที่มีแพ็กเกจประเภทสิทธิ์ตรงกับโปร (font_deal_discount ในฐานข้อมูลใช้เงื่อนไขเดียวกัน)
+      deals: d?.is_bundle ? [] : deals.filter((x) => licenses.some((l) => l.tier.code === x.tier_code)),
     };
   },
 

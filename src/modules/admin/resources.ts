@@ -707,6 +707,53 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     invalidate: 'catalog:v1:*',
     softDeleteColumn: 'active',
   },
+  // โปรร้านฟอนต์ (เฉพาะหน้า /fonts): จับคู่ / ซื้อครบ N ฟอนต์ ราคาพิเศษ ← migration 20270112000000_font_deals.sql
+  font_deals: {
+    key: 'font_deals',
+    table: 'font_deals',
+    label: 'โปรร้านฟอนต์ (จับคู่ / ซื้อครบ N ฟอนต์)',
+    permission: 'products.manage',
+    fields: [
+      { name: 'title', label: 'ชื่อโปร', type: 'text', required: true, list: true, help: 'เช่น จับคู่ 2 ฟอนต์ 199.- / ซื้อ 3 ฟอนต์ ลด 20%' },
+      { name: 'description', label: 'รายละเอียด', type: 'textarea' },
+      { name: 'qty', label: 'ซื้อครบ (ฟอนต์)', type: 'number', required: true, list: true, help: '2 = จับคู่ · 3, 4 … ได้ถึง 10 (นับฟอนต์คนละตัว)' },
+      {
+        name: 'tier_code',
+        label: 'ประเภทสิทธิ์',
+        type: 'text',
+        required: true,
+        list: true,
+        help: 'รหัสประเภทสิทธิ์ เช่น personal / commercial (ดูที่ ประเภทใบอนุญาตฟอนต์) · ฟอนต์ในตะกร้าต้องเป็นสิทธิ์นี้',
+      },
+      { name: 'deal_price_satang', label: 'ราคารวมพิเศษ (บาท)', type: 'money', list: true, help: 'กรอกอย่างใดอย่างหนึ่ง: ราคารวม หรือ ลด %' },
+      { name: 'discount_percent', label: 'หรือ ลด %', type: 'number', list: true },
+      { name: 'starts_at', label: 'เริ่ม', type: 'datetime', list: true },
+      { name: 'ends_at', label: 'สิ้นสุด', type: 'datetime', list: true },
+      { name: 'sort', label: 'ลำดับ', type: 'number' },
+      { name: 'active', label: 'เปิดใช้', type: 'boolean', list: true, toggle: ['เปิด', 'ปิด'] },
+    ],
+    schema: z
+      .object({
+        title: z.string().trim().min(1).max(80),
+        description: textOrNull(300),
+        qty: z.number().int().min(2).max(10),
+        tier_code: z.string().regex(/^[a-z0-9_]{2,30}$/, 'ใช้รหัสประเภทสิทธิ์ เช่น commercial'),
+        deal_price_satang: money.positive().nullish().transform((v) => v ?? null),
+        discount_percent: z.number().int().min(1).max(90).nullish().transform((v) => v ?? null),
+        starts_at: optionalDate,
+        ends_at: optionalDate,
+        sort: z.number().int().default(0),
+        active: z.boolean().default(true),
+      })
+      .refine((v) => (v.deal_price_satang == null) !== (v.discount_percent == null), {
+        message: 'กรอกอย่างใดอย่างหนึ่ง: ราคารวมพิเศษ หรือ ลด %',
+        path: ['deal_price_satang'],
+      }) as unknown as z.ZodType<Record<string, unknown>>,
+    search: ['title', 'tier_code'],
+    order: { column: 'sort', ascending: true },
+    invalidate: 'catalog:v1:*',
+    softDeleteColumn: 'active',
+  },
 };
 
 export function getResource(key: string): ResourceConfig | null {

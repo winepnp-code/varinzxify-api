@@ -14,7 +14,7 @@ import {
 
 import { cartRepository } from './cart.repository';
 import { addCartItem, updateCartItem } from './dtos/cart.dto';
-import type { CartLine, CartOwner, CartView } from './types/cart.type';
+import type { CartFontDeal, CartLine, CartOwner, CartView } from './types/cart.type';
 
 /**
  * บรรทัดอัปเกรดสิทธิ์ฟอนต์: ราคา = ส่วนต่าง (font_upgrade_price ในฐานข้อมูล ← migration 20270110000000)
@@ -48,6 +48,20 @@ async function withFontUpgrades(owner: CartOwner | null, lines: CartLine[]): Pro
   );
 }
 
+/** โปรร้านฟอนต์ในตะกร้า: เรียกเฉพาะตอนมีฟอนต์ (สินค้าอื่นไม่เกี่ยว) · ผิดพลาด = ไม่แสดงโปร (ยอดจริงคิดใน place_order) */
+async function fontDeal(lines: CartLine[]): Promise<CartFontDeal | null> {
+  if (!lines.some((l) => l.variant.product.kind === 'font')) return null;
+  const { data, error } = await db().rpc('font_deal_discount', {
+    p_items: lines.map((l) => ({
+      variant_id: l.variant.id,
+      quantity: l.quantity,
+      ...(l.font_upgrade_from ? { font_upgrade_from: l.font_upgrade_from } : {}),
+    })),
+  });
+  const deal = data as CartFontDeal | null;
+  return error || !deal?.discount_satang ? null : deal;
+}
+
 export const cartService = {
   async get(owner: CartOwner | null): Promise<CartView> {
     const cartId = owner ? await cartRepository.find(owner) : null;
@@ -77,6 +91,7 @@ export const cartService = {
         0,
       ),
       count: sellable.reduce((sum, l) => sum + l.quantity, 0),
+      font_deal: await fontDeal(sellable),
     };
   },
 

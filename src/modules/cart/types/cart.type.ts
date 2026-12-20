@@ -23,8 +23,16 @@ export interface CartLine {
       name: string;
       requires_uid: boolean;
       status: string;
+      /** app/game/font (ร้านฟอนต์ใช้ดูว่าต้องคิดโปรฟอนต์ไหม) */
+      kind?: string;
     };
   };
+}
+
+/** ส่วนลดโปรร้านฟอนต์ (จับคู่/ซื้อครบ N ฟอนต์) ← ฟังก์ชันฐานข้อมูล font_deal_discount (ตัวเดียวกับ place_order) */
+export interface CartFontDeal {
+  discount_satang: number;
+  applied: { deal_id: string; title: string; qty: number; times: number; saving_satang: number }[];
 }
 
 export interface CartView {
@@ -32,6 +40,8 @@ export interface CartView {
   lines: CartLine[];
   subtotal_satang: number;
   count: number;
+  /** มีฟอนต์ในตะกร้าและเข้าโปร = ส่วนลด (ยอดจริงคิดอีกครั้งตอนสั่งซื้อ) · ไม่มี = null */
+  font_deal?: CartFontDeal | null;
 }
 
 /** ระบุเจ้าของตะกร้า: สมาชิก (userId) หรือผู้เยี่ยมชม (anonToken จาก httpOnly cookie) */

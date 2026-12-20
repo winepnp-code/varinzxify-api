@@ -342,6 +342,67 @@ describe('Discord Gift and manual font email', () => {
     expect((await publicFile(withBold.preview_bold_path!)).status).toBe(404);
   });
 
+  // โปรร้านฟอนต์: จับคู่/ซื้อครบ N ฟอนต์ ราคาพิเศษ คิดในฐานข้อมูล (migration 20270112000000_font_deals.sql)
+  it('applies the best font deal in the cart and in place_order', async () => {
+    const db = await localDb();
+    const account = await browser().auth.signUp({ email: 'font-deal-buyer@test.local', password: 'font-deal-fixture' });
+    const user = account.data.user!.id;
+    const token = account.data.session!.access_token;
+    const ids = await db.query<{ code: string; id: string }>(`with cat as (
+      insert into public.categories (slug, name, kind) values ('fixture-font-deal', 'เครือโปร', 'font') returning id
+    ), fonts as (
+      insert into public.products (category_id, slug, name, kind, status)
+        select cat.id, 'fixture-font-deal-' || n, 'ฟอนต์โปร ' || n, 'font', 'active' from cat, generate_series(1, 4) n
+      returning id, slug
+    ), bundle as (
+      insert into public.font_details (product_id, is_bundle) select id, true from fonts where slug = 'fixture-font-deal-4' returning product_id
+    ), variants as (
+      insert into public.product_variants (product_id, code, name, sale_price_satang, delivery_mode)
+        select f.id, x.code, x.code, x.price, 'manual'::public.delivery_mode
+          from fonts f join (values
+            ('fixture-font-deal-1', 'commercial', 15000), ('fixture-font-deal-2', 'commercial', 12000),
+            ('fixture-font-deal-3', 'commercial', 9000), ('fixture-font-deal-1', 'personal', 5000),
+            ('fixture-font-deal-4', 'commercial', 30000)
+          ) as x(slug, code, price) on x.slug = f.slug
+      returning id, code, product_id
+    ) select v.code || ':' || f.slug as code, v.id from variants v join fonts f on f.id = v.product_id
+       where (select count(*) from bundle) >= 0`);
+    const variant = new Map(ids.rows.map((r) => [r.code, r.id]));
+    const deals = await db.query<{ id: string }>(`insert into public.font_deals (title, qty, tier_code, deal_price_satang, discount_percent) values
+      ('จับคู่ 2 ฟอนต์ 199.-', 2, 'commercial', 19900, null),
+      ('ซื้อ 3 ฟอนต์ ลด 20%', 3, 'commercial', null, 20),
+      ('ปิดอยู่', 2, 'commercial', 100, null) returning id`);
+    await db.query(`update public.font_deals set active = false where title = 'ปิดอยู่'`);
+    try {
+      const add = async (key: string) =>
+        expect((await call('POST', '/cart', token, { variant_id: variant.get(key) })).status).toBeLessThan(300);
+      // 2 ฟอนต์ Commercial → จับคู่ 150+120 = 270 → 199 (ลด 71 บาท) · โปรที่ปิดไม่ถูกใช้
+      await add('commercial:fixture-font-deal-1');
+      await add('commercial:fixture-font-deal-2');
+      let cart = (await call('GET', '/cart', token)).body!.data as { font_deal: { discount_satang: number; applied: { title: string }[] } | null };
+      expect(cart.font_deal).toMatchObject({ discount_satang: 7100, applied: [{ title: 'จับคู่ 2 ฟอนต์ 199.-' }] });
+      // + ฟอนต์ที่ 3 → ซื้อ 3 ลด 20% (72 บาท) ดีกว่าจับคู่ (71 บาท) · สิทธิ์อื่น (Personal) และชุดฟอนต์ไม่นับ
+      await add('commercial:fixture-font-deal-3');
+      await add('personal:fixture-font-deal-1');
+      await add('commercial:fixture-font-deal-4');
+      cart = (await call('GET', '/cart', token)).body!.data as typeof cart;
+      expect(cart.font_deal).toMatchObject({ discount_satang: 7200, applied: [{ title: 'ซื้อ 3 ฟอนต์ ลด 20%' }] });
+
+      // สั่งซื้อจริง: ยอด = 150+120+90+50+300 − 72 = 638 บาท (place_order คิดเอง ไม่เชื่อหน้าเว็บ)
+      expect((await call('POST', `/admin/customers/${user}/balance`, adminToken, { set_satang: 100000, expected_satang: 0 })).status).toBeLessThan(300);
+      const order = await call('POST', '/orders', token, {
+        payment_method: 'wallet', email: 'font-deal-buyer@test.local', accept_terms: true, idempotency_key: crypto.randomUUID(),
+      });
+      expect(order.status, JSON.stringify(order.body)).toBeLessThan(300);
+      const placed = (await db.query(`select subtotal_satang::int, discount_satang::int, amount_satang::int, font_deal_satang::int
+        from public.orders where id = $1`, [(order.body!.data as { order_id: string }).order_id])).rows[0];
+      expect(placed).toEqual({ subtotal_satang: 71000, discount_satang: 7200, amount_satang: 63800, font_deal_satang: 7200 });
+    } finally {
+      await db.query(`update public.products set status = 'archived' where slug like 'fixture-font-deal-%'`);
+      await db.query(`update public.font_deals set active = false where id = any($1::uuid[])`, [deals.rows.map((d) => d.id)]);
+    }
+  });
+
   // อัปเกรดสิทธิ์ฟอนต์: จ่ายแค่ส่วนต่าง (คิดในฐานข้อมูล) → ใบใหม่ + ใบเดิมเป็น upgraded (migration 20270110000000)
   it('upgrades a font license for the price difference only', async () => {
     const db = await localDb();
