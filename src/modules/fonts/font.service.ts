@@ -20,6 +20,7 @@ import type {
   FontDetail,
   FontHome,
   FontLicenseCheck,
+  FontLicenseFiles,
   FontLicenseTier,
   FontUpgradeOption,
   MyFontLicense,
@@ -322,6 +323,30 @@ async function claimGuestLicenses(a: Actor) {
 
 export const verifyUrl = (token: string) => `${env().SITE_URL}/fonts/verify/${token}`;
 
+/** ลิงก์ไฟล์ฟอนต์ของใบ (ตรวจสถานะใบก่อน) ← download() / files() */
+async function fontLink(row: LicenseRow) {
+  if (row.status === 'revoked') throw new AppError(403, 'license_revoked', 'ใบอนุญาตนี้ถูกเพิกถอนแล้ว');
+  if (row.status === 'upgraded')
+    throw errors.unprocessable('license_upgraded', 'ใบนี้อัปเกรดแล้ว กรุณาโหลดจากใบอนุญาตใบใหม่');
+  const d = maybe(
+    await db().from('font_details').select('file_path, file_name').eq('product_id', row.product_id).maybeSingle(),
+  ) as Pick<DetailRow, 'file_path' | 'file_name'> | null;
+  if (!d?.file_path) throw errors.unprocessable('font_file_pending', 'ร้านกำลังเตรียมไฟล์ฟอนต์ จะแจ้งเตือนเมื่อพร้อม');
+  const ext = d.file_path.split('.').pop();
+  const filename = d.file_name || `${row.font?.slug ?? 'font'}.${ext}`;
+  const res = await db().storage.from(FONT_FILES_BUCKET).createSignedUrl(d.file_path, LINK_SECONDS, { download: filename });
+  if (res.error) throw res.error;
+  return { url: res.data.signedUrl, filename };
+}
+
+/** นับจำนวนครั้งที่โหลด (แอดมินดูการใช้งานผิดปกติ) */
+async function countDownload(row: LicenseRow) {
+  await db()
+    .from('font_licenses')
+    .update({ download_count: row.download_count + 1, last_download_at: new Date().toISOString() })
+    .eq('id', row.id);
+}
+
 export const fontService = {
   /** หน้า /fonts: เครือ แท็ก การ์ดฟอนต์ทั้งหมด และประเภทสิทธิ์ (ช่องทางปิด = 403) */
   async home(): Promise<FontHome> {
@@ -402,8 +427,29 @@ export const fontService = {
   /** ออกใบอนุญาตหลังเงินเข้า (เรียกซ้ำได้) ← orders/order.fulfillment.ts afterOrderPaid · migration issue_font_licenses */
   async issueForOrder(orderId: string): Promise<number> {
     const issued = unwrap(await db().rpc('issue_font_licenses', { p_order: orderId })) as number;
-    if (issued) logger.info('font_license.issued', { orderId, issued });
+    if (issued) {
+      logger.info('font_license.issued', { orderId, issued });
+      await this.preparePdfs(orderId);
+    }
     return issued;
+  },
+
+  /**
+   * สร้างใบอนุญาต PDF ของออเดอร์ไว้ล่วงหน้า → ลูกค้ากดโหลดแล้วได้ไฟล์ทันที ทุกครั้งที่ซื้อ
+   * ทำแบบ best effort: พังก็ข้าม (ensurePdf จะสร้างให้ตอนลูกค้ากดโหลดอยู่ดี)
+   */
+  async preparePdfs(orderId: string) {
+    const { data } = await db()
+      .from('font_licenses')
+      .select(LICENSE_COLUMNS)
+      .eq('order_id', orderId)
+      .is('pdf_path', null)
+      .neq('status', 'revoked')
+      .limit(50);
+    for (const row of (data ?? []) as unknown as LicenseRow[])
+      await this.ensurePdf(row).catch((err: unknown) =>
+        logger.warn('font_license.pdf_failed', { licenseId: row.id, err: String(err) }),
+      );
   },
 
   /** คลังฟอนต์ /account/fonts · เก็บตกออเดอร์ที่จ่ายแล้วแต่ยังไม่ได้ออกใบ (เช่น webhook ล้มกลางทาง) */
@@ -509,22 +555,9 @@ export const fontService = {
   async download(actor: Actor | null, id: string) {
     const a = requireActor(actor);
     const row = await ownLicense(a.userId, id);
-    if (row.status === 'revoked') throw new AppError(403, 'license_revoked', 'ใบอนุญาตนี้ถูกเพิกถอนแล้ว');
-    if (row.status === 'upgraded')
-      throw errors.unprocessable('license_upgraded', 'ใบนี้อัปเกรดแล้ว กรุณาโหลดจากใบอนุญาตใบใหม่');
-    const d = maybe(
-      await db().from('font_details').select('file_path, file_name').eq('product_id', row.product_id).maybeSingle(),
-    ) as Pick<DetailRow, 'file_path' | 'file_name'> | null;
-    if (!d?.file_path) throw errors.unprocessable('font_file_pending', 'ร้านกำลังเตรียมไฟล์ฟอนต์ จะแจ้งเตือนเมื่อพร้อม');
-    const ext = d.file_path.split('.').pop();
-    const filename = d.file_name || `${row.font?.slug ?? 'font'}.${ext}`;
-    const res = await db().storage.from(FONT_FILES_BUCKET).createSignedUrl(d.file_path, LINK_SECONDS, { download: filename });
-    if (res.error) throw res.error;
-    await db()
-      .from('font_licenses')
-      .update({ download_count: row.download_count + 1, last_download_at: new Date().toISOString() })
-      .eq('id', row.id);
-    return { url: res.data.signedUrl, filename, expires_in: LINK_SECONDS };
+    const font = await fontLink(row);
+    await countDownload(row);
+    return { ...font, expires_in: LINK_SECONDS };
   },
 
   /** ใบรับรอง PDF (สร้างครั้งแรกแล้วเก็บไว้ใน bucket ส่วนตัว) → ลิงก์ 5 นาที */
@@ -532,11 +565,28 @@ export const fontService = {
     const a = requireActor(actor);
     const row = await ownLicense(a.userId, id);
     if (row.status === 'revoked') throw errors.unprocessable('license_revoked', 'ใบอนุญาตนี้ถูกเพิกถอนแล้ว');
+    return { ...(await this.pdfLink(row)), expires_in: LINK_SECONDS };
+  },
+
+  /**
+   * ไฟล์ฟอนต์ + ใบอนุญาต PDF ในครั้งเดียว ← ปุ่ม "ดาวน์โหลดฟอนต์ + ใบอนุญาต" (components/features/fonts/my-fonts.tsx)
+   * เงื่อนไขเดียวกับ download() (เพิกถอน = 403 · อัปเกรดแล้ว = 422 · ยังไม่มีไฟล์ = 422) · นับดาวน์โหลด 1 ครั้ง
+   */
+  async files(actor: Actor | null, id: string): Promise<FontLicenseFiles> {
+    const a = requireActor(actor);
+    const row = await ownLicense(a.userId, id);
+    const font = await fontLink(row);
+    const certificate = await this.pdfLink(row);
+    await countDownload(row);
+    return { font, certificate, expires_in: LINK_SECONDS };
+  },
+
+  async pdfLink(row: LicenseRow) {
     const path = await this.ensurePdf(row);
     const filename = `${row.license_no}.pdf`;
     const res = await db().storage.from(FONT_LICENSE_BUCKET).createSignedUrl(path, LINK_SECONDS, { download: filename });
     if (res.error) throw res.error;
-    return { url: res.data.signedUrl, filename, expires_in: LINK_SECONDS };
+    return { url: res.data.signedUrl, filename };
   },
 
   async ensurePdf(row: LicenseRow): Promise<string> {

@@ -222,6 +222,8 @@ describe('Discord Gift and manual font email', () => {
     expect((await call('GET', '/fonts/licenses', token)).body?.data).toHaveLength(2);
     const licenses = first.body!.data as { id: string; license_no: string; verify_token: string; bundle: unknown; font: { has_file: boolean } }[];
     expect(licenses.every((l) => /^VZF-\d{4}-\d{6}$/.test(l.license_no) && !l.font.has_file)).toBe(true);
+    // ออกใบแล้วสร้าง PDF ไว้ล่วงหน้าทุกใบ (fontService.preparePdfs)
+    expect((await db.query(`select count(*)::int as n from public.font_licenses where order_id = $1 and pdf_path is not null`, [order_id])).rows).toEqual([{ n: 2 }]);
     expect(licenses.filter((l) => l.bundle)).toHaveLength(1);
     const license = licenses[0]!;
     // ยังไม่มีไฟล์ขาย → รอ (คำสั่งซื้อยังไม่ส่งมอบ)
@@ -253,6 +255,15 @@ describe('Discord Gift and manual font email', () => {
     expect(dl.status).toBe(200);
     expect(dl.body?.data).toMatchObject({ filename: 'FixtureFont.ttf', expires_in: 300 });
     expect((await call('GET', `/fonts/licenses/${license.id}/download`, other.data.session!.access_token)).status).toBe(404);
+    // ปุ่มเดียวได้ 2 ไฟล์: ฟอนต์ + ใบอนุญาต PDF · นับดาวน์โหลด 1 ครั้ง
+    const before = (await db.query<{ n: number }>(`select download_count as n from public.font_licenses where id = $1`, [license.id])).rows[0]!.n;
+    const both = await call('GET', `/fonts/licenses/${license.id}/files`, token);
+    expect(both.status).toBe(200);
+    expect(both.body?.data).toMatchObject({
+      font: { filename: 'FixtureFont.ttf' }, certificate: { filename: `${license.license_no}.pdf` }, expires_in: 300,
+    });
+    expect((await db.query(`select download_count as n from public.font_licenses where id = $1`, [license.id])).rows).toEqual([{ n: before + 1 }]);
+    expect((await call('GET', `/fonts/licenses/${license.id}/files`, other.data.session!.access_token)).status).toBe(404);
 
     // ชื่อผู้ถือสิทธิ์ตั้งได้ครั้งเดียว · ใบรับรอง PDF ออกได้
     expect((await call('PATCH', `/fonts/licenses/${license.id}/holder`, token, { holder_name: 'ร้านทดสอบ จำกัด' })).status).toBe(200);
@@ -287,6 +298,80 @@ describe('Discord Gift and manual font email', () => {
     expect((await call('POST', `/admin/fonts/licenses/${license.id}/revoke`, adminToken, { reason: 'คืนเงินแล้ว' })).status).toBe(200);
     expect((await call('GET', `/fonts/verify/${license.verify_token}`)).body?.data).toMatchObject({ status: 'revoked' });
     expect((await call('GET', `/fonts/licenses/${license.id}/download`, token)).status).toBe(403);
+    expect((await call('GET', `/fonts/licenses/${license.id}/files`, token)).status).toBe(403);
+  });
+
+  // หน้าจัดการฟอนต์ /admin/fonts: สร้างฟอนต์ + ราคาตามสิทธิ์ในขั้นเดียว · สต๊อกบอกพร้อมขาย/ขาดอะไร (fonts/font.admin.ts)
+  it('creates fonts with tier prices and lists stock readiness', async () => {
+    const db = await localDb();
+    const family = (await db.query<{ id: string }>(
+      `insert into public.categories (slug, name, kind) values ('fixture-font-manager', 'เครือจัดการ', 'font') returning id`,
+    )).rows[0]!.id;
+    const shopCat = (await db.query<{ id: string }>(`select id from public.categories where kind <> 'font' limit 1`)).rows[0]!.id;
+    const body = {
+      name: 'Manager Fixture ฟอนต์', category_id: family, status: 'active',
+      prices: [
+        { tier_code: 'personal', sale_price_satang: 9900 },
+        { tier_code: 'commercial', sale_price_satang: 19900, original_price_satang: 29900 },
+      ],
+    };
+    // ต้องเป็นแอดมิน · เครือต้องเป็นหมวดฟอนต์ · สร้างใหม่ต้องมีราคาอย่างน้อย 1 สิทธิ์ · สิทธิ์ต้องมีจริง
+    expect((await call('POST', '/admin/fonts', undefined, body)).status).toBe(401);
+    expect((await call('POST', '/admin/fonts', adminToken, { ...body, category_id: shopCat })).status).toBe(400);
+    expect((await call('POST', '/admin/fonts', adminToken, { ...body, prices: [] })).status).toBe(400);
+    expect((await call('POST', '/admin/fonts', adminToken, { ...body, prices: [{ tier_code: 'nope', sale_price_satang: 100 }] })).status).toBe(400);
+    const created = await call('POST', '/admin/fonts', adminToken, body);
+    expect(created.status).toBe(201);
+    const { id, slug } = created.body!.data as { id: string; slug: string };
+    expect(slug).toBe('manager-fixture');
+    // ชื่อซ้ำ = slug ต่อท้ายให้เอง · slug ที่ตั้งเองซ้ำ = 409
+    const again = await call('POST', '/admin/fonts', adminToken, { ...body, status: 'draft' });
+    expect((again.body!.data as { slug: string }).slug).toMatch(/^manager-fixture-[0-9a-f]{6}$/);
+    expect((await call('POST', '/admin/fonts', adminToken, { ...body, slug: 'manager-fixture' })).status).toBe(409);
+    const variants = async () => (await db.query(
+      `select code, delivery_mode, active, sale_price_satang from public.product_variants where product_id = $1 order by sort`, [id],
+    )).rows;
+    expect(await variants()).toEqual([
+      { code: 'personal', delivery_mode: 'manual', active: true, sale_price_satang: 9900 },
+      { code: 'commercial', delivery_mode: 'manual', active: true, sale_price_satang: 19900 },
+    ]);
+    expect((await db.query(`select kind from public.products where id = $1`, [id])).rows).toEqual([{ kind: 'font' }]);
+    expect((await db.query(`select product_id from public.font_details where product_id = $1`, [id])).rows).toHaveLength(1);
+
+    // แก้ราคา + เอาติ๊ก personal ออก → แพ็กเกจ personal ถูกปิด (ไม่ลบ)
+    const updated = await call('PUT', `/admin/fonts/${id}`, adminToken, {
+      ...body, prices: [{ tier_code: 'commercial', sale_price_satang: 15900 }],
+    });
+    expect(updated.status).toBe(200);
+    expect(await variants()).toEqual([
+      { code: 'personal', delivery_mode: 'manual', active: false, sale_price_satang: 9900 },
+      { code: 'commercial', delivery_mode: 'manual', active: true, sale_price_satang: 15900 },
+    ]);
+    const detail = (await call('GET', `/admin/fonts/products/${id}`, adminToken)).body!.data as {
+      product: { name: string }; prices: { tier_code: string; active: boolean; sale_price_satang: number | null }[];
+    };
+    expect(detail.product.name).toBe('Manager Fixture ฟอนต์');
+    expect(detail.prices.find((p) => p.tier_code === 'commercial')).toMatchObject({ active: true, sale_price_satang: 15900 });
+    expect(detail.prices.find((p) => p.tier_code === 'personal')).toMatchObject({ active: false });
+
+    // สต๊อก: ยังไม่มีไฟล์ขาย = ยังไม่พร้อม · ร่าง = ขาด draft · ค้นด้วยชื่อ
+    type Row = { id: string; ready: boolean; missing: string[]; priced_tiers: number; from_price_satang: number | null };
+    const list = (await call('GET', '/admin/fonts?q=manager%20fixture', adminToken)).body!.data as {
+      items: Row[]; summary: Record<string, number>;
+    };
+    expect(list.items).toHaveLength(2);
+    expect(list.summary).toMatchObject({ all: 2, ready: 0, not_ready: 2, draft: 1 });
+    expect(list.items.find((r) => r.id === id)).toMatchObject({ ready: false, missing: ['file', 'preview'], priced_tiers: 1, from_price_satang: 15900 });
+    // มีไฟล์ขายแล้ว = พร้อมขาย (ไม่มีตัวอย่างแค่เตือน)
+    await db.query(
+      `update public.font_details set file_path = $1 || '/00000000-0000-4000-8000-000000000003.ttf' where product_id = $1`, [id],
+    );
+    const ready = (await call('GET', '/admin/fonts?q=manager%20fixture&filter=ready', adminToken)).body!.data as { items: Row[] };
+    expect(ready.items.map((r) => r.id)).toEqual([id]);
+    // ฟอนต์ไม่โผล่ในรายการสินค้าทั่วไปแล้ว
+    const products = (await call('GET', '/admin/products?q=manager-fixture', adminToken)).body!.data as unknown[];
+    expect(products).toHaveLength(0);
+    await db.query(`update public.products set status = 'archived' where slug like 'manager-fixture%'`);
   });
 
   // ไฟล์ตัวอย่างฟอนต์: ย่อเป็น .woff2 อัตโนมัติ · ไม่มีตัวอย่าง = สร้างจากไฟล์ขาย (modules/fonts/font-subset.ts)

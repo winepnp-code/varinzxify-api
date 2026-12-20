@@ -6,10 +6,12 @@ import { logger } from '../../common/logger/logger';
 import { securityLog } from '../../common/logger/security-log';
 import { db } from '../../database/supabase.service';
 import { invalidate } from '../../shared/cache/cache';
+import { productService } from '../products/product.service';
 
 import { makePreview } from './font-subset';
 import { detectFontKind, FILE_KINDS, FONT_MIME, type FontFileKind, PREVIEW_KINDS } from './font-file';
 import { FONT_FILES_BUCKET, FONT_PREVIEW_BUCKET, activeTiers, fontService, maybe } from './font.service';
+import type { AdminFontFilter, AdminFontList, AdminFontMissing, AdminFontPrice, AdminFontRow } from './types/font.type';
 
 /**
  * หลังบ้านร้านฟอนต์ (สิทธิ์ products.manage / orders.manage) ← หน้าเว็บ components/features/admin/font-setup.tsx
@@ -103,17 +105,312 @@ async function savePreview(productId: string, font: Uint8Array) {
   return { path, before: made.before, after: made.after };
 }
 
+/* ---------- หน้าจัดการฟอนต์ /admin/fonts (สต๊อก + สร้าง/แก้ฟอนต์ในหน้าเดียว) ---------- */
+
+// ข้อมูลฟอนต์ + ราคาตามประเภทสิทธิ์ ← ฟอร์ม components/features/admin/font-manager.tsx
+const priceInput = z
+  .object({
+    tier_code: z.string().trim().min(1).max(40),
+    sale_price_satang: z.number().int().positive().max(100_000_000),
+    original_price_satang: z.number().int().positive().max(100_000_000).nullish(),
+  })
+  .refine((p) => !p.original_price_satang || p.original_price_satang > p.sale_price_satang, {
+    message: 'ราคาเต็มต้องมากกว่าราคาขาย',
+    path: ['original_price_satang'],
+  });
+const fontInput = z.object({
+  name: z.string().trim().min(1).max(120),
+  // ว่าง = สร้างจากชื่อให้เอง (ชื่อไทยล้วน = font-xxxxxx)
+  slug: z
+    .string()
+    .trim()
+    .max(80)
+    .regex(/^[a-z0-9-]*$/, 'slug ใช้ a-z 0-9 และ - เท่านั้น')
+    .nullish()
+    .transform((v) => v || null),
+  category_id: z.uuid('กรุณาเลือกเครือฟอนต์'),
+  short_description: z.string().trim().max(160).nullish().transform((v) => v || null),
+  description: z.string().trim().max(10_000).nullish().transform((v) => v || null),
+  status: z.enum(['draft', 'active', 'archived']).default('draft'),
+  prices: z.array(priceInput).max(20).default([]),
+});
+const listQuery = z.object({
+  q: z.string().trim().max(60).optional(),
+  filter: z.enum(['all', 'ready', 'not_ready', 'bundle', 'draft']).default('all'),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+type VariantRow = {
+  id: string;
+  code: string;
+  name: string;
+  active: boolean;
+  sale_price_satang: number;
+  original_price_satang: number | null;
+};
+
+/** slug จากชื่อ (ตัด a-z 0-9 ออกมา) · สั้นเกิน = font-สุ่ม · ซ้ำ = ต่อท้ายสุ่ม */
+async function uniqueSlug(name: string, wanted: string | null, selfId?: string) {
+  const taken = async (s: string) => {
+    let q = db().from('products').select('id').eq('slug', s);
+    if (selfId) q = q.neq('id', selfId);
+    return ((unwrap(await q.limit(1)) as { id: string }[]).length > 0);
+  };
+  if (wanted) {
+    if (wanted.length < 2) throw errors.badRequest('slug ต้องยาวอย่างน้อย 2 ตัว');
+    if (await taken(wanted)) throw errors.conflict('slug_taken', 'slug นี้มีสินค้าอื่นใช้แล้ว');
+    return wanted;
+  }
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+  const rand = () => crypto.randomUUID().slice(0, 6);
+  let slug = base.length >= 2 ? base : `font-${rand()}`;
+  while (await taken(slug)) slug = `${base.length >= 2 ? base : 'font'}-${rand()}`;
+  return slug;
+}
+
+/**
+ * บันทึกสินค้าฟอนต์ + แพ็กเกจราคา ผ่านระบบสินค้าเดิม (productService.upsert → products/product.repository.ts)
+ *   แพ็กเกจ = ประเภทสิทธิ์ (code = font_license_tiers.code, ส่งมอบแบบ manual ← ใบอนุญาตออกเองหลังจ่าย)
+ *   สิทธิ์ที่เอาติ๊กออก = ปิดแพ็กเกจ (active=false) ไม่ลบ เพราะออเดอร์/ใบอนุญาตเก่ายังอ้างถึง
+ */
+async function saveFont(actor: Actor | null, body: unknown, id?: string) {
+  requirePermission(actor, 'products.manage');
+  const input = fontInput.parse(body);
+  const cat = maybe(
+    await db().from('categories').select('id').eq('id', input.category_id).eq('kind', 'font').maybeSingle(),
+  ) as { id: string } | null;
+  if (!cat) throw errors.badRequest('กรุณาเลือกเครือฟอนต์ (หมวดชนิดฟอนต์)');
+
+  const tiers = await activeTiers();
+  const tierOf = new Map(tiers.map((t, i) => [t.code, { ...t, sort: i }]));
+  for (const p of input.prices)
+    if (!tierOf.has(p.tier_code)) throw errors.badRequest(`ไม่พบประเภทสิทธิ์ ${p.tier_code} (หรือถูกปิดใช้)`);
+
+  // ค่าเดิมของสินค้าที่ฟอร์มนี้ไม่ได้แก้ (กัน productUpsert ใส่ค่าเริ่มต้นทับ)
+  const current = id
+    ? (unwrap(
+        await db().from('products').select('icon, is_featured, api_enabled, requires_uid, sort').eq('id', id).single(),
+      ) as { icon: string | null; is_featured: boolean; api_enabled: boolean; requires_uid: boolean; sort: number })
+    : null;
+  const existing = id
+    ? (unwrap(
+        await db()
+          .from('product_variants')
+          .select('id, code, name, active, sale_price_satang, original_price_satang')
+          .eq('product_id', id),
+      ) as VariantRow[])
+    : [];
+
+  const picked = new Map(input.prices.map((p) => [p.tier_code, p]));
+  const variants = [
+    ...input.prices.map((p) => ({
+      code: p.tier_code,
+      name: tierOf.get(p.tier_code)!.name,
+      sale_price_satang: p.sale_price_satang,
+      original_price_satang: p.original_price_satang ?? null,
+      delivery_mode: 'manual' as const,
+      low_stock_threshold: 3,
+      active: true,
+      sort: tierOf.get(p.tier_code)!.sort,
+    })),
+    // แพ็กเกจของสิทธิ์ที่ไม่ได้ติ๊ก → ปิดขาย (ราคาเดิมคงไว้ เผื่อเปิดใหม่)
+    ...existing
+      .filter((v) => tierOf.has(v.code) && !picked.has(v.code) && v.active)
+      .map((v) => ({
+        code: v.code,
+        name: v.name,
+        sale_price_satang: v.sale_price_satang,
+        original_price_satang: v.original_price_satang,
+        delivery_mode: 'manual' as const,
+        low_stock_threshold: 3,
+        active: false,
+        sort: tierOf.get(v.code)!.sort,
+      })),
+  ];
+  if (!variants.length) {
+    // แก้ฟอนต์ที่ไม่มีแพ็กเกจที่ต้องเปลี่ยน = แก้แค่ข้อมูลสินค้า
+    if (!id) throw errors.badRequest('ตั้งราคาอย่างน้อย 1 ประเภทสิทธิ์');
+  }
+
+  const slug = await uniqueSlug(input.name, input.slug, id);
+  const product = {
+    category_id: input.category_id,
+    slug,
+    name: input.name,
+    short_description: input.short_description,
+    description: input.description,
+    kind: 'font' as const,
+    status: input.status,
+    icon: current?.icon ?? null,
+    is_featured: current?.is_featured ?? false,
+    api_enabled: current?.api_enabled ?? false,
+    requires_uid: current?.requires_uid ?? false,
+    sort: current?.sort ?? 0,
+  };
+  let savedId: string;
+  if (variants.length) {
+    savedId = (await productService.upsert(actor, { ...product, variants }, id)).id;
+  } else {
+    unwrap(await db().from('products').update(product).eq('id', id!).select('id').single(), 'สินค้า');
+    savedId = id!;
+  }
+  // แถวข้อมูลฟอนต์ (ค่าเริ่มต้นจากฐานข้อมูล) → พร้อมอัปไฟล์ต่อในหน้าเดียวกัน
+  if (!id)
+    unwrap(
+      await db().from('font_details').upsert({ product_id: savedId }, { onConflict: 'product_id' }).select('product_id'),
+    );
+  await invalidate('catalog:v1:*');
+  return { id: savedId, slug };
+}
+
 export const fontAdmin = {
-  /** ข้อมูลฟอนต์ของสินค้า + ประเภทสิทธิ์ (ให้ปุ่ม "สร้างแพ็กเกจตามประเภทสิทธิ์") + ฟอนต์ที่เลือกใส่ชุดได้ */
+  /** หน้าสต๊อกฟอนต์: ทุกฟอนต์/ชุด ทุกสถานะ + พร้อมขายไหม ขาดอะไร (ฟอนต์มีไม่กี่ร้อยตัว คำนวณในหน่วยความจำได้) */
+  async list(actor: Actor | null, query: Record<string, string | undefined>): Promise<AdminFontList> {
+    requirePermission(actor, 'products.manage');
+    const { q, filter, page, pageSize } = listQuery.parse(query);
+    const [productsRes, tiers] = await Promise.all([
+      db()
+        .from('products')
+        .select('id, slug, name, status, sold_count, category:categories(name)')
+        .eq('kind', 'font')
+        .neq('status', 'archived')
+        .order('created_at', { ascending: false })
+        .limit(1000),
+      activeTiers(),
+    ]);
+    const products = unwrap(productsRes) as unknown as {
+      id: string; slug: string; name: string; status: AdminFontRow['status']; sold_count: number; category: { name: string } | null;
+    }[];
+    const ids = products.map((p) => p.id);
+    const none = Promise.resolve({ data: [], error: null });
+    const [detailsRes, variantsRes, bundleRes, licRes, bundleLicRes] = await Promise.all([
+      ids.length
+        ? db()
+            .from('font_details')
+            .select('product_id, preview_path, preview_thin_path, preview_bold_path, file_path, file_size, sample_text, is_bundle')
+            .in('product_id', ids)
+        : none,
+      ids.length ? db().from('product_variants').select('product_id, code, active, sale_price_satang').in('product_id', ids) : none,
+      ids.length ? db().from('font_bundle_items').select('bundle_id').in('bundle_id', ids) : none,
+      ids.length ? db().from('font_licenses').select('product_id').is('bundle_id', null).in('product_id', ids).limit(50_000) : none,
+      ids.length ? db().from('font_licenses').select('bundle_id').in('bundle_id', ids).limit(50_000) : none,
+    ]);
+    type D = PreviewPaths & { product_id: string; file_path: string | null; file_size: number | null; sample_text: string | null; is_bundle: boolean };
+    const detailOf = new Map((unwrap(detailsRes) as D[]).map((d) => [d.product_id, d]));
+    const tierCodes = new Set(tiers.map((t) => t.code));
+    const prices = new Map<string, number[]>();
+    for (const v of unwrap(variantsRes) as { product_id: string; code: string; active: boolean; sale_price_satang: number }[])
+      if (v.active && tierCodes.has(v.code)) prices.set(v.product_id, [...(prices.get(v.product_id) ?? []), v.sale_price_satang]);
+    const countBy = <K extends string>(rows: Record<K, string>[], key: K) => {
+      const m = new Map<string, number>();
+      for (const r of rows) m.set(r[key], (m.get(r[key]) ?? 0) + 1);
+      return m;
+    };
+    const bundleCount = countBy(unwrap(bundleRes) as { bundle_id: string }[], 'bundle_id');
+    const licCount = countBy(unwrap(licRes) as { product_id: string }[], 'product_id');
+    const bundleLicCount = countBy(unwrap(bundleLicRes) as { bundle_id: string }[], 'bundle_id');
+
+    const rows = products.map((p): AdminFontRow => {
+      const d = detailOf.get(p.id);
+      const isBundle = d?.is_bundle ?? false;
+      const own = prices.get(p.id) ?? [];
+      const missing: AdminFontMissing[] = [];
+      // ชุดฟอนต์: ลูกค้าได้ไฟล์ของแต่ละฟอนต์ในชุด จึงไม่ต้องมีไฟล์ขายของตัวเอง
+      if (isBundle ? !bundleCount.get(p.id) : !d?.file_path) missing.push(isBundle ? 'bundle_fonts' : 'file');
+      if (!own.length) missing.push('price');
+      if (p.status !== 'active') missing.push('draft');
+      if (!isBundle && !d?.preview_path) missing.push('preview');
+      return {
+        id: p.id,
+        slug: p.slug,
+        name: p.name,
+        status: p.status,
+        family: p.category?.name ?? null,
+        preview_path: d?.preview_path ?? null,
+        sample_text: d?.sample_text ?? null,
+        has_file: Boolean(d?.file_path),
+        file_size: d?.file_size ?? null,
+        weights: { thin: Boolean(d?.preview_thin_path), bold: Boolean(d?.preview_bold_path) },
+        is_bundle: isBundle,
+        bundle_count: bundleCount.get(p.id) ?? 0,
+        priced_tiers: own.length,
+        total_tiers: tiers.length,
+        from_price_satang: own.length ? Math.min(...own) : null,
+        sold_count: p.sold_count ?? 0,
+        licenses_issued: isBundle ? (bundleLicCount.get(p.id) ?? 0) : (licCount.get(p.id) ?? 0),
+        // ไม่มีไฟล์ตัวอย่างไม่ถึงกับขายไม่ได้ (หน้าร้านใช้ฟอนต์ระบบแทน) แค่เตือน
+        ready: !missing.some((m) => m !== 'preview'),
+        missing,
+      };
+    });
+    const term = (q ?? '').toLowerCase();
+    const searched = term
+      ? rows.filter((r) => r.name.toLowerCase().includes(term) || r.slug.includes(term) || (r.family ?? '').toLowerCase().includes(term))
+      : rows;
+    const pass: Record<AdminFontFilter, (r: AdminFontRow) => boolean> = {
+      all: () => true,
+      ready: (r) => r.ready,
+      not_ready: (r) => !r.ready,
+      bundle: (r) => r.is_bundle,
+      draft: (r) => r.status === 'draft',
+    };
+    const summary = Object.fromEntries(
+      (Object.keys(pass) as AdminFontFilter[]).map((k) => [k, searched.filter(pass[k]).length]),
+    ) as Record<AdminFontFilter, number>;
+    const filtered = searched.filter(pass[filter]);
+    const start = (page - 1) * pageSize;
+    return { items: filtered.slice(start, start + pageSize), summary, meta: pageMeta({ page, pageSize }, filtered.length) };
+  },
+
+  /** สร้างฟอนต์ใหม่ (ข้อมูล + ราคา) → คืน id ให้หน้าเว็บพาไปอัปไฟล์ต่อ */
+  async create(actor: Actor | null, body: unknown) {
+    return saveFont(actor, body);
+  },
+
+  /** แก้ข้อมูล + ราคาตามสิทธิ์ของฟอนต์ */
+  async update(actor: Actor | null, productId: string, body: unknown) {
+    await fontProduct(productId);
+    return saveFont(actor, body, productId);
+  },
+
+  /** ข้อมูลฟอนต์ของสินค้า + ราคาตามสิทธิ์ + ฟอนต์ที่เลือกใส่ชุดได้ + ใบอนุญาตล่าสุด ← หน้า /admin/fonts/[id] */
   async get(actor: Actor | null, productId: string) {
     requirePermission(actor, 'products.manage');
     await fontProduct(productId);
-    const [detail, bundle, tiers, fonts] = await Promise.all([
+    const [detail, bundle, tiers, fonts, productRes, variantsRes, licensesRes] = await Promise.all([
       db().from('font_details').select('*').eq('product_id', productId).maybeSingle(),
       db().from('font_bundle_items').select('font_id').eq('bundle_id', productId).order('sort'),
       activeTiers(),
       db().from('products').select('id, name, status').eq('kind', 'font').neq('id', productId).neq('status', 'archived').order('name').limit(500),
+      db()
+        .from('products')
+        .select('id, slug, name, status, category_id, short_description, description, sold_count, images:product_images(id, storage_path, alt, sort)')
+        .eq('id', productId)
+        .single(),
+      db()
+        .from('product_variants')
+        .select('id, code, name, active, sale_price_satang, original_price_satang')
+        .eq('product_id', productId),
+      db()
+        .from('font_licenses')
+        .select('id, license_no, status, tier_code, email, issued_at, download_count')
+        .or(`product_id.eq.${productId},bundle_id.eq.${productId}`)
+        .order('issued_at', { ascending: false })
+        .limit(5),
     ]);
+    const variants = unwrap(variantsRes) as VariantRow[];
+    const variantOf = new Map(variants.map((v) => [v.code, v]));
+    const prices: AdminFontPrice[] = tiers.map((t) => {
+      const v = variantOf.get(t.code);
+      return {
+        tier_code: t.code,
+        variant_id: v?.id ?? null,
+        active: v?.active ?? false,
+        sale_price_satang: v?.sale_price_satang ?? null,
+        original_price_satang: v?.original_price_satang ?? null,
+      };
+    });
     const d = maybe(detail) as
       | (PreviewPaths & { file_path: string | null; file_name: string | null; file_size: number | null;
           file_format: string; compatible_apps: string; tags: string[]; sample_text: string | null; is_bundle: boolean; featured: boolean; bestseller: boolean })
@@ -136,6 +433,21 @@ export const fontAdmin = {
       bundle_font_ids: (unwrap(bundle) as { font_id: string }[]).map((b) => b.font_id),
       tiers,
       fonts: unwrap(fonts) as { id: string; name: string; status: string }[],
+      product: unwrap(productRes) as unknown as {
+        id: string;
+        slug: string;
+        name: string;
+        status: 'draft' | 'active' | 'out_of_stock' | 'archived';
+        category_id: string;
+        short_description: string | null;
+        description: string | null;
+        sold_count: number;
+        images: { id: string; storage_path: string; alt: string | null; sort: number }[];
+      },
+      prices,
+      licenses: unwrap(licensesRes) as {
+        id: string; license_no: string; status: string; tier_code: string; email: string; issued_at: string; download_count: number;
+      }[],
     };
   },
 

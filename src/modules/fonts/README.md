@@ -6,10 +6,15 @@
 - ฟอนต์ยังเป็นสินค้าเดิม `products.kind = 'font'` → ตะกร้า คูปอง ชำระเงิน รีวิว ใช้ระบบเดิมทั้งหมด (ห้ามสร้างตะกร้าใหม่)
 - **ประเภทสิทธิ์** (Personal / Commercial / Freelance / Company / Company & Organization / Webfont) ตั้งกลางครั้งเดียวที่ `/admin/r/font_license_tiers`
 - **ราคาแยกต่อฟอนต์** = แพ็กเกจ (variants) ของสินค้า: "รหัสตัวเลือก" (`code`) ตรงกับ `font_license_tiers.code` → ขายเป็นใบอนุญาตประเภทนั้น
-  แพ็กเกจต้องเป็นโหมดส่ง `manual` ไม่จำกัดสต๊อก (หน้าแอดมินมีปุ่ม "สร้างแพ็กเกจตามประเภทสิทธิ์")
+  แพ็กเกจต้องเป็นโหมดส่ง `manual` ไม่จำกัดสต๊อก · หน้า `/admin/fonts/[id]` ตั้งราคาเป็นตารางต่อสิทธิ์ (เอาติ๊กออก = ปิดแพ็กเกจ ไม่ลบ)
   แพ็กเกจที่ code ไม่ตรงประเภทสิทธิ์ ยังส่งทางอีเมลแบบเดิม (`confirm_font_email_sent`)
 - **เครือ** = หมวด `categories.kind = 'font'` (สีวงกลม `color`) · **แท็ก** = `font_details.tags`
 - **ชุดฟอนต์** = สินค้าฟอนต์ที่ `font_details.is_bundle = true` + รายการใน `font_bundle_items` · ซื้อชุด = ได้ใบอนุญาตทุกฟอนต์ในชุด
+
+## หลังบ้าน: จัดการฟอนต์ที่เดียว (เมนู "ร้านฟอนต์ · ใบอนุญาต")
+- `/admin/fonts` สต๊อกฟอนต์: ทุกฟอนต์/ชุด + พร้อมขายไหม ขาดอะไร (`file` ไม่มีไฟล์ขาย · `price` ไม่มีราคา · `draft` ยังไม่เปิดขาย · `bundle_fonts` ชุดว่าง · `preview` ไม่มีตัวอย่าง = แค่เตือน)
+- `/admin/fonts/new` → `/admin/fonts/[id]`: ข้อมูล + ราคาตามสิทธิ์ + ไฟล์ฟอนต์ + ใบอนุญาตล่าสุด ในหน้าเดียว
+- ฟอนต์ไม่โผล่ในรายการ "สินค้า" ทั่วไปแล้ว · เปิด `/admin/products/<ฟอนต์>` = พาไปหน้าใหม่
 
 ## หลังจ่ายเงิน
 1. `orders/order.fulfillment.ts` `afterOrderPaid()` → `fontService.issueForOrder()` → ฟังก์ชันฐานข้อมูล `issue_font_licenses()`
@@ -17,7 +22,8 @@
 2. ได้เลขใบ `VZF-ปปปป-NNNNNN` + `verify_token` (สุ่ม 64 hex) + เก็บเงื่อนไข ณ วันซื้อใน `tier_snapshot`
 3. ทุกฟอนต์ในรายการมีไฟล์ขายแล้ว → รายการเป็น "ส่งแล้ว" (`delivery_note = font_license_issued`) · ยังไม่มีไฟล์ = ใบออกแล้วแต่รอ
    แอดมินอัปไฟล์ขายเมื่อไร `attach()` ปิดรายการที่รอให้เอง
-4. ลูกค้าโหลดไฟล์ + ใบรับรอง PDF (QR → `/fonts/verify/<token>`) ที่ `/account/fonts`
+4. สร้างใบอนุญาต PDF ไว้ล่วงหน้าทันทีที่ออกใบ (`preparePdfs`, พังก็ข้าม → สร้างตอนกดโหลดแทน)
+   ลูกค้ากด "ดาวน์โหลดฟอนต์ + ใบอนุญาต" ปุ่มเดียวได้ 2 ไฟล์ (`/files`) หรือกดแยกทีละไฟล์ ที่ `/account/fonts` (QR ในใบ → `/fonts/verify/<token>`)
 5. ซื้อแบบไม่เข้าระบบ (guest): ใบผูกกับอีเมล · เปิดคลังฟอนต์ด้วยบัญชีที่**ยืนยันอีเมลแล้ว**และอีเมลตรงกัน → ผูกให้บัญชีนั้นเอง
 6. ชื่อบนใบ/หน้าตรวจสอบ: ชื่อผู้ถือที่ลูกค้าตั้ง → ชื่อโปรไฟล์ (ถ้าไม่ใช่หน้าอีเมล) → อีเมลแบบปิดบัง · หน้าสาธารณะไม่ส่งอีเมลเต็ม
 
@@ -71,6 +77,9 @@
 | PATCH | `/fonts/licenses/:id/holder` | เจ้าของใบ | `{ holder_name }` ชื่อบุคคล/บริษัทบนใบ ตั้งได้ครั้งเดียว (ครั้งที่ 2 = 409) |
 | GET | `/fonts/licenses/:id/download` | เจ้าของใบ | `{ url, filename, expires_in: 300 }` · ยังไม่มีไฟล์ 422 `font_file_pending` · ถูกเพิกถอน 403 |
 | GET | `/fonts/licenses/:id/certificate` | เจ้าของใบ | ลิงก์ PDF 5 นาที |
+| GET | `/fonts/licenses/:id/files` | เจ้าของใบ | `{ font:{url,filename}, certificate:{url,filename}, expires_in }` ปุ่มเดียวได้ 2 ไฟล์ · เงื่อนไขเดียวกับ download · นับดาวน์โหลด 1 ครั้ง |
+| GET | `/admin/fonts?q=&filter=all\|ready\|not_ready\|bundle\|draft&page=` | `products.manage` | สต๊อกฟอนต์ `{ items, summary, meta }` |
+| POST · PUT | `/admin/fonts` · `/admin/fonts/:id` | `products.manage` | `{ name, slug?, category_id, short_description?, description?, status, prices:[{ tier_code, sale_price_satang, original_price_satang? }] }` → `{ id, slug }` |
 | GET·PUT | `/admin/fonts/products/:id` | `products.manage` | ข้อมูลฟอนต์ (ชนิดไฟล์, แอปที่ใช้ได้, แท็ก, ข้อความตัวอย่าง, ชุด + ฟอนต์ในชุด) |
 | POST | `/admin/fonts/products/:id/upload` → `/attach` | `products.manage` | `{ slot: preview\|preview_thin\|preview_bold\|file, ext }` ขอลิงก์อัปโหลด → อัปตรงไป Storage → `{ slot, path, file_name? }` |
 | GET | `/admin/fonts/licenses?q=` | `orders.manage` | ค้นด้วยเลขใบ/อีเมล |

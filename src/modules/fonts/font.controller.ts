@@ -28,8 +28,14 @@ r.get('/fonts/licenses/:id/download', async (c) => fontService.download(await c.
 r.get('/fonts/licenses/:id/certificate', async (c) => fontService.certificate(await c.actor(), c.param('id')), {
   rate: 'write',
 });
+// ปุ่มเดียวได้ทั้งไฟล์ฟอนต์ + ใบอนุญาต PDF (คืนลิงก์ 2 ไฟล์)
+r.get('/fonts/licenses/:id/files', async (c) => fontService.files(await c.actor(), c.param('id')), { rate: 'write' });
 
 /* ---------- หลังบ้าน ---------- */
+// หน้าจัดการฟอนต์ /admin/fonts: สต๊อก + สร้าง/แก้ฟอนต์ (ข้อมูล + ราคาตามสิทธิ์)
+r.get('/admin/fonts', async (c) => fontAdmin.list(await c.actor(), c.query));
+r.post('/admin/fonts', async (c) => fontAdmin.create(await c.actor(), await c.body()), { status: 201 });
+r.put('/admin/fonts/:id', async (c) => fontAdmin.update(await c.actor(), c.param('id'), await c.body()));
 r.get('/admin/fonts/products/:id', async (c) => fontAdmin.get(await c.actor(), c.param('id')));
 r.put('/admin/fonts/products/:id', async (c) => fontAdmin.save(await c.actor(), c.param('id'), await c.body()));
 r.post('/admin/fonts/products/:id/remove-preview', async (c) =>

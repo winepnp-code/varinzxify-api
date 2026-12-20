@@ -163,3 +163,56 @@ export interface FontLicenseCheck {
   revoked_at: string | null;
   upgraded_to: string | null;
 }
+
+/** ลิงก์โหลดไฟล์ฟอนต์ + ใบอนุญาต PDF พร้อมกัน (GET /fonts/licenses/:id/files) ← ปุ่มเดียวในคลังฟอนต์ */
+export interface FontLicenseFiles {
+  font: { url: string; filename: string };
+  certificate: { url: string; filename: string };
+  expires_in: number;
+}
+
+/** ราคาตามประเภทสิทธิ์ของฟอนต์หนึ่ง (หน้าแอดมินจัดการฟอนต์) · variant_id null = ยังไม่เคยขายสิทธิ์นี้ */
+export interface AdminFontPrice {
+  tier_code: string;
+  variant_id: string | null;
+  active: boolean;
+  sale_price_satang: number | null;
+  original_price_satang: number | null;
+}
+
+/** ขาดอะไรถึงยังขายไม่ได้ (หน้าสต๊อกฟอนต์บอกเป็นป้าย) */
+export type AdminFontMissing = 'file' | 'price' | 'draft' | 'bundle_fonts' | 'preview';
+
+/** แถวในหน้าสต๊อกฟอนต์ /admin/fonts (GET /admin/fonts) */
+export interface AdminFontRow {
+  id: string;
+  slug: string;
+  name: string;
+  status: 'draft' | 'active' | 'out_of_stock' | 'archived';
+  family: string | null;
+  preview_path: string | null;
+  sample_text: string | null;
+  has_file: boolean;
+  file_size: number | null;
+  /** มีไฟล์ตัวอย่างน้ำหนักบาง / หนา */
+  weights: { thin: boolean; bold: boolean };
+  is_bundle: boolean;
+  bundle_count: number;
+  /** แพ็กเกจราคาที่เปิดขาย / ประเภทสิทธิ์ที่เปิดใช้ทั้งหมด */
+  priced_tiers: number;
+  total_tiers: number;
+  from_price_satang: number | null;
+  sold_count: number;
+  licenses_issued: number;
+  ready: boolean;
+  missing: AdminFontMissing[];
+}
+
+export type AdminFontFilter = 'all' | 'ready' | 'not_ready' | 'bundle' | 'draft';
+
+/** รายการสต๊อกฟอนต์ + ตัวเลขสรุปของแต่ละตัวกรอง */
+export interface AdminFontList {
+  items: AdminFontRow[];
+  summary: Record<AdminFontFilter, number>;
+  meta: { page: number; pageSize: number; total: number; totalPages: number };
+}

@@ -48,6 +48,8 @@ export const opsService = {
         'id, slug, name, status, is_featured, sold_count, rating_avg, sort, category:categories(name), variants:product_variants(id)',
         { count: 'exact' },
       )
+      // ฟอนต์จัดการที่หน้า /admin/fonts แยก (fonts/font.admin.ts) ไม่ปนกับสินค้าทั่วไป
+      .neq('kind', 'font')
       .order('sort')
       .order('name')
       .range(...rangeOf(page));
