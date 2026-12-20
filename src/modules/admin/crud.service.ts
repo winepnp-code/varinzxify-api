@@ -118,6 +118,7 @@ export const crudService = {
           .filter((v, i) => v !== data[r.files![i]!]),
       );
     await invalidate(r.invalidate);
+    await r.afterSave?.();
     return saved;
   },
 
@@ -140,6 +141,7 @@ export const crudService = {
       r.label,
     ) as { id: string };
     await invalidate(r.invalidate);
+    await r.afterSave?.();
     return { ...saved, [field.name]: body.value };
   },
 

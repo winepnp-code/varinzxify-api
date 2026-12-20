@@ -10,6 +10,7 @@ import { productService } from '../products/product.service';
 
 import { makePreview } from './font-subset';
 import { detectFontKind, FILE_KINDS, FONT_MIME, type FontFileKind, PREVIEW_KINDS } from './font-file';
+import { originalOf, tierPrices } from './font.prices';
 import { FONT_FILES_BUCKET, FONT_PREVIEW_BUCKET, activeTiers, fontService, maybe } from './font.service';
 import type { AdminFontFilter, AdminFontList, AdminFontMissing, AdminFontPrice, AdminFontRow } from './types/font.type';
 
@@ -132,6 +133,10 @@ const fontInput = z.object({
   short_description: z.string().trim().max(160).nullish().transform((v) => v || null),
   description: z.string().trim().max(10_000).nullish().transform((v) => v || null),
   status: z.enum(['draft', 'active', 'archived']).default('draft'),
+  // false (ค่าเริ่มต้น) = ใช้ราคากลางของแต่ละประเภท (font.prices.ts) · true = ตั้งราคาเองจาก prices
+  custom_prices: z.boolean().default(false),
+  // ใช้ราคากลาง: รหัสประเภทที่ฟอนต์นี้ "ไม่ขาย" (ที่เหลือขายทั้งหมด)
+  off_tiers: z.array(z.string().trim().max(40)).max(20).default([]),
   prices: z.array(priceInput).max(20).default([]),
 });
 const listQuery = z.object({
@@ -182,8 +187,21 @@ async function saveFont(actor: Actor | null, body: unknown, id?: string) {
   ) as { id: string } | null;
   if (!cat) throw errors.badRequest('กรุณาเลือกเครือฟอนต์ (หมวดชนิดฟอนต์)');
 
-  const tiers = await activeTiers();
-  const tierOf = new Map(tiers.map((t, i) => [t.code, { ...t, sort: i }]));
+  const tiers = await tierPrices();
+  const tierOf = new Map(tiers.map((t) => [t.code, t]));
+  if (!input.custom_prices) {
+    // ใช้ราคากลาง: ขายทุกประเภทที่ตั้งราคากลางแล้ว ยกเว้นที่ติ๊กออก
+    const off = new Set(input.off_tiers);
+    input.prices = tiers
+      .filter((t) => t.default_price_satang && !off.has(t.code))
+      .map((t) => ({
+        tier_code: t.code,
+        sale_price_satang: Number(t.default_price_satang),
+        original_price_satang: originalOf(t),
+      }));
+    if (!id && !input.prices.length)
+      throw errors.badRequest('ยังไม่ได้ตั้งราคากลาง → ไปตั้งที่ ร้านฟอนต์ · ใบอนุญาต → ประเภทใบอนุญาต ก่อน (หรือติ๊ก "ตั้งราคาเอง")');
+  }
   for (const p of input.prices)
     if (!tierOf.has(p.tier_code)) throw errors.badRequest(`ไม่พบประเภทสิทธิ์ ${p.tier_code} (หรือถูกปิดใช้)`);
 
@@ -227,6 +245,21 @@ async function saveFont(actor: Actor | null, body: unknown, id?: string) {
         active: false,
         sort: tierOf.get(v.code)!.sort,
       })),
+    // ใช้ราคากลาง + ติ๊กไม่ขายประเภทที่ยังไม่มีแพ็กเกจ → สร้างไว้แบบปิด (กัน syncTierPrices สร้างแล้วเปิดขายให้เอง)
+    ...(input.custom_prices
+      ? []
+      : tiers
+          .filter((t) => t.default_price_satang && !picked.has(t.code) && !existing.some((v) => v.code === t.code))
+          .map((t) => ({
+            code: t.code,
+            name: t.name,
+            sale_price_satang: Number(t.default_price_satang),
+            original_price_satang: originalOf(t),
+            delivery_mode: 'manual' as const,
+            low_stock_threshold: 3,
+            active: false,
+            sort: t.sort,
+          }))),
   ];
   if (!variants.length) {
     // แก้ฟอนต์ที่ไม่มีแพ็กเกจที่ต้องเปลี่ยน = แก้แค่ข้อมูลสินค้า
@@ -255,11 +288,13 @@ async function saveFont(actor: Actor | null, body: unknown, id?: string) {
     unwrap(await db().from('products').update(product).eq('id', id!).select('id').single(), 'สินค้า');
     savedId = id!;
   }
-  // แถวข้อมูลฟอนต์ (ค่าเริ่มต้นจากฐานข้อมูล) → พร้อมอัปไฟล์ต่อในหน้าเดียวกัน
-  if (!id)
-    unwrap(
-      await db().from('font_details').upsert({ product_id: savedId }, { onConflict: 'product_id' }).select('product_id'),
-    );
+  // แถวข้อมูลฟอนต์ (ค่าอื่นใช้ค่าเริ่มต้นจากฐานข้อมูล) + ใช้ราคากลางหรือตั้งเอง → พร้อมอัปไฟล์ต่อในหน้าเดียวกัน
+  unwrap(
+    await db()
+      .from('font_details')
+      .upsert({ product_id: savedId, custom_prices: input.custom_prices }, { onConflict: 'product_id' })
+      .select('product_id'),
+  );
   await invalidate('catalog:v1:*');
   return { id: savedId, slug };
 }
@@ -401,9 +436,13 @@ export const fontAdmin = {
     ]);
     const variants = unwrap(variantsRes) as VariantRow[];
     const variantOf = new Map(variants.map((v) => [v.code, v]));
+    const central = new Map((await tierPrices()).map((t) => [t.code, t]));
     const prices: AdminFontPrice[] = tiers.map((t) => {
       const v = variantOf.get(t.code);
+      const c = central.get(t.code);
       return {
+        default_price_satang: c?.default_price_satang == null ? null : Number(c.default_price_satang),
+        default_original_satang: c ? originalOf(c) : null,
         tier_code: t.code,
         variant_id: v?.id ?? null,
         active: v?.active ?? false,
@@ -413,7 +452,7 @@ export const fontAdmin = {
     });
     const d = maybe(detail) as
       | (PreviewPaths & { file_path: string | null; file_name: string | null; file_size: number | null;
-          file_format: string; compatible_apps: string; tags: string[]; sample_text: string | null; is_bundle: boolean; featured: boolean; bestseller: boolean })
+          file_format: string; compatible_apps: string; tags: string[]; sample_text: string | null; is_bundle: boolean; custom_prices: boolean; featured: boolean; bestseller: boolean })
       | null;
     return {
       preview_path: d?.preview_path ?? null,
@@ -428,6 +467,7 @@ export const fontAdmin = {
       tags: d?.tags ?? [],
       sample_text: d?.sample_text ?? null,
       is_bundle: d?.is_bundle ?? false,
+      custom_prices: d?.custom_prices ?? false,
       featured: d?.featured ?? false,
       bestseller: d?.bestseller ?? false,
       bundle_font_ids: (unwrap(bundle) as { font_id: string }[]).map((b) => b.font_id),

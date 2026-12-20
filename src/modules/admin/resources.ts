@@ -29,6 +29,8 @@ export interface ResourceConfig {
   files?: string[];
   /** slug ว่าง = สร้างจากช่อง from ให้เอง (crud.service.ts save) · แก้แถวเดิมแล้วปล่อยว่าง = คง slug เดิม */
   autoSlug?: { from: string; prefix: string };
+  /** งานต่อหลังบันทึก/สลับสวิตช์ (crud.service.ts) เช่น ราคากลางฟอนต์ → อัปเดตแพ็กเกจทุกฟอนต์ */
+  afterSave?: () => Promise<unknown>;
 }
 
 const money = z.number().int().nonnegative();
@@ -694,6 +696,14 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       { name: 'audience', label: 'เหมาะกับ', type: 'text', help: 'เช่น พ่อค้าแม่ค้า / ครีเอเตอร์ / นายหน้า' },
       { name: 'usage', label: 'การใช้งาน', type: 'textarea' },
       { name: 'conditions', label: 'เงื่อนไข', type: 'textarea', help: 'ข้อห้าม/จำนวนคน · แสดงบนหน้าฟอนต์และในใบรับรอง PDF' },
+      {
+        name: 'default_price_satang',
+        label: 'ราคากลาง (บาท)',
+        type: 'money',
+        list: true,
+        help: 'ตั้งครั้งเดียว ทุกฟอนต์ใช้ราคานี้ · แก้แล้วฟอนต์ทั้งหมดเปลี่ยนตามทันที (ยกเว้นฟอนต์ที่ติ๊ก "ตั้งราคาเอง") · ว่าง = ยังไม่ขายประเภทนี้',
+      },
+      { name: 'default_original_satang', label: 'ราคาเต็มกลาง (บาท)', type: 'money', help: 'ไม่บังคับ · ต้องมากกว่าราคากลาง จึงแสดงเป็นราคาขีดฆ่า' },
       { name: 'devices', label: 'จำนวนเครื่องที่ติดตั้งได้', type: 'number', help: 'ว่าง = ไม่ระบุ' },
       { name: 'rank', label: 'ระดับสิทธิ์', type: 'number', list: true, help: 'มาก = สิทธิ์กว้างกว่า (ใช้ตอนอัปเกรดสิทธิ์: อัปได้เฉพาะไประดับที่สูงกว่า)' },
       { name: 'recommended', label: 'ป้าย "แนะนำ"', type: 'boolean', list: true, toggle: ['แนะนำ', 'ปกติ'] },
@@ -708,6 +718,8 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       usage: textOrNull(500),
       conditions: textOrNull(500),
       devices: z.number().int().min(1).max(999).nullish().transform((v) => v ?? null),
+      default_price_satang: money.positive().max(100_000_000).nullish().transform((v) => v ?? null),
+      default_original_satang: money.positive().max(100_000_000).nullish().transform((v) => v ?? null),
       rank: orDefault(z.number().int(), 0),
       recommended: z.boolean().default(false),
       sort: orDefault(z.number().int(), 0),
@@ -717,6 +729,8 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     order: { column: 'sort', ascending: true },
     invalidate: 'catalog:v1:*',
     softDeleteColumn: 'active',
+    // ราคากลางเปลี่ยน / เปิดประเภทใหม่ → อัปเดตแพ็กเกจของทุกฟอนต์ที่ใช้ราคากลาง ← fonts/font.prices.ts
+    afterSave: async () => (await import('../fonts/font.prices')).syncTierPrices(),
   },
   // โปรร้านฟอนต์ (เฉพาะหน้า /fonts): จับคู่ / ซื้อครบ N ฟอนต์ ราคาพิเศษ ← migration 20270112000000_font_deals.sql
   font_deals: {

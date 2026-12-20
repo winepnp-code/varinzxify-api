@@ -309,7 +309,7 @@ describe('Discord Gift and manual font email', () => {
     )).rows[0]!.id;
     const shopCat = (await db.query<{ id: string }>(`select id from public.categories where kind <> 'font' limit 1`)).rows[0]!.id;
     const body = {
-      name: 'Manager Fixture ฟอนต์', category_id: family, status: 'active',
+      name: 'Manager Fixture ฟอนต์', category_id: family, status: 'active', custom_prices: true,
       prices: [
         { tier_code: 'personal', sale_price_satang: 9900 },
         { tier_code: 'commercial', sale_price_satang: 19900, original_price_satang: 29900 },
@@ -389,6 +389,72 @@ describe('Discord Gift and manual font email', () => {
     expect((await call('PATCH', `/admin/r/categories/${enId}`, adminToken, { name: 'Renamed', kind: 'font', slug: '' })).status).toBeLessThan(300);
     expect(await slugOf(enId)).toBe('auto-family-fixture');
     expect((await call('POST', '/admin/r/categories', adminToken, { name: 'x', kind: 'font', slug: 'Bad Slug' })).status).toBe(400);
+  });
+
+  // ราคากลางต่อประเภทใบอนุญาต: ตั้งครั้งเดียว ทุกฟอนต์ใช้ตาม · แก้แล้วเปลี่ยนตามหมด ยกเว้นฟอนต์ที่ "ตั้งราคาเอง" (fonts/font.prices.ts)
+  it('applies central tier prices to fonts and follows later changes', async () => {
+    const db = await localDb();
+    // แยกจากเทสต์อื่น: ฟอนต์ที่มีอยู่แล้วตั้งราคาเองทั้งหมด (ราคากลางจะไม่ไปแตะ)
+    await db.query(`update public.font_details set custom_prices = true`);
+    const family = (await db.query<{ id: string }>(
+      `insert into public.categories (slug, name, kind) values ('fixture-font-central', 'เครือราคากลาง', 'font') returning id`,
+    )).rows[0]!.id;
+    const base = { category_id: family, status: 'draft' };
+    // ยังไม่ตั้งราคากลาง → สร้างแบบใช้ราคากลางไม่ได้
+    expect((await call('POST', '/admin/fonts', adminToken, { ...base, name: 'Central None' })).status).toBe(400);
+
+    // ตั้งราคากลางที่หน้า ประเภทใบอนุญาตฟอนต์ (ฟอร์มกลางส่งทั้งแถว)
+    const setTier = async (code: string, price: number | null, original: number | null = null) => {
+      const t = (await db.query(`select id, name, code, emoji, audience, usage, conditions, devices, rank, recommended, sort, active from public.font_license_tiers where code = $1`, [code])).rows[0] as Record<string, unknown>;
+      const res = await call('PATCH', `/admin/r/font_license_tiers/${t.id}`, adminToken, {
+        ...t, id: undefined, default_price_satang: price, default_original_satang: original,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+    };
+    await setTier('personal', 4900);
+    await setTier('commercial', 12900, 19900);
+
+    // ฟอนต์ใหม่ไม่ต้องกรอกราคา: ขายทุกประเภทที่มีราคากลาง · ติ๊กไม่ขาย personal = แพ็กเกจปิดไว้
+    const a = (await call('POST', '/admin/fonts', adminToken, { ...base, name: 'Central Alpha', off_tiers: ['personal'] })).body!.data as { id: string };
+    const b = (await call('POST', '/admin/fonts', adminToken, {
+      ...base, name: 'Central Bundle', custom_prices: true, prices: [{ tier_code: 'commercial', sale_price_satang: 30000 }],
+    })).body!.data as { id: string };
+    const c = (await call('POST', '/admin/fonts', adminToken, { ...base, name: 'Central Charlie' })).body!.data as { id: string };
+    const rows = async (id: string) => (await db.query(
+      `select code, active, sale_price_satang, original_price_satang from public.product_variants where product_id = $1 order by sort`, [id],
+    )).rows;
+    expect(await rows(a.id)).toEqual([
+      { code: 'personal', active: false, sale_price_satang: 4900, original_price_satang: null },
+      { code: 'commercial', active: true, sale_price_satang: 12900, original_price_satang: 19900 },
+    ]);
+    expect(await rows(c.id)).toEqual([
+      { code: 'personal', active: true, sale_price_satang: 4900, original_price_satang: null },
+      { code: 'commercial', active: true, sale_price_satang: 12900, original_price_satang: 19900 },
+    ]);
+
+    // แก้ราคากลาง → ทุกฟอนต์ที่ใช้ราคากลางเปลี่ยนตาม (เปิด/ปิดคงเดิม) · ฟอนต์ตั้งราคาเองไม่เปลี่ยน
+    await setTier('commercial', 14900);
+    await setTier('personal', 5900);
+    expect(await rows(a.id)).toEqual([
+      { code: 'personal', active: false, sale_price_satang: 5900, original_price_satang: null },
+      { code: 'commercial', active: true, sale_price_satang: 14900, original_price_satang: null },
+    ]);
+    expect((await rows(c.id)).map((r) => (r as { sale_price_satang: number }).sale_price_satang)).toEqual([5900, 14900]);
+    expect(await rows(b.id)).toEqual([{ code: 'commercial', active: true, sale_price_satang: 30000, original_price_satang: null }]);
+
+    // หน้าแก้ฟอนต์เห็นราคากลาง + ใช้ราคากลางอยู่ไหม
+    const detail = (await call('GET', `/admin/fonts/products/${a.id}`, adminToken)).body!.data as {
+      custom_prices: boolean; prices: { tier_code: string; default_price_satang: number | null }[];
+    };
+    expect(detail.custom_prices).toBe(false);
+    expect(detail.prices.find((p) => p.tier_code === 'commercial')?.default_price_satang).toBe(14900);
+    // ราคากลางติดลบ/ศูนย์ไม่ได้
+    const tierId = (await db.query<{ id: string }>(`select id from public.font_license_tiers where code = 'personal'`)).rows[0]!.id;
+    expect((await call('PATCH', `/admin/r/font_license_tiers/${tierId}`, adminToken, { name: 'x', code: 'personal', default_price_satang: 0 })).status).toBe(400);
+
+    // คืนค่าให้เทสต์อื่น
+    await db.query(`update public.font_license_tiers set default_price_satang = null, default_original_satang = null`);
+    await db.query(`update public.products set status = 'archived' where category_id = $1`, [family]);
   });
 
   // ไฟล์ตัวอย่างฟอนต์: ย่อเป็น .woff2 อัตโนมัติ · ไม่มีตัวอย่าง = สร้างจากไฟล์ขาย (modules/fonts/font-subset.ts)
