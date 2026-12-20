@@ -1,0 +1,48 @@
+# ร้านขายฟอนต์ + ใบอนุญาต (fonts)
+
+> สำหรับเจ้าของร้านและ AI · อ่านก่อนแก้ระบบฟอนต์ · ช่องทางขายดู `../channels/README.md`
+
+## แนวคิด
+- ฟอนต์ยังเป็นสินค้าเดิม `products.kind = 'font'` → ตะกร้า คูปอง ชำระเงิน รีวิว ใช้ระบบเดิมทั้งหมด (ห้ามสร้างตะกร้าใหม่)
+- **ประเภทสิทธิ์** (Personal / Commercial / Freelance / Company / Company & Organization / Webfont) ตั้งกลางครั้งเดียวที่ `/admin/r/font_license_tiers`
+- **ราคาแยกต่อฟอนต์** = แพ็กเกจ (variants) ของสินค้า: "รหัสตัวเลือก" (`code`) ตรงกับ `font_license_tiers.code` → ขายเป็นใบอนุญาตประเภทนั้น
+  แพ็กเกจต้องเป็นโหมดส่ง `manual` ไม่จำกัดสต๊อก (หน้าแอดมินมีปุ่ม "สร้างแพ็กเกจตามประเภทสิทธิ์")
+  แพ็กเกจที่ code ไม่ตรงประเภทสิทธิ์ ยังส่งทางอีเมลแบบเดิม (`confirm_font_email_sent`)
+- **เครือ** = หมวด `categories.kind = 'font'` (สีวงกลม `color`) · **แท็ก** = `font_details.tags`
+- **ชุดฟอนต์** = สินค้าฟอนต์ที่ `font_details.is_bundle = true` + รายการใน `font_bundle_items` · ซื้อชุด = ได้ใบอนุญาตทุกฟอนต์ในชุด
+
+## หลังจ่ายเงิน
+1. `orders/order.fulfillment.ts` `afterOrderPaid()` → `fontService.issueForOrder()` → ฟังก์ชันฐานข้อมูล `issue_font_licenses()`
+   (เรียกซ้ำได้ ไม่ออกใบซ้ำ · `/fonts/licenses` เรียกเก็บตกให้อีกรอบ)
+2. ได้เลขใบ `VZF-ปปปป-NNNNNN` + `verify_token` (สุ่ม 64 hex) + เก็บเงื่อนไข ณ วันซื้อใน `tier_snapshot`
+3. ทุกฟอนต์ในรายการมีไฟล์ขายแล้ว → รายการเป็น "ส่งแล้ว" (`delivery_note = font_license_issued`) · ยังไม่มีไฟล์ = ใบออกแล้วแต่รอ
+   แอดมินอัปไฟล์ขายเมื่อไร `attach()` ปิดรายการที่รอให้เอง
+4. ลูกค้าโหลดไฟล์ + ใบรับรอง PDF (QR → `/fonts/verify/<token>`) ที่ `/account/fonts`
+
+## ไฟล์ใน Storage
+| bucket | สาธารณะ | ใช้ทำอะไร |
+| --- | --- | --- |
+| `font-previews` | ✅ | ไฟล์ตัวอย่างให้ "ทดลองพิมพ์" — **ใครก็โหลดได้** ควรอัปไฟล์ตัวอย่าง/ตัดอักษรบางส่วน ไม่ใช่ไฟล์ขาย |
+| `font-files` | ❌ | ไฟล์ขายจริง (.ttf .otf .woff .woff2 .zip ≤ 50MB) โหลดผ่าน signed URL 5 นาทีของเจ้าของใบที่ยังใช้ได้เท่านั้น |
+| `font-licenses` | ❌ | ใบรับรอง PDF (`license-pdf.ts`, ฟอนต์ Sarabun) |
+
+ตรวจชนิดไฟล์จากเนื้อไฟล์จริง (`font-file.ts`) ไม่ตรง = ลบทิ้ง + security log
+
+## API (ใต้ `/api/v1`)
+| เมธอด | เส้นทาง | สิทธิ์ | หมายเหตุ |
+| --- | --- | --- | --- |
+| GET | `/fonts/home` | สาธารณะ | `{ families, tags, fonts, tiers }` การ์ดทุกฟอนต์ (หน้าเว็บกรอง/ค้นเอง) · ช่องทาง fonts ปิด = 403 |
+| GET | `/fonts/items/:slug` | สาธารณะ | หน้าฟอนต์: `product` (แบบ `/products/:slug`), `licenses` (แพ็กเกจที่ตรงประเภทสิทธิ์), `bundle_fonts`, `in_bundles`, `family_fonts` |
+| GET | `/fonts/verify/:token` · `/fonts/verify?no=VZF-…` | สาธารณะ (rate จำกัด) | `{ license_no, status: active\|upgraded\|revoked, font_name, tier_name, holder_name, issued_at, revoked_at, upgraded_to }` ไม่มีอีเมล |
+| GET | `/fonts/licenses` | ลูกค้า | คลังฟอนต์ของฉัน (+ออกใบที่ค้าง) |
+| PATCH | `/fonts/licenses/:id/holder` | เจ้าของใบ | `{ holder_name }` ชื่อบุคคล/บริษัทบนใบ ตั้งได้ครั้งเดียว (ครั้งที่ 2 = 409) |
+| GET | `/fonts/licenses/:id/download` | เจ้าของใบ | `{ url, filename, expires_in: 300 }` · ยังไม่มีไฟล์ 422 `font_file_pending` · ถูกเพิกถอน 403 |
+| GET | `/fonts/licenses/:id/certificate` | เจ้าของใบ | ลิงก์ PDF 5 นาที |
+| GET·PUT | `/admin/fonts/products/:id` | `products.manage` | ข้อมูลฟอนต์ (ชนิดไฟล์, แอปที่ใช้ได้, แท็ก, ข้อความตัวอย่าง, ชุด + ฟอนต์ในชุด) |
+| POST | `/admin/fonts/products/:id/upload` → `/attach` | `products.manage` | `{ slot: preview\|file, ext }` ขอลิงก์อัปโหลด → อัปตรงไป Storage → `{ slot, path, file_name? }` |
+| GET | `/admin/fonts/licenses?q=` | `orders.manage` | ค้นด้วยเลขใบ/อีเมล |
+| POST | `/admin/fonts/licenses/:id/revoke` | `orders.manage` | `{ reason }` เพิกถอน |
+
+## เทสต์
+- `font.spec.ts` ชนิดไฟล์ + PDF ที่มีอีโมจิ
+- `database/local/local-supabase.spec.ts` "issues font licenses once…" flow ทั้งระบบ

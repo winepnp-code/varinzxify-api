@@ -3,6 +3,7 @@ import { db } from '../../database/supabase.service';
 
 import { orderRepository } from './order.repository';
 import { runGameDelivery } from './game-delivery';
+import { fontService } from '../fonts/font.service';
 
 /**
  * งานหลังเงินเข้า (เรียกจาก webhook และการอนุมัติสลิป) — ทำซ้ำได้โดยไม่เกิดผลซ้ำ
@@ -18,6 +19,16 @@ export async function afterOrderPaid(orderId: string, opts: { strict?: boolean }
       logger.warn('game_delivery.pending', { orderId }),
     );
     return; // ช่องทางจำลองใช้กับคำสั่งซื้อทดสอบเท่านั้น
+  }
+
+  // ฟอนต์ที่ขายตามประเภทสิทธิ์ → ออกใบอนุญาต + เปิดให้โหลดไฟล์ทันที (fonts/font.service.ts, แจ้งเตือนในฐานข้อมูลเอง)
+  if (order.items.some((item) => item.variant?.product?.kind === 'font')) {
+    try {
+      if (await fontService.issueForOrder(orderId)) return;
+    } catch (err) {
+      if (opts.strict) throw err;
+      logger.warn('font_license.pending', { orderId });
+    }
   }
 
   if (order.user_id) {

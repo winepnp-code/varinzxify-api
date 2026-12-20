@@ -6,6 +6,7 @@ import { categoryController } from './modules/categories/category.controller';
 // ช่องทางขาย/โหมดหน้าเว็บ (ร้านค้า เติมเงิน เติมเกม ฟอนต์) → modules/channels/README.md
 import { channelController } from './modules/channels/channel.controller';
 import { couponController } from './modules/coupons/coupon.controller';
+import { fontController } from './modules/fonts/font.controller';
 import { discordGiftsController } from './modules/discord-gifts/discord-gifts.controller';
 import { inventoryController } from './modules/inventory/inventory.controller';
 // เติมเกมผ่าน wePAY (ช่องทางแยก /game-topup) → modules/game-topup/README.md
@@ -41,6 +42,7 @@ export const ROUTES = [
   ...categoryController,
   ...productController,
   ...channelController,
+  ...fontController,
   ...gameTopupController,
   ...lineStickersController,
   ...premiumController,

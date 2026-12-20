@@ -37,6 +37,8 @@ export interface Category {
   sort: number;
   /** หมวดแม่ (null = หมวดหลัก) ลึกได้ 3 ชั้น ← migrations/20270106000000_category_tree.sql */
   parent_id?: string | null;
+  /** สีวงกลมเครือฟอนต์ (pastel token) ← migrations/20270109000000_font_store.sql */
+  color?: 'pink' | 'lavender' | 'mint' | 'peach' | 'sky' | null;
   /** หมวดแนะนำ (หน้าแรก) และลำดับในกลุ่มแนะนำ */
   featured?: boolean;
   featured_sort?: number;

@@ -177,6 +177,99 @@ describe('Discord Gift and manual font email', () => {
       from public.order_items i join public.orders o on o.id = i.order_id where i.id = $1`, [id]);
     expect(state.rows).toEqual([{ email, status: 'delivered', delivery_note: 'font_email_sent', notices: 1 }]);
   });
+
+  // ร้านฟอนต์: ออกใบอนุญาต → รอไฟล์ → แอดมินอัปไฟล์ → โหลด/ใบรับรอง/ตรวจสอบ/เพิกถอน (modules/fonts)
+  it('issues font licenses once, releases them when the file arrives, and verifies/revokes', async () => {
+    const db = await localDb();
+    const account = await browser().auth.signUp({ email: 'font-license-buyer@test.local', password: 'font-license-fixture' });
+    const user = account.data.user!.id;
+    const token = account.data.session!.access_token;
+    const other = await browser().auth.signUp({ email: 'font-license-other@test.local', password: 'font-license-fixture' });
+    const ids = await db.query<{ font: string; bundle: string; order_id: string }>(`with cat as (
+      insert into public.categories (slug, name, kind, color) values ('fixture-font-family', 'เครือทดสอบ', 'font', 'mint') returning id
+    ), font as (
+      insert into public.products (category_id, slug, name, kind, status)
+        select id, 'fixture-font-license', 'ฟอนต์ใบอนุญาต', 'font', 'active' from cat returning id
+    ), bundle as (
+      insert into public.products (category_id, slug, name, kind, status)
+        select id, 'fixture-font-bundle', 'ชุดฟอนต์ทดสอบ', 'font', 'active' from cat returning id
+    ), details as (
+      insert into public.font_details (product_id, is_bundle) select id, true from bundle returning product_id
+    ), items as (
+      insert into public.font_bundle_items (bundle_id, font_id) select bundle.id, font.id from bundle cross join font returning bundle_id
+    ), variants as (
+      insert into public.product_variants (product_id, code, name, sale_price_satang, delivery_mode)
+        select id, 'commercial', 'Commercial', 5500, 'manual'::public.delivery_mode from font
+        union all select id, 'commercial', 'Commercial', 9900, 'manual'::public.delivery_mode from bundle
+      returning id, product_id, sale_price_satang
+    ), purchase as (
+      insert into public.orders(user_id, email, subtotal_satang, amount_satang, payment_method, status, paid_at)
+        values ($1, 'font-license-buyer@test.local', 15400, 15400, 'wallet', 'processing', now()) returning id
+    ), lines as (
+      insert into public.order_items(order_id, variant_id, unit_price_satang, delivery_mode_snapshot)
+        select purchase.id, variants.id, variants.sale_price_satang, 'manual' from purchase cross join variants returning order_id
+    ) select (select id from font) as font, (select id from bundle) as bundle, (select order_id from lines limit 1) as order_id,
+        (select count(*) from details) + (select count(*) from items) as _`, [user]);
+    const { font, order_id } = ids.rows[0]!;
+    // ซ่อนจากหน้าร้านทันที (ไม่ให้ปนแคตตาล็อกของเทสต์ channels) · การออกใบ/โหลดไฟล์ไม่ขึ้นกับสถานะสินค้า
+    await db.query(`update public.products set status = 'archived' where slug in ('fixture-font-license', 'fixture-font-bundle')`);
+
+    // ออกใบตอนเปิดคลังฟอนต์ (เก็บตก) · เรียกซ้ำไม่ออกใบซ้ำ · ซื้อเดี่ยว + ชุด = 2 ใบของฟอนต์เดียวกัน
+    const first = await call('GET', '/fonts/licenses', token);
+    expect(first.status).toBe(200);
+    expect(first.body?.data).toHaveLength(2);
+    expect((await call('GET', '/fonts/licenses', token)).body?.data).toHaveLength(2);
+    const licenses = first.body!.data as { id: string; license_no: string; verify_token: string; bundle: unknown; font: { has_file: boolean } }[];
+    expect(licenses.every((l) => /^VZF-\d{4}-\d{6}$/.test(l.license_no) && !l.font.has_file)).toBe(true);
+    expect(licenses.filter((l) => l.bundle)).toHaveLength(1);
+    const license = licenses[0]!;
+    // ยังไม่มีไฟล์ขาย → รอ (คำสั่งซื้อยังไม่ส่งมอบ)
+    expect((await call('GET', `/fonts/licenses/${license.id}/download`, token)).body?.error?.code).toBe('font_file_pending');
+    expect((await db.query(`select status from public.orders where id = $1`, [order_id])).rows).toEqual([{ status: 'processing' }]);
+
+    // แอดมินอัปไฟล์: ไฟล์ปลอม (ไม่ใช่ฟอนต์) ถูกปฏิเสธ · ไฟล์ .ttf จริงผ่าน แล้วปิดคำสั่งซื้อที่รอไฟล์
+    const upload = async (ext: string, bytes: Uint8Array) => {
+      const signed = await call('POST', `/admin/fonts/products/${font}/upload`, adminToken, { slot: 'file', ext });
+      expect(signed.status).toBe(200);
+      const { path, token: uploadToken, content_type } = signed.body!.data as { path: string; token: string; content_type: string };
+      const up = await browser().storage.from('font-files').uploadToSignedUrl(path, uploadToken, bytes, { contentType: content_type });
+      expect(up.error).toBeNull();
+      return call('POST', `/admin/fonts/products/${font}/attach`, adminToken, { slot: 'file', path, file_name: 'FixtureFont.ttf' });
+    };
+    expect((await call('POST', `/admin/fonts/products/${font}/upload`, token, { slot: 'file', ext: 'ttf' })).status).toBe(403);
+    expect((await upload('ttf', new TextEncoder().encode('not a font file at all'))).status).toBe(400);
+    const ttf = new Uint8Array(64);
+    ttf.set([0x00, 0x01, 0x00, 0x00]);
+    const attached = await upload('ttf', ttf);
+    expect(attached.status).toBe(200);
+    expect((attached.body?.data as { released: number }).released).toBe(0); // ใบออกไปแล้วตอนเปิดคลัง → แค่ปิดรายการ
+    expect((await db.query(`select status from public.orders where id = $1`, [order_id])).rows).toEqual([{ status: 'delivered' }]);
+    const stored = (await db.query<{ file_path: string }>(`select file_path from public.font_details where product_id = $1`, [font])).rows[0]!;
+    expect((await browser().storage.from('font-files').download(stored.file_path)).error).not.toBeNull(); // bucket ส่วนตัว
+
+    // โหลดไฟล์ได้เฉพาะเจ้าของ
+    const dl = await call('GET', `/fonts/licenses/${license.id}/download`, token);
+    expect(dl.status).toBe(200);
+    expect(dl.body?.data).toMatchObject({ filename: 'FixtureFont.ttf', expires_in: 300 });
+    expect((await call('GET', `/fonts/licenses/${license.id}/download`, other.data.session!.access_token)).status).toBe(404);
+
+    // ชื่อผู้ถือสิทธิ์ตั้งได้ครั้งเดียว · ใบรับรอง PDF ออกได้
+    expect((await call('PATCH', `/fonts/licenses/${license.id}/holder`, token, { holder_name: 'ร้านทดสอบ จำกัด' })).status).toBe(200);
+    expect((await call('PATCH', `/fonts/licenses/${license.id}/holder`, token, { holder_name: 'คนอื่น' })).status).toBe(409);
+    const cert = await call('GET', `/fonts/licenses/${license.id}/certificate`, token);
+    expect(cert.status).toBe(200);
+    expect(cert.body?.data).toMatchObject({ filename: `${license.license_no}.pdf` });
+
+    // หน้าตรวจสอบสาธารณะ (QR/เลขใบ) ไม่ส่งอีเมล · เพิกถอนแล้วขึ้น revoked และโหลดไฟล์ไม่ได้
+    const check = await call('GET', `/fonts/verify/${license.verify_token}`);
+    expect(check.body?.data).toMatchObject({ license_no: license.license_no, status: 'active', holder_name: 'ร้านทดสอบ จำกัด' });
+    expect(JSON.stringify(check.body)).not.toContain('font-license-buyer');
+    expect((await call('GET', `/fonts/verify?no=${license.license_no}`)).body?.data).toMatchObject({ status: 'active' });
+    expect((await call('GET', '/fonts/verify?no=VZF-2000-999999')).status).toBe(404);
+    expect((await call('POST', `/admin/fonts/licenses/${license.id}/revoke`, adminToken, { reason: 'คืนเงินแล้ว' })).status).toBe(200);
+    expect((await call('GET', `/fonts/verify/${license.verify_token}`)).body?.data).toMatchObject({ status: 'revoked' });
+    expect((await call('GET', `/fonts/licenses/${license.id}/download`, token)).status).toBe(403);
+  });
 });
 
 beforeAll(async () => {

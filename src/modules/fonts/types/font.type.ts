@@ -1,0 +1,106 @@
+import type { ProductDetail } from '../../products/types/product.type';
+
+/** ชื่อสี pastel ของธีม (วงกลมเครือ) ← categories.color */
+export type FamilyColor = 'pink' | 'lavender' | 'mint' | 'peach' | 'sky';
+
+/** ประเภทสิทธิ์ (ตาราง font_license_tiers, แอดมินตั้งที่ /admin/r/font_license_tiers) */
+export interface FontLicenseTier {
+  code: string;
+  name: string;
+  emoji: string | null;
+  audience: string | null;
+  usage: string | null;
+  conditions: string | null;
+  devices: number | null;
+  rank: number;
+  recommended: boolean;
+}
+
+/** เครือฟอนต์ = หมวด kind font */
+export interface FontFamily {
+  slug: string;
+  name: string;
+  icon: string | null;
+  image_path: string | null;
+  color: FamilyColor | null;
+  count: number;
+}
+
+/** การ์ดฟอนต์หน้า /fonts */
+export interface FontCard {
+  id: string;
+  slug: string;
+  name: string;
+  family: { slug: string; name: string; color: FamilyColor | null } | null;
+  /** path ใน bucket สาธารณะ font-previews (null = ยังไม่มีไฟล์ตัวอย่าง → แสดงชื่อแทน) */
+  preview_path: string | null;
+  sample_text: string | null;
+  tags: string[];
+  is_bundle: boolean;
+  bundle_count: number;
+  from_price_satang: number | null;
+  original_price_satang: number | null;
+  sold_count: number;
+  rating_avg: number;
+  rating_count: number;
+  created_at: string;
+}
+
+export interface FontHome {
+  families: FontFamily[];
+  tags: string[];
+  fonts: FontCard[];
+  tiers: FontLicenseTier[];
+}
+
+/** หน้าฟอนต์ /fonts/[slug] (ไม่มี path ไฟล์ขาย) */
+export interface FontDetail {
+  product: ProductDetail;
+  family: FontCard['family'];
+  preview_path: string | null;
+  sample_text: string | null;
+  file_format: string;
+  compatible_apps: string;
+  tags: string[];
+  is_bundle: boolean;
+  /** แพ็กเกจของสินค้านี้ที่ตรงกับประเภทสิทธิ์ (เรียงตาม rank) */
+  licenses: { variant_id: string; tier: FontLicenseTier; sale_price_satang: number; original_price_satang: number | null }[];
+  /** ฟอนต์ในชุด (หน้าชุดฟอนต์) */
+  bundle_fonts: FontCard[];
+  /** ชุดที่มีฟอนต์นี้ */
+  in_bundles: FontCard[];
+  /** ฟอนต์อื่นในเครือเดียวกัน */
+  family_fonts: FontCard[];
+}
+
+export type FontLicenseStatus = 'active' | 'upgraded' | 'revoked';
+
+/** ใบอนุญาตในคลังฟอนต์ของลูกค้า */
+export interface MyFontLicense {
+  id: string;
+  license_no: string;
+  status: FontLicenseStatus;
+  tier_code: string;
+  tier: Omit<FontLicenseTier, 'code' | 'recommended'>;
+  holder_name: string | null;
+  holder_locked: boolean;
+  issued_at: string;
+  order_id: string;
+  download_count: number;
+  revoke_reason: string | null;
+  font: { id: string; slug: string; name: string; preview_path: string | null; has_file: boolean };
+  bundle: { slug: string; name: string } | null;
+  verify_token: string;
+}
+
+/** ผลหน้าตรวจสอบสาธารณะ (ไม่มีอีเมล/คำสั่งซื้อ) */
+export interface FontLicenseCheck {
+  license_no: string;
+  status: FontLicenseStatus;
+  font_name: string;
+  tier_name: string;
+  holder_name: string;
+  issued_at: string;
+  revoked_at: string | null;
+  upgraded_to: string | null;
+}

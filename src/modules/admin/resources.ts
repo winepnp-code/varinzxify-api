@@ -111,6 +111,21 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         help: '0–90 · ใช้กับสินค้าในหมวดนี้และหมวดย่อย (ไม่รวมเติมเกม wePAY และแอปพรีเมียม) ถ้ามีราคาล้างสต๊อกด้วย ใช้ราคาที่ถูกกว่า',
       },
       {
+        // สีวงกลม "เครือ" บนหน้า /fonts (เฉพาะหมวดประเภทฟอนต์) ← modules/fonts
+        name: 'color',
+        label: 'สีวงกลมเครือฟอนต์',
+        type: 'select',
+        options: [
+          { value: '', label: 'อัตโนมัติ' },
+          { value: 'pink', label: 'ชมพู' },
+          { value: 'mint', label: 'เขียวมิ้นต์' },
+          { value: 'peach', label: 'ส้มพีช' },
+          { value: 'lavender', label: 'ม่วงลาเวนเดอร์' },
+          { value: 'sky', label: 'ฟ้า' },
+        ],
+        help: 'ใช้กับหมวดประเภทฟอนต์ (เครือ) เท่านั้น',
+      },
+      {
         // ชื่อรายการในใบกำกับภาษี: ใช้แนะนำตอนลูกค้าขอใบจากยอดเติมเงิน (modules/invoices/tax-items.ts)
         name: 'invoice_item',
         label: 'ชื่อรายการในใบกำกับภาษี',
@@ -139,6 +154,10 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       active: z.boolean().default(true),
       featured: z.boolean().default(false),
       discount_percent: z.number().int().min(0).max(90).default(0),
+      color: z
+        .enum(['pink', 'lavender', 'mint', 'peach', 'sky'])
+        .nullish()
+        .or(z.literal('').transform(() => null)),
     }),
     search: ['name', 'slug'],
     order: { column: 'sort', ascending: true },
@@ -641,6 +660,51 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     search: ['name', 'code'],
     order: { column: 'sort', ascending: true },
     invalidate: 'cms:v1:*',
+    softDeleteColumn: 'active',
+  },
+  // ประเภทใบอนุญาตฟอนต์ (ตั้งกลางครั้งเดียว) → modules/fonts/README.md
+  // แพ็กเกจของสินค้าฟอนต์ที่ "รหัสตัวเลือก" ตรงกับ code ตรงนี้ = ขายเป็นใบอนุญาตประเภทนั้น
+  font_license_tiers: {
+    key: 'font_license_tiers',
+    table: 'font_license_tiers',
+    label: 'ประเภทใบอนุญาตฟอนต์',
+    permission: 'products.manage',
+    fields: [
+      { name: 'name', label: 'ชื่อสิทธิ์', type: 'text', required: true, list: true, help: 'เช่น Commercial Use ใช้เชิงพาณิชย์ (บุคคลทั่วไป)' },
+      {
+        name: 'code',
+        label: 'รหัส',
+        type: 'text',
+        required: true,
+        list: true,
+        help: 'a-z 0-9 _ · ใช้เป็น "รหัสตัวเลือก" ของแพ็กเกจฟอนต์ · เปลี่ยนแล้วแพ็กเกจเดิมจะไม่ผูกกับสิทธิ์นี้',
+      },
+      { name: 'emoji', label: 'อีโมจิ', type: 'text' },
+      { name: 'audience', label: 'เหมาะกับ', type: 'text', help: 'เช่น พ่อค้าแม่ค้า / ครีเอเตอร์ / นายหน้า' },
+      { name: 'usage', label: 'การใช้งาน', type: 'textarea' },
+      { name: 'conditions', label: 'เงื่อนไข', type: 'textarea', help: 'ข้อห้าม/จำนวนคน · แสดงบนหน้าฟอนต์และในใบรับรอง PDF' },
+      { name: 'devices', label: 'จำนวนเครื่องที่ติดตั้งได้', type: 'number', help: 'ว่าง = ไม่ระบุ' },
+      { name: 'rank', label: 'ระดับสิทธิ์', type: 'number', list: true, help: 'มาก = สิทธิ์กว้างกว่า (ใช้ตอนอัปเกรดสิทธิ์: อัปได้เฉพาะไประดับที่สูงกว่า)' },
+      { name: 'recommended', label: 'ป้าย "แนะนำ"', type: 'boolean', list: true, toggle: ['แนะนำ', 'ปกติ'] },
+      { name: 'sort', label: 'ลำดับ', type: 'number', list: true },
+      { name: 'active', label: 'เปิดขาย', type: 'boolean', list: true, toggle: ['เปิด', 'ปิด'] },
+    ],
+    schema: z.object({
+      name: z.string().trim().min(1).max(80),
+      code: z.string().regex(/^[a-z0-9_]{2,30}$/, 'ใช้ a-z 0-9 _ 2–30 ตัว'),
+      emoji: textOrNull(8),
+      audience: textOrNull(200),
+      usage: textOrNull(500),
+      conditions: textOrNull(500),
+      devices: z.number().int().min(1).max(999).nullish().transform((v) => v ?? null),
+      rank: z.number().int().default(0),
+      recommended: z.boolean().default(false),
+      sort: z.number().int().default(0),
+      active: z.boolean().default(true),
+    }),
+    search: ['name', 'code'],
+    order: { column: 'sort', ascending: true },
+    invalidate: 'catalog:v1:*',
     softDeleteColumn: 'active',
   },
 };
