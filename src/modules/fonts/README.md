@@ -21,6 +21,13 @@
 5. ซื้อแบบไม่เข้าระบบ (guest): ใบผูกกับอีเมล · เปิดคลังฟอนต์ด้วยบัญชีที่**ยืนยันอีเมลแล้ว**และอีเมลตรงกัน → ผูกให้บัญชีนั้นเอง
 6. ชื่อบนใบ/หน้าตรวจสอบ: ชื่อผู้ถือที่ลูกค้าตั้ง → ชื่อโปรไฟล์ (ถ้าไม่ใช่หน้าอีเมล) → อีเมลแบบปิดบัง · หน้าสาธารณะไม่ส่งอีเมลเต็ม
 
+## อัปเกรดสิทธิ์ (จ่ายแค่ส่วนต่าง)
+- คลังฟอนต์ปุ่ม "อัปเกรดสิทธิ์" → `GET /fonts/licenses/:id/upgrades` (ประเภทที่ rank สูงกว่า + ราคาส่วนต่าง) → `POST /cart { variant_id, upgrade_license_id }`
+- ราคา = max(0, ราคาสิทธิ์ใหม่ตอนนี้ − `paid_satang` ของใบเดิม) คิดในฐานข้อมูล `font_upgrade_price()` ทั้งตอนแสดงตะกร้าและใน `place_order()` (ห้ามเชื่อราคาจากหน้าเว็บ)
+- เงื่อนไข: สมาชิกเท่านั้น · ใบเป็นของผู้ซื้อและยัง active · แพ็กเกจเป็นของฟอนต์เดียวกัน · ประเภทใหม่ต้องสูงกว่า (`font_upgrade_lower`) · บรรทัดละ 1 ใบ
+- จ่ายแล้ว `issue_font_licenses()` ออกใบใหม่ (`upgraded_from`, ยอดสะสม = ใบเดิม + ส่วนต่าง, ชื่อผู้ถือยกมา) และใบเดิมเป็น `upgraded` (`upgraded_to`) → โหลดไฟล์ด้วยใบเดิมไม่ได้ หน้าตรวจสอบขึ้น "อัปเกรดแล้ว"
+- migration `20270110000000_font_license_upgrade.sql` (ช่อง `cart_items/order_items.font_upgrade_from`)
+
 ## ไฟล์ใน Storage
 | bucket | สาธารณะ | ใช้ทำอะไร |
 | --- | --- | --- |
@@ -37,6 +44,7 @@
 | GET | `/fonts/items/:slug` | สาธารณะ | หน้าฟอนต์: `product` (แบบ `/products/:slug`), `licenses` (แพ็กเกจที่ตรงประเภทสิทธิ์), `bundle_fonts`, `in_bundles`, `family_fonts` |
 | GET | `/fonts/verify/:token` · `/fonts/verify?no=VZF-…` | สาธารณะ (rate จำกัด) | `{ license_no, status: active\|upgraded\|revoked, font_name, tier_name, holder_name, issued_at, revoked_at, upgraded_to }` ไม่มีอีเมล |
 | GET | `/fonts/licenses` | ลูกค้า | คลังฟอนต์ของฉัน (+ออกใบที่ค้าง) |
+| GET | `/fonts/licenses/:id/upgrades` | เจ้าของใบ | `[{ variant_id, tier, upgrade_satang }]` ตัวเลือกอัปเกรด (ใบที่ไม่ active = `[]`) |
 | PATCH | `/fonts/licenses/:id/holder` | เจ้าของใบ | `{ holder_name }` ชื่อบุคคล/บริษัทบนใบ ตั้งได้ครั้งเดียว (ครั้งที่ 2 = 409) |
 | GET | `/fonts/licenses/:id/download` | เจ้าของใบ | `{ url, filename, expires_in: 300 }` · ยังไม่มีไฟล์ 422 `font_file_pending` · ถูกเพิกถอน 403 |
 | GET | `/fonts/licenses/:id/certificate` | เจ้าของใบ | ลิงก์ PDF 5 นาที |
@@ -47,4 +55,4 @@
 
 ## เทสต์
 - `font.spec.ts` ชนิดไฟล์ + PDF ที่มีอีโมจิ
-- `database/local/local-supabase.spec.ts` "issues font licenses once…" flow ทั้งระบบ
+- `database/local/local-supabase.spec.ts` "issues font licenses once…" flow ทั้งระบบ · "upgrades a font license…" อัปเกรดจ่ายส่วนต่าง

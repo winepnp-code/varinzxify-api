@@ -19,6 +19,7 @@ import type {
   FontHome,
   FontLicenseCheck,
   FontLicenseTier,
+  FontUpgradeOption,
   MyFontLicense,
 } from './types/font.type';
 
@@ -304,6 +305,7 @@ export const fontService = {
       ? (unwrap(await db().from('font_details').select('product_id, preview_path, file_path').in('product_id', ids)) as DetailRow[])
       : [];
     const detailOf = new Map(details.map((d) => [d.product_id, d]));
+    const numberOf = new Map(rows.map((r) => [r.id, r.license_no]));
     return rows.map((r) => ({
       id: r.id,
       license_no: r.license_no,
@@ -325,7 +327,33 @@ export const fontService = {
         has_file: Boolean(detailOf.get(r.product_id)?.file_path),
       },
       bundle: r.bundle,
+      upgraded_to_no: r.upgraded_to ? (numberOf.get(r.upgraded_to) ?? null) : null,
     }));
+  },
+
+  /**
+   * ประเภทสิทธิ์ที่อัปเกรดได้ของใบนี้ (สูงกว่าเดิม + ฟอนต์นี้มีแพ็กเกจขาย) พร้อมราคาส่วนต่าง
+   * ← คลังฟอนต์ปุ่ม อัปเกรดสิทธิ์ → ใส่ตะกร้า POST /cart { variant_id, upgrade_license_id }
+   */
+  async upgradeOptions(actor: Actor | null, id: string): Promise<FontUpgradeOption[]> {
+    const a = requireActor(actor);
+    const row = await ownLicense(a.userId, id);
+    if (row.status !== 'active') return [];
+    const [variants, tiers] = await Promise.all([
+      db().from('product_variants').select('id, code').eq('product_id', row.product_id).eq('active', true),
+      activeTiers(),
+    ]);
+    const tierOf = new Map(tiers.map((t) => [t.code, t]));
+    const out: FontUpgradeOption[] = [];
+    for (const v of unwrap(variants) as { id: string; code: string }[]) {
+      const tier = tierOf.get(v.code);
+      if (!tier || tier.rank <= (row.tier_snapshot.rank ?? 0)) continue;
+      // ราคาเดียวกับที่ place_order จะคิด (ใบ/แพ็กเกจใช้ไม่ได้ = ข้าม)
+      const price = await db().rpc('font_upgrade_price', { p_license: row.id, p_variant: v.id, p_user: a.userId });
+      if (price.error || typeof price.data !== 'number') continue;
+      out.push({ variant_id: v.id, tier, upgrade_satang: price.data });
+    }
+    return out.sort((x, y) => x.tier.rank - y.tier.rank);
   },
 
   /** ตั้งชื่อบุคคล/บริษัทบนใบรับรอง ได้ครั้งเดียว (กันโอนสิทธิ์ให้คนอื่นด้วยการแก้ชื่อ) */

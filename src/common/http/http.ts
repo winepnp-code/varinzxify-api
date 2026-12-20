@@ -59,6 +59,9 @@ const DB_ERRORS: Record<string, [number, string]> = {
   cart_invalid: [422, 'ตะกร้าว่างหรือมีสินค้ามากเกินไป'],
   amount_too_low: [422, 'ยอดชำระขั้นต่ำ 20 บาท'],
   renewal_invalid: [422, 'ไม่สามารถต่ออายุแพ็กเกจนี้ได้'],
+  // อัปเกรดสิทธิ์ฟอนต์ (font_upgrade_price ใน migration 20270110000000_font_license_upgrade.sql)
+  font_upgrade_invalid: [422, 'อัปเกรดใบอนุญาตนี้ไม่ได้ (ใบต้องเป็นของคุณ ยังใช้งานได้ และเป็นฟอนต์เดียวกัน)'],
+  font_upgrade_lower: [422, 'เลือกได้เฉพาะประเภทสิทธิ์ที่สูงกว่าเดิม'],
   coupon_invalid: [422, 'ไม่พบคูปองนี้'],
   coupon_expired: [422, 'คูปองหมดอายุแล้ว'],
   coupon_min_spend: [422, 'ยอดซื้อยังไม่ถึงขั้นต่ำของคูปอง'],

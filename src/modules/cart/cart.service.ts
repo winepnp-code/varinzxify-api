@@ -1,4 +1,4 @@
-import { errors } from '../../common/http/http';
+import { errors, unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 
 import {
@@ -14,7 +14,39 @@ import {
 
 import { cartRepository } from './cart.repository';
 import { addCartItem, updateCartItem } from './dtos/cart.dto';
-import type { CartOwner, CartView } from './types/cart.type';
+import type { CartLine, CartOwner, CartView } from './types/cart.type';
+
+/**
+ * บรรทัดอัปเกรดสิทธิ์ฟอนต์: ราคา = ส่วนต่าง (font_upgrade_price ในฐานข้อมูล ← migration 20270110000000)
+ * ใบเดิมใช้ไม่ได้แล้ว (ถูกเพิกถอน/อัปเกรดไปแล้ว) → ปิดบรรทัดนั้น (ไม่นับยอด หน้าตะกร้าขึ้นว่าปิดขาย)
+ */
+async function withFontUpgrades(owner: CartOwner | null, lines: CartLine[]): Promise<CartLine[]> {
+  const ids = lines.map((l) => l.font_upgrade_from).filter((id): id is string => Boolean(id));
+  if (!ids.length) return lines;
+  const userId = owner && 'userId' in owner ? owner.userId : null;
+  const { data } = await db().from('font_licenses').select('id, license_no').in('id', ids);
+  const numbers = new Map(((data ?? []) as { id: string; license_no: string }[]).map((r) => [r.id, r.license_no]));
+  return Promise.all(
+    lines.map(async (l) => {
+      if (!l.font_upgrade_from) return l;
+      const price = userId
+        ? await db().rpc('font_upgrade_price', {
+            p_license: l.font_upgrade_from,
+            p_variant: l.variant.id,
+            p_user: userId,
+          })
+        : null;
+      const ok = price && !price.error && typeof price.data === 'number';
+      return {
+        ...l,
+        upgrade_license_no: numbers.get(l.font_upgrade_from) ?? null,
+        variant: ok
+          ? { ...l.variant, sale_price_satang: price.data as number, original_price_satang: null, clearance: false }
+          : { ...l.variant, active: false },
+      };
+    }),
+  );
+}
 
 export const cartService = {
   async get(owner: CartOwner | null): Promise<CartView> {
@@ -27,10 +59,13 @@ export const cartService = {
       liveClearance(),
       categoryPrices(),
     ]);
-    const lines = raw.map((l) => ({
-      ...l,
-      variant: applyClearance(l.variant, live, category),
-    }));
+    const lines = await withFontUpgrades(
+      owner,
+      raw.map((l) => ({
+        ...l,
+        variant: applyClearance(l.variant, live, category),
+      })),
+    );
     const sellable = lines.filter(
       (l) => l.variant.active && l.variant.product.status === 'active',
     );
@@ -84,6 +119,20 @@ export const cartService = {
         data.player_uid,
         data.player_server,
       );
+    // อัปเกรดสิทธิ์ฟอนต์: ตรวจใบเดิม + ประเภทสิทธิ์ที่สูงกว่า ด้วยฟังก์ชันเดียวกับ place_order (ราคาจริงคิดตอนสั่งซื้อ)
+    if (data.upgrade_license_id) {
+      if (!('userId' in owner)) throw errors.unauthorized();
+      unwrap(
+        await db().rpc('font_upgrade_price', {
+          p_license: data.upgrade_license_id,
+          p_variant: data.variant_id,
+          p_user: owner.userId,
+        }),
+      );
+      const cartId = await cartRepository.findOrCreate(owner);
+      await cartRepository.upsertLine(cartId, data.variant_id, 1, '', '', 1, data.upgrade_license_id);
+      return this.get(owner);
+    }
     const cartId = await cartRepository.findOrCreate(owner);
     await cartRepository.upsertLine(
       cartId,
@@ -104,6 +153,8 @@ export const cartService = {
       const item = (await cartRepository.lines(cartId)).find(
         (line) => line.id === data.item_id,
       );
+      if (item?.font_upgrade_from)
+        throw errors.badRequest('อัปเกรดใบอนุญาตได้ครั้งละ 1 ใบ');
       if (item?.variant.delivery_mode === 'provider')
         throw errors.badRequest('รายการเติมเกมสั่งได้ 1 หน่วยต่อ UID และเซิร์ฟเวอร์');
     }

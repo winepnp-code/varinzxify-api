@@ -23,6 +23,7 @@ r.get('/fonts/licenses', async (c) => fontService.mine(await c.actor()));
 r.patch('/fonts/licenses/:id/holder', async (c) => fontService.setHolder(await c.actor(), c.param('id'), await c.body()), {
   rate: 'write',
 });
+r.get('/fonts/licenses/:id/upgrades', async (c) => fontService.upgradeOptions(await c.actor(), c.param('id')));
 r.get('/fonts/licenses/:id/download', async (c) => fontService.download(await c.actor(), c.param('id')), { rate: 'write' });
 r.get('/fonts/licenses/:id/certificate', async (c) => fontService.certificate(await c.actor(), c.param('id')), {
   rate: 'write',

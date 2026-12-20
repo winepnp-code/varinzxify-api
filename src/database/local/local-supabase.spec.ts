@@ -281,6 +281,92 @@ describe('Discord Gift and manual font email', () => {
     expect((await call('GET', `/fonts/verify/${license.verify_token}`)).body?.data).toMatchObject({ status: 'revoked' });
     expect((await call('GET', `/fonts/licenses/${license.id}/download`, token)).status).toBe(403);
   });
+
+  // อัปเกรดสิทธิ์ฟอนต์: จ่ายแค่ส่วนต่าง (คิดในฐานข้อมูล) → ใบใหม่ + ใบเดิมเป็น upgraded (migration 20270110000000)
+  it('upgrades a font license for the price difference only', async () => {
+    const db = await localDb();
+    const account = await browser().auth.signUp({ email: 'font-upgrade-buyer@test.local', password: 'font-upgrade-fixture' });
+    const user = account.data.user!.id;
+    const token = account.data.session!.access_token;
+    const other = await browser().auth.signUp({ email: 'font-upgrade-other@test.local', password: 'font-upgrade-fixture' });
+    const ids = await db.query<{ font: string; personal: string; commercial: string; company: string; order_id: string }>(`with cat as (
+      insert into public.categories (slug, name, kind) values ('fixture-font-upgrade', 'เครืออัปเกรด', 'font') returning id
+    ), font as (
+      insert into public.products (category_id, slug, name, kind, status)
+        select id, 'fixture-font-upgrade', 'ฟอนต์อัปเกรด', 'font', 'active' from cat returning id
+    ), details as (
+      insert into public.font_details (product_id, file_path)
+        select id, id::text || '/' || gen_random_uuid()::text || '.ttf' from font returning product_id
+    ), variants as (
+      insert into public.product_variants (product_id, code, name, sale_price_satang, delivery_mode)
+        select id, x.code, x.code, x.price, 'manual'::public.delivery_mode
+          from font cross join (values ('personal', 5000), ('commercial', 15000), ('company', 30000)) as x(code, price)
+      returning id, code, sale_price_satang
+    ), purchase as (
+      insert into public.orders(user_id, email, subtotal_satang, amount_satang, payment_method, status, paid_at)
+        values ($1, 'font-upgrade-buyer@test.local', 5000, 5000, 'wallet', 'processing', now()) returning id
+    ), lines as (
+      insert into public.order_items(order_id, variant_id, unit_price_satang, delivery_mode_snapshot)
+        select purchase.id, variants.id, variants.sale_price_satang, 'manual' from purchase cross join variants
+         where variants.code = 'personal' returning order_id
+    ) select (select id from font) as font,
+        (select id from variants where code = 'personal') as personal,
+        (select id from variants where code = 'commercial') as commercial,
+        (select id from variants where code = 'company') as company,
+        (select order_id from lines) as order_id, (select count(*) from details) as _`, [user]);
+    const { personal, commercial, company } = ids.rows[0]!;
+    try {
+      const mine = (await call('GET', '/fonts/licenses', token)).body!.data as { id: string; license_no: string; verify_token: string }[];
+      expect(mine).toHaveLength(1);
+      const old = mine[0]!;
+
+      // ตัวเลือกอัปเกรด: เฉพาะสิทธิ์ที่สูงกว่า + ราคาส่วนต่าง · คนอื่นดูไม่ได้
+      const options = await call('GET', `/fonts/licenses/${old.id}/upgrades`, token);
+      expect(options.body?.data).toEqual([
+        expect.objectContaining({ variant_id: commercial, upgrade_satang: 10000 }),
+        expect.objectContaining({ variant_id: company, upgrade_satang: 25000 }),
+      ]);
+      expect((await call('GET', `/fonts/licenses/${old.id}/upgrades`, other.data.session!.access_token)).status).toBe(404);
+
+      // ใส่ตะกร้า: สิทธิ์เท่าเดิม/ต่ำกว่า ไม่ได้ · ใบของคนอื่น ไม่ได้ · ไม่เข้าระบบ ไม่ได้
+      expect((await call('POST', '/cart', token, { variant_id: personal, upgrade_license_id: old.id })).body?.error?.code).toBe('font_upgrade_lower');
+      expect((await call('POST', '/cart', other.data.session!.access_token, { variant_id: commercial, upgrade_license_id: old.id })).body?.error?.code).toBe('font_upgrade_invalid');
+      expect((await call('POST', '/cart', undefined, { variant_id: commercial, upgrade_license_id: old.id }, { 'X-Cart-Token': crypto.randomUUID() })).status).toBe(401);
+
+      // ตะกร้าแสดงราคาส่วนต่าง · จำนวนล็อกที่ 1
+      const added = await call('POST', '/cart', token, { variant_id: commercial, upgrade_license_id: old.id, quantity: 5 });
+      expect(added.status, JSON.stringify(added.body)).toBeLessThan(300);
+      const cart = added.body!.data as { subtotal_satang: number; lines: { id: string; quantity: number; upgrade_license_no: string }[] };
+      expect(cart.subtotal_satang).toBe(10000);
+      expect(cart.lines).toEqual([expect.objectContaining({ quantity: 1, upgrade_license_no: old.license_no })]);
+      expect((await call('PATCH', '/cart', token, { item_id: cart.lines[0]!.id, quantity: 2 })).status).toBe(400);
+
+      // จ่ายด้วยกระเป๋าเงิน → ยอดคำสั่งซื้อ = ส่วนต่าง (ราคาคิดในฐานข้อมูล)
+      expect((await call('POST', `/admin/customers/${user}/balance`, adminToken, { set_satang: 50000, expected_satang: 0 })).status).toBeLessThan(300);
+      const order = await call('POST', '/orders', token, {
+        payment_method: 'wallet', email: 'font-upgrade-buyer@test.local', accept_terms: true, idempotency_key: crypto.randomUUID(),
+      });
+      expect(order.status, JSON.stringify(order.body)).toBeLessThan(300);
+      expect((order.body!.data as { amount_satang: number }).amount_satang).toBe(10000);
+
+      // ใบใหม่ (ยอดสะสม 150 บาท) + ใบเดิมเป็น upgraded ชี้ไปใบใหม่ · ใบเดิมโหลดไฟล์ไม่ได้
+      const after = (await call('GET', '/fonts/licenses', token)).body!.data as { id: string; license_no: string; status: string; tier_code: string; upgraded_to_no: string | null }[];
+      const fresh = after.find((l) => l.id !== old.id)!;
+      expect(fresh).toMatchObject({ status: 'active', tier_code: 'commercial' });
+      expect(after.find((l) => l.id === old.id)).toMatchObject({ status: 'upgraded', upgraded_to_no: fresh.license_no });
+      expect((await db.query(`select paid_satang::int, upgraded_from from public.font_licenses where id = $1`, [fresh.id])).rows)
+        .toEqual([{ paid_satang: 15000, upgraded_from: old.id }]);
+      expect((await call('GET', `/fonts/verify/${old.verify_token}`)).body?.data).toMatchObject({ status: 'upgraded' });
+      expect((await call('GET', `/fonts/licenses/${old.id}/download`, token)).status).toBe(422);
+      // อัปเกรดต่อจากใบใหม่: ส่วนต่าง = 300 − 150 บาท · ใบเดิมอัปเกรดซ้ำไม่ได้
+      expect((await call('GET', `/fonts/licenses/${fresh.id}/upgrades`, token)).body?.data).toEqual([
+        expect.objectContaining({ variant_id: company, upgrade_satang: 15000 }),
+      ]);
+      expect((await call('GET', `/fonts/licenses/${old.id}/upgrades`, token)).body?.data).toEqual([]);
+    } finally {
+      await db.query(`update public.products set status = 'archived' where slug = 'fixture-font-upgrade'`);
+    }
+  });
 });
 
 beforeAll(async () => {

@@ -70,6 +70,7 @@ export const orderService = {
         quantity: l.quantity,
         ...(l.player_uid ? { player_uid: l.player_uid } : {}),
         ...(l.player_server ? { player_server: l.player_server } : {}),
+        ...(l.font_upgrade_from ? { font_upgrade_from: l.font_upgrade_from } : {}), // อัปเกรดสิทธิ์ฟอนต์
         ...(flags.get(l.variant.id) ?? {}),
       })),
       paymentMethod: data.payment_method,

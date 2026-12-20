@@ -46,6 +46,7 @@ export const orderRepository = {
       bill_amount_satang?: number; // จ่ายบิล: ยอดบิลที่ลูกค้ากรอก (place_order บวกค่าบริการให้)
       bill_refs?: { ref2?: string; ref3?: string };
       renewal_of?: string;
+      font_upgrade_from?: string; // อัปเกรดสิทธิ์ฟอนต์: place_order คิดราคาส่วนต่างเอง
     }[];
     paymentMethod: string;
     couponCode?: string;

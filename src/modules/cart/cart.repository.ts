@@ -40,7 +40,7 @@ export const cartRepository = {
       await db()
         .from('cart_items')
         .select(
-          `id, quantity, player_uid, player_server,
+          `id, quantity, player_uid, player_server, font_upgrade_from,
           variant:product_variants(id, name, sale_price_satang, original_price_satang, duration_days, active, delivery_mode,
             product:products(slug, name, requires_uid, status, images:product_images(storage_path, sort)))`,
         )
@@ -57,15 +57,19 @@ export const cartRepository = {
     playerUid: string,
     playerServer = '',
     maximum = 10,
+    fontUpgradeFrom: string | null = null, // อัปเกรดสิทธิ์ฟอนต์: ใบเดิม (คนละบรรทัดกับการซื้อปกติ)
   ) {
-    const { data } = await db()
+    const found = db()
       .from('cart_items')
       .select('id, quantity')
       .eq('cart_id', cartId)
       .eq('variant_id', variantId)
       .eq('player_uid', playerUid)
-      .eq('player_server', playerServer)
-      .maybeSingle();
+      .eq('player_server', playerServer);
+    const { data } = await (fontUpgradeFrom
+      ? found.eq('font_upgrade_from', fontUpgradeFrom)
+      : found.is('font_upgrade_from', null)
+    ).maybeSingle();
     const current = data as { id: string; quantity: number } | null;
     if (current) {
       unwrap(
@@ -86,6 +90,7 @@ export const cartRepository = {
             quantity,
             player_uid: playerUid,
             player_server: playerServer,
+            font_upgrade_from: fontUpgradeFrom,
           })
           .select('id')
           .single(),

@@ -3,6 +3,10 @@ export interface CartLine {
   quantity: number;
   player_uid: string;
   player_server: string;
+  /** อัปเกรดสิทธิ์ฟอนต์: id ใบเดิม (ราคาในบรรทัดนี้ = ส่วนต่าง) · null = ซื้อปกติ */
+  font_upgrade_from: string | null;
+  /** เลขใบเดิมที่จะอัปเกรด (ใส่ใน cart.service ให้หน้าตะกร้าแสดง) */
+  upgrade_license_no?: string | null;
   variant: {
     id: string;
     name: string;
