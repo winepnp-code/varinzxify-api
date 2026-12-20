@@ -43,6 +43,8 @@ const LINK_SECONDS = 300;
 type DetailRow = {
   product_id: string;
   preview_path: string | null;
+  preview_thin_path?: string | null;
+  preview_bold_path?: string | null;
   file_path: string | null;
   file_name: string | null;
   file_format: string;
@@ -230,7 +232,7 @@ export const fontService = {
     const [detailRes, tiers, { cards }, bundleRes, inRes] = await Promise.all([
       db()
         .from('font_details')
-        .select('product_id, preview_path, file_format, compatible_apps, tags, sample_text, is_bundle')
+        .select('product_id, preview_path, preview_thin_path, preview_bold_path, file_format, compatible_apps, tags, sample_text, is_bundle')
         .eq('product_id', product.id)
         .maybeSingle(),
       cached('catalog:v1:fonts:tiers', TTL, activeTiers),
@@ -256,6 +258,8 @@ export const fontService = {
       product,
       family: me?.family ?? null,
       preview_path: d?.preview_path ?? null,
+      // ไฟล์ตัวอย่างน้ำหนักอื่น (ไม่มี = หน้าร้านไม่แสดงปุ่มบาง/หนา)
+      preview_weights: { thin: d?.preview_thin_path ?? null, bold: d?.preview_bold_path ?? null },
       sample_text: d?.sample_text ?? null,
       file_format: d?.file_format ?? '.TTF',
       compatible_apps: d?.compatible_apps ?? 'Photoshop, Illustrator, Figma, Canva, Word, ฯลฯ',

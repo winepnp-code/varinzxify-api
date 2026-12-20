@@ -37,6 +37,10 @@
 
 ตรวจชนิดไฟล์จากเนื้อไฟล์จริง (`font-file.ts`) ไม่ตรง = ลบทิ้ง + security log
 
+**ไฟล์ตัวอย่างแยกน้ำหนัก** (migration `20270111000000_font_preview_weights.sql`): ช่อง `preview` (ปกติ → `preview_path`), `preview_thin` (บาง → `preview_thin_path`), `preview_bold` (หนา → `preview_bold_path`)
+- หน้าฟอนต์ได้ `preview_weights: { thin, bold }` → กล่องทดลองพิมพ์แสดงปุ่มเฉพาะน้ำหนักที่มีไฟล์ (มีน้ำหนักเดียว = ไม่แสดงปุ่ม)
+- ลบไฟล์น้ำหนักหนึ่ง: `POST /admin/fonts/products/:id/remove-preview { slot }`
+
 **ย่อไฟล์ตัวอย่างอัตโนมัติ** (`font-subset.ts`, ไลบรารี `subset-font` = HarfBuzz WASM): ตอน `attach()` ไฟล์ตัวอย่างถูกตัดเหลือเฉพาะอักษรไทย/อังกฤษ/ตัวเลข/เครื่องหมาย (`PREVIEW_CHARS`) แล้วแปลงเป็น .woff2 (Sarabun 88 KB → 15.5 KB)
 - อัปไฟล์ขายก่อนและยังไม่มีตัวอย่าง → สร้างตัวอย่างจากไฟล์ขายให้เลย (ยกเว้น .zip) · ไฟล์ขายไม่ถูกแก้ ลูกค้าได้ไฟล์เต็ม
 - ย่อไม่ได้ (ไฟล์แปลก) → ใช้ไฟล์ที่อัปมาตามเดิม + log `font_preview.subset_failed`
@@ -54,7 +58,7 @@
 | GET | `/fonts/licenses/:id/download` | เจ้าของใบ | `{ url, filename, expires_in: 300 }` · ยังไม่มีไฟล์ 422 `font_file_pending` · ถูกเพิกถอน 403 |
 | GET | `/fonts/licenses/:id/certificate` | เจ้าของใบ | ลิงก์ PDF 5 นาที |
 | GET·PUT | `/admin/fonts/products/:id` | `products.manage` | ข้อมูลฟอนต์ (ชนิดไฟล์, แอปที่ใช้ได้, แท็ก, ข้อความตัวอย่าง, ชุด + ฟอนต์ในชุด) |
-| POST | `/admin/fonts/products/:id/upload` → `/attach` | `products.manage` | `{ slot: preview\|file, ext }` ขอลิงก์อัปโหลด → อัปตรงไป Storage → `{ slot, path, file_name? }` |
+| POST | `/admin/fonts/products/:id/upload` → `/attach` | `products.manage` | `{ slot: preview\|preview_thin\|preview_bold\|file, ext }` ขอลิงก์อัปโหลด → อัปตรงไป Storage → `{ slot, path, file_name? }` |
 | GET | `/admin/fonts/licenses?q=` | `orders.manage` | ค้นด้วยเลขใบ/อีเมล |
 | POST | `/admin/fonts/licenses/:id/revoke` | `orders.manage` | `{ reason }` เพิกถอน |
 

@@ -291,11 +291,11 @@ describe('Discord Gift and manual font email', () => {
     ) insert into public.products (category_id, slug, name, kind, status)
         select id, 'fixture-font-subset', 'ฟอนต์ย่อไฟล์', 'font', 'archived' from cat returning id`)).rows[0]!.id;
     const ttf = new Uint8Array(readFileSync(join(process.cwd(), 'assets/fonts/Sarabun-Regular.ttf')));
-    const upload = async (slot: 'preview' | 'file') => {
+    const upload = async (slot: 'preview' | 'preview_bold' | 'file') => {
       const signed = (await call('POST', `/admin/fonts/products/${font}/upload`, adminToken, { slot, ext: 'ttf' })).body!.data as {
         path: string; token: string; content_type: string;
       };
-      const bucket = slot === 'preview' ? 'font-previews' : 'font-files';
+      const bucket = slot === 'file' ? 'font-files' : 'font-previews';
       expect((await browser().storage.from(bucket).uploadToSignedUrl(signed.path, signed.token, ttf, { contentType: signed.content_type })).error).toBeNull();
       const res = await call('POST', `/admin/fonts/products/${font}/attach`, adminToken, { slot, path: signed.path });
       expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -326,6 +326,20 @@ describe('Discord Gift and manual font email', () => {
     expect((await publicFile(second.preview_path!)).status).toBe(200);
     expect((await publicFile(own.path)).status).toBe(404);
     expect((await publicFile(first.preview_path!)).status).toBe(404);
+
+    // ตัวหนาแยกไฟล์ (ปุ่ม "หนา" ในกล่องทดลองพิมพ์) → ย่อเป็น .woff2 เหมือนกัน · ลบได้ (หน้าร้านซ่อนปุ่ม)
+    await upload('preview_bold');
+    const admin = async () =>
+      (await call('GET', `/admin/fonts/products/${font}`, adminToken)).body!.data as {
+        preview_path: string; preview_thin_path: string | null; preview_bold_path: string | null;
+      };
+    const withBold = await admin();
+    expect(withBold.preview_bold_path).toMatch(/\.woff2$/);
+    expect(withBold.preview_thin_path).toBeNull();
+    expect(withBold.preview_path).toBe(second.preview_path);
+    expect((await call('POST', `/admin/fonts/products/${font}/remove-preview`, adminToken, { slot: 'preview_bold' })).status).toBe(200);
+    expect((await admin()).preview_bold_path).toBeNull();
+    expect((await publicFile(withBold.preview_bold_path!)).status).toBe(404);
   });
 
   // อัปเกรดสิทธิ์ฟอนต์: จ่ายแค่ส่วนต่าง (คิดในฐานข้อมูล) → ใบใหม่ + ใบเดิมเป็น upgraded (migration 20270110000000)

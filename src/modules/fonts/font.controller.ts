@@ -32,6 +32,9 @@ r.get('/fonts/licenses/:id/certificate', async (c) => fontService.certificate(aw
 /* ---------- หลังบ้าน ---------- */
 r.get('/admin/fonts/products/:id', async (c) => fontAdmin.get(await c.actor(), c.param('id')));
 r.put('/admin/fonts/products/:id', async (c) => fontAdmin.save(await c.actor(), c.param('id'), await c.body()));
+r.post('/admin/fonts/products/:id/remove-preview', async (c) =>
+  fontAdmin.removePreview(await c.actor(), c.param('id'), await c.body()),
+);
 r.post('/admin/fonts/products/:id/upload', async (c) => fontAdmin.uploadUrl(await c.actor(), c.param('id'), await c.body()));
 r.post('/admin/fonts/products/:id/attach', async (c) => fontAdmin.attach(await c.actor(), c.param('id'), await c.body()));
 r.get('/admin/fonts/licenses', async (c) => fontAdmin.licenses(await c.actor(), c.query), { paged: true });

@@ -57,7 +57,10 @@ export interface FontHome {
 export interface FontDetail {
   product: ProductDetail;
   family: FontCard['family'];
+  /** ไฟล์ตัวอย่างน้ำหนักปกติ (การ์ด/ตารางอักษร/ทดลองพิมพ์) */
   preview_path: string | null;
+  /** ไฟล์ตัวอย่างน้ำหนักบาง/หนา สำหรับปุ่มในกล่องทดลองพิมพ์ (แอดมินอัปเพิ่มได้) */
+  preview_weights: { thin: string | null; bold: string | null };
   sample_text: string | null;
   file_format: string;
   compatible_apps: string;
