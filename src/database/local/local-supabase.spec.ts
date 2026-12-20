@@ -266,6 +266,17 @@ describe('Discord Gift and manual font email', () => {
     expect(JSON.stringify(check.body)).not.toContain('font-license-buyer');
     expect((await call('GET', `/fonts/verify?no=${license.license_no}`)).body?.data).toMatchObject({ status: 'active' });
     expect((await call('GET', '/fonts/verify?no=VZF-2000-999999')).status).toBe(404);
+    // ใบที่ยังไม่ตั้งชื่อ: ชื่อโปรไฟล์ค่าเริ่มต้น (= หน้าอีเมล) ต้องไม่โผล่บนหน้าสาธารณะ
+    const unnamed = await call('GET', `/fonts/verify/${licenses[1]!.verify_token}`);
+    expect(unnamed.status).toBe(200);
+    expect(JSON.stringify(unnamed.body)).not.toContain('font-license-buyer');
+
+    // แอดมินบันทึกข้อมูลชุดฟอนต์ (แทนที่รายการในชุด) ได้ · ฟอนต์ในชุดยังครบ
+    const saved = await call('PUT', `/admin/fonts/products/${ids.rows[0]!.bundle}`, adminToken, {
+      tags: ['น่ารัก'], is_bundle: true, bundle_font_ids: [font],
+    });
+    expect(saved.status).toBe(200);
+    expect((await db.query(`select font_id from public.font_bundle_items where bundle_id = $1`, [ids.rows[0]!.bundle])).rows).toEqual([{ font_id: font }]);
     expect((await call('POST', `/admin/fonts/licenses/${license.id}/revoke`, adminToken, { reason: 'คืนเงินแล้ว' })).status).toBe(200);
     expect((await call('GET', `/fonts/verify/${license.verify_token}`)).body?.data).toMatchObject({ status: 'revoked' });
     expect((await call('GET', `/fonts/licenses/${license.id}/download`, token)).status).toBe(403);

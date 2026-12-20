@@ -173,7 +173,9 @@ async function holderNameOf(row: Pick<LicenseRow, 'holder_name' | 'user_id' | 'e
   if (row.user_id) {
     const { data } = await db().from('profiles').select('display_name').eq('id', row.user_id).maybeSingle();
     const name = (data as { display_name: string | null } | null)?.display_name;
-    if (name) return name;
+    // ชื่อโปรไฟล์ค่าเริ่มต้น = ส่วนหน้าของอีเมล → ห้ามโชว์ตรงๆ บนหน้าตรวจสอบสาธารณะ (ใช้แบบปิดบังแทน)
+    const local = row.email?.split('@')[0]?.toLowerCase();
+    if (name && name.trim().toLowerCase() !== local) return name;
   }
   return maskEmail(row.email);
 }

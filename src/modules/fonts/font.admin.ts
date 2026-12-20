@@ -110,7 +110,7 @@ export const fontAdmin = {
         .select('product_id'),
     );
     // ฟอนต์ในชุด: แทนที่ทั้งชุด (ฟอนต์ที่เลือกต้องเป็นสินค้าฟอนต์จริง และไม่ใช่ชุด)
-    unwrap(await db().from('font_bundle_items').delete().eq('bundle_id', productId));
+    unwrap(await db().from('font_bundle_items').delete().eq('bundle_id', productId).select('font_id'));
     const ids = input.is_bundle ? [...new Set(bundle_font_ids)].filter((id) => id !== productId) : [];
     if (ids.length) {
       const valid = unwrap(await db().from('products').select('id').eq('kind', 'font').in('id', ids)) as { id: string }[];
