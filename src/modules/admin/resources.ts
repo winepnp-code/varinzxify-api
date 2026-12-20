@@ -32,6 +32,12 @@ export interface ResourceConfig {
 }
 
 const money = z.number().int().nonnegative();
+/**
+ * ช่องตัวเลขที่มีค่าเริ่มต้น: ฟอร์มกลาง (resource-form.tsx) ส่งช่องว่างมาเป็น null
+ * zod .default() ใช้ได้เฉพาะ undefined → แปลง null เป็น undefined ก่อน ไม่งั้นบันทึกไม่ได้ ("ต้องกรอกทุกช่อง")
+ */
+const orDefault = <T extends z.ZodType>(schema: T, value: z.input<T>) =>
+  z.preprocess((v) => (v === null || v === '' ? undefined : v), schema.default(value as never));
 const optionalDate = z.iso
   .datetime({ offset: true })
   .nullish()
@@ -154,10 +160,10 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       kind: z.enum(['app', 'game', 'font', 'mobile', 'card', 'bill']), // ตรงกับ PRODUCT_KINDS (channels/channel.registry.ts)
       icon: textOrNull(40),
       image_path: z.string().regex(/^library\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(webp|png|jpg|avif)$/).nullish().or(z.literal('').transform(()=>null)),
-      sort: z.number().int().default(0),
+      sort: orDefault(z.number().int(), 0),
       active: z.boolean().default(true),
       featured: z.boolean().default(false),
-      discount_percent: z.number().int().min(0).max(90).default(0),
+      discount_percent: orDefault(z.number().int().min(0).max(90), 0),
       color: z
         .enum(['pink', 'lavender', 'mint', 'peach', 'sky'])
         .nullish()
@@ -221,7 +227,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         (v) => !v || v.startsWith('/') || v.startsWith('https://'),
         'ลิงก์ต้องขึ้นต้นด้วย / หรือ https://',
       ),
-      sort: z.number().int().default(0),
+      sort: orDefault(z.number().int(), 0),
       starts_at: optionalDate,
       ends_at: optionalDate,
       active: z.boolean().default(true),
@@ -314,9 +320,9 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     ],
     schema: z.object({
       kind: z.enum(['restock', 'important', 'update']),
-      audience: z.enum(['all', 'members']).default('all'),
+      audience: orDefault(z.enum(['all', 'members']), 'all'),
       title: z.string().trim().min(1).max(120),
-      body: z.string().trim().max(500).default(''),
+      body: orDefault(z.string().trim().max(500), ''),
       link: textOrNull(300).refine(
         (v) =>
           !v ||
@@ -359,7 +365,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     schema: z.object({
       question: z.string().trim().min(1).max(200),
       answer: z.string().trim().min(1).max(3000),
-      sort: z.number().int().default(0),
+      sort: orDefault(z.number().int(), 0),
       active: z.boolean().default(true),
     }),
     search: ['question', 'answer'],
@@ -415,9 +421,9 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         discount_percent: z.number().int().min(1).max(90).nullish(),
         discount_satang: money.positive().nullish(),
         max_discount_satang: money.nullish(),
-        min_spend_satang: money.default(0),
+        min_spend_satang: orDefault(money, 0),
         max_uses: z.number().int().positive().nullish(),
-        max_uses_per_user: z.number().int().positive().default(1),
+        max_uses_per_user: orDefault(z.number().int().positive(), 1),
         vip_only: z.boolean().default(false),
         starts_at: optionalDate,
         expires_at: optionalDate,
@@ -605,8 +611,8 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     schema: z.object({
       title: z.string().trim().min(1).max(120),
       body: z.string().trim().min(1).max(5000),
-      phase: z.enum(['before', 'after', 'both']).default('after'),
-      sort: z.number().int().default(0),
+      phase: orDefault(z.enum(['before', 'after', 'both']), 'after'),
+      sort: orDefault(z.number().int(), 0),
       active: z.boolean().default(true),
     }),
     search: ['title', 'body'],
@@ -657,9 +663,9 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       price_satang: money,
       duration_days: z.number().int().positive().nullish(),
       discount_percent: z.number().int().min(0).max(90),
-      star_multiplier: z.number().positive().max(10).default(1),
+      star_multiplier: orDefault(z.number().positive().max(10), 1),
       perks: z.array(z.string().trim().min(1).max(100)).max(10).default([]),
-      sort: z.number().int().default(0),
+      sort: orDefault(z.number().int(), 0),
       active: z.boolean().default(true),
     }),
     search: ['name', 'code'],
@@ -702,9 +708,9 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       usage: textOrNull(500),
       conditions: textOrNull(500),
       devices: z.number().int().min(1).max(999).nullish().transform((v) => v ?? null),
-      rank: z.number().int().default(0),
+      rank: orDefault(z.number().int(), 0),
       recommended: z.boolean().default(false),
-      sort: z.number().int().default(0),
+      sort: orDefault(z.number().int(), 0),
       active: z.boolean().default(true),
     }),
     search: ['name', 'code'],
@@ -747,7 +753,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         discount_percent: z.number().int().min(1).max(90).nullish().transform((v) => v ?? null),
         starts_at: optionalDate,
         ends_at: optionalDate,
-        sort: z.number().int().default(0),
+        sort: orDefault(z.number().int(), 0),
         active: z.boolean().default(true),
       })
       .refine((v) => (v.deal_price_satang == null) !== (v.discount_percent == null), {
@@ -828,10 +834,10 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         .transform((v) => v ?? null),
       badge: textOrNull(30),
       button_label: textOrNull(30),
-      color: z.enum(['lavender', 'mint', 'peach', 'pink', 'sky']).default('peach'),
+      color: orDefault(z.enum(['lavender', 'mint', 'peach', 'pink', 'sky']), 'peach'),
       starts_at: optionalDate,
       ends_at: optionalDate,
-      sort: z.number().int().default(0),
+      sort: orDefault(z.number().int(), 0),
       active: z.boolean().default(true),
     }) as unknown as z.ZodType<Record<string, unknown>>,
     search: ['title', 'product_slug'],

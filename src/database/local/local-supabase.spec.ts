@@ -374,8 +374,11 @@ describe('Discord Gift and manual font email', () => {
     await db.query(`update public.products set status = 'archived' where slug like 'manager-fixture%'`);
 
     // เพิ่มเครือ/หมวดหมู่ไม่ต้องกรอก slug: สร้างจากชื่อ · ชื่อไทยล้วน = cat-สุ่ม · แก้แล้วปล่อยว่าง = คง slug เดิม
-    const famEn = await call('POST', '/admin/r/categories', adminToken, { name: 'Auto Family Fixture', kind: 'font' });
-    expect(famEn.status).toBeLessThan(300);
+    // ส่งแบบเดียวกับฟอร์มกลาง (resource-form.tsx): ช่องที่ปล่อยว่างมาเป็น null ทั้งหมด → ต้องบันทึกได้ ใช้ค่าเริ่มต้นแทน
+    const blank = { slug: null, icon: null, image_path: null, sort: null, discount_percent: null, color: null, invoice_item: null, active: true, featured: false };
+    const famEn = await call('POST', '/admin/r/categories', adminToken, { ...blank, name: 'Auto Family Fixture', kind: 'font' });
+    expect(famEn.status, JSON.stringify(famEn.body)).toBeLessThan(300);
+    expect((await db.query(`select sort, discount_percent from public.categories where slug = 'auto-family-fixture'`)).rows).toEqual([{ sort: 0, discount_percent: 0 }]);
     const famTh = await call('POST', '/admin/r/categories', adminToken, { name: 'เครืออัตโนมัติ', kind: 'font', slug: '' });
     expect(famTh.status).toBeLessThan(300);
     const slugOf = async (cid: string) =>
