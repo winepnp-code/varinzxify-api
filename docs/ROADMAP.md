@@ -25,6 +25,7 @@
 | --- | --- | --- | --- |
 | สินค้า / หมวด / ตะกร้า / สั่งซื้อ / ชำระเงิน | ✅ | products, categories, cart, orders, payments | `/products`, `/cart`, `/orders`, `/payments` |
 | ช่องทางขาย (ร้านค้า · เติมเงิน · เติมเกม · ฟอนต์) | ✅ | channels | `/channels` — ดู `src/modules/channels/README.md` |
+| ร้านฟอนต์ + ใบอนุญาต (เครือ/แท็ก/ทดลองพิมพ์/ชุดฟอนต์/PDF+QR/หน้าตรวจสอบ) | ✅ (อัปเกรดสิทธิ์: กำลังทำ) | fonts | `/fonts/...` — ดู `src/modules/fonts/README.md` |
 | กระเป๋าเงิน (สลิป + PromptPay/TrueMoney อัตโนมัติ) | ✅ | wallet | `/wallet` |
 | เติมเกมผ่าน wePAY (ช่องทางแยก) | ✅ ระยะ 1 | game-topup, orders/game-delivery.ts | `/game-topup/...` — ดูหัวข้อ 2.5 และ `src/modules/game-topup/README.md` |
 | รับรหัสยืนยันจากอีเมล (code.<โดเมน>) | ✅ ระยะ 1 | mail-codes | `/mail-codes` — ดูหัวข้อ 2.6 และ `src/modules/mail-codes/README.md` |
