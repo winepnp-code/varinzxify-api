@@ -2,10 +2,12 @@ import { z } from 'zod';
 
 import { type Actor, requirePermission } from '../../common/guards/actor.guard';
 import { errors, pageMeta, paginationSchema, rangeOf, unwrap } from '../../common/http/http';
+import { logger } from '../../common/logger/logger';
 import { securityLog } from '../../common/logger/security-log';
 import { db } from '../../database/supabase.service';
 import { invalidate } from '../../shared/cache/cache';
 
+import { makePreview } from './font-subset';
 import { detectFontKind, FILE_KINDS, FONT_MIME, type FontFileKind, PREVIEW_KINDS } from './font-file';
 import { FONT_FILES_BUCKET, FONT_PREVIEW_BUCKET, activeTiers, fontService, maybe } from './font.service';
 
@@ -64,6 +66,27 @@ async function releasePending(productId: string) {
   for (const orderId of new Set(items.map((i) => i.order_id)))
     issued += await fontService.issueForOrder(orderId).catch(() => 0);
   return issued;
+}
+
+/**
+ * ย่อฟอนต์เป็นไฟล์ตัวอย่าง (.woff2 เฉพาะตัวอักษรที่ใช้ ← font-subset.ts) แล้วเก็บใน bucket สาธารณะ font-previews
+ * ย่อไม่ได้ (ไฟล์เสีย/รูปแบบแปลก) = คืน null ให้ผู้เรียกตัดสินใจเอง
+ */
+async function savePreview(productId: string, font: Uint8Array) {
+  const made = await makePreview(font).catch((err: unknown) => {
+    logger.warn('font_preview.subset_failed', { productId, err: String(err) });
+    return null;
+  });
+  if (!made) return null;
+  const path = `${productId}/${crypto.randomUUID()}.woff2`;
+  const up = await db()
+    .storage.from(FONT_PREVIEW_BUCKET)
+    .upload(path, made.bytes, { contentType: FONT_MIME.woff2, upsert: false });
+  if (up.error) {
+    logger.warn('font_preview.upload_failed', { productId, err: up.error.message });
+    return null;
+  }
+  return { path, before: made.before, after: made.after };
 }
 
 export const fontAdmin = {
@@ -163,10 +186,20 @@ export const fontAdmin = {
     const old = maybe(
       await db().from('font_details').select('preview_path, file_path').eq('product_id', productId).maybeSingle(),
     ) as { preview_path: string | null; file_path: string | null } | null;
+    // ไฟล์ตัวอย่าง: ย่ออัตโนมัติ (ย่อไม่ได้ = ใช้ไฟล์เดิม) · ไฟล์ขาย: เก็บเต็ม ถ้ายังไม่มีตัวอย่างสร้างจากไฟล์ขายให้เลย (ยกเว้น .zip)
+    const bytes = new Uint8Array(await data.arrayBuffer());
+    const preview =
+      slot === 'preview' || (!old?.preview_path && kind !== 'zip') ? await savePreview(productId, bytes) : null;
+    if (slot === 'preview' && preview) await storage.remove([path]).catch(() => undefined);
     const patch =
       slot === 'preview'
-        ? { preview_path: path }
-        : { file_path: path, file_size: data.size, ...(file_name ? { file_name } : {}) };
+        ? { preview_path: preview?.path ?? path }
+        : {
+            file_path: path,
+            file_size: data.size,
+            ...(file_name ? { file_name } : {}),
+            ...(preview ? { preview_path: preview.path } : {}),
+          };
     unwrap(
       await db()
         .from('font_details')
@@ -178,7 +211,8 @@ export const fontAdmin = {
     await invalidate('catalog:v1:*');
     // ไฟล์ขายมาแล้ว → ปิดรายการที่ลูกค้าจ่ายเงินแล้วแต่รอไฟล์อยู่
     const released = slot === 'file' ? await releasePending(productId) : 0;
-    return { ok: true, released };
+    // ขนาดก่อน/หลังย่อ → หน้าแอดมินบอก "ย่อจาก X เหลือ Y" (null = ไม่ได้สร้างไฟล์ตัวอย่างรอบนี้)
+    return { ok: true, released, preview: preview ? { before: preview.before, after: preview.after } : null };
   },
 
   /** รายการใบอนุญาต (ค้นด้วยเลขใบ/อีเมล) ← /admin/fonts/licenses */

@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import fontkit from '@pdf-lib/fontkit';
 import { describe, expect, it } from 'vitest';
 
 import { detectFontKind } from './font-file';
+import { makePreview } from './font-subset';
 import { buildLicensePdf } from './license-pdf';
 
 /** ตรวจชนิดไฟล์ฟอนต์ + ใบรับรอง PDF (flow ทั้งระบบอยู่ใน database/local/local-supabase.spec.ts) */
@@ -29,5 +34,18 @@ describe('fonts', () => {
       verify_url: `https://example.com/fonts/verify/${'a'.repeat(64)}`,
     });
     expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe('%PDF-');
+  });
+
+  it('ย่อไฟล์ตัวอย่างเป็น .woff2 ที่เล็กลงมาก แต่ยังมีตัวอักษรไทย/อังกฤษครบ', async () => {
+    const ttf = new Uint8Array(readFileSync(join(process.cwd(), 'assets/fonts/Sarabun-Regular.ttf')));
+    const { bytes, before, after } = await makePreview(ttf);
+    expect(detectFontKind(bytes)).toBe('woff2');
+    expect(before).toBe(ttf.byteLength);
+    expect(after).toBe(bytes.byteLength);
+    expect(after).toBeLessThan(before / 2);
+    const font = fontkit.create(Buffer.from(bytes));
+    for (const ch of 'กฮเ่้๊๋์ำ฿๙Az09@')
+      expect(font.glyphForCodePoint(ch.codePointAt(0)!).id, ch).not.toBe(0);
+    expect(font.glyphForCodePoint('ꙮ'.codePointAt(0)!).id).toBe(0); // ตัวที่ไม่ได้ใช้ถูกตัดออก
   });
 });

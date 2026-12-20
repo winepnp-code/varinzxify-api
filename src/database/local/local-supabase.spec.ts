@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,6 +24,7 @@ const { resetSchemaCache } = await import('./postgrest');
 const { handleLocalSupabase, localSupabaseUrl } = await import('./gateway');
 const { ROUTES, dispatch } = await import('../../app.module');
 const { runGameDelivery } = await import('../../modules/orders/game-delivery');
+const { detectFontKind } = await import('../../modules/fonts/font-file');
 const { reconcileWalletCharge } =
   await import('../../modules/wallet/wallet-gateway.service');
 
@@ -280,6 +281,51 @@ describe('Discord Gift and manual font email', () => {
     expect((await call('POST', `/admin/fonts/licenses/${license.id}/revoke`, adminToken, { reason: 'คืนเงินแล้ว' })).status).toBe(200);
     expect((await call('GET', `/fonts/verify/${license.verify_token}`)).body?.data).toMatchObject({ status: 'revoked' });
     expect((await call('GET', `/fonts/licenses/${license.id}/download`, token)).status).toBe(403);
+  });
+
+  // ไฟล์ตัวอย่างฟอนต์: ย่อเป็น .woff2 อัตโนมัติ · ไม่มีตัวอย่าง = สร้างจากไฟล์ขาย (modules/fonts/font-subset.ts)
+  it('shrinks font previews to woff2 and builds one from the sale file', async () => {
+    const db = await localDb();
+    const font = (await db.query<{ id: string }>(`with cat as (
+      insert into public.categories (slug, name, kind) values ('fixture-font-subset', 'เครือย่อไฟล์', 'font') returning id
+    ) insert into public.products (category_id, slug, name, kind, status)
+        select id, 'fixture-font-subset', 'ฟอนต์ย่อไฟล์', 'font', 'archived' from cat returning id`)).rows[0]!.id;
+    const ttf = new Uint8Array(readFileSync(join(process.cwd(), 'assets/fonts/Sarabun-Regular.ttf')));
+    const upload = async (slot: 'preview' | 'file') => {
+      const signed = (await call('POST', `/admin/fonts/products/${font}/upload`, adminToken, { slot, ext: 'ttf' })).body!.data as {
+        path: string; token: string; content_type: string;
+      };
+      const bucket = slot === 'preview' ? 'font-previews' : 'font-files';
+      expect((await browser().storage.from(bucket).uploadToSignedUrl(signed.path, signed.token, ttf, { contentType: signed.content_type })).error).toBeNull();
+      const res = await call('POST', `/admin/fonts/products/${font}/attach`, adminToken, { slot, path: signed.path });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return { path: signed.path, data: res.body!.data as { preview: { before: number; after: number } | null } };
+    };
+    const details = async () =>
+      (await db.query<{ preview_path: string | null; file_path: string | null }>(
+        `select preview_path, file_path from public.font_details where product_id = $1`, [font])).rows[0]!;
+
+    // ไฟล์ขายมาก่อน → ได้ตัวอย่าง .woff2 อัตโนมัติ (ไฟล์ขายยังเป็น .ttf เต็ม)
+    const sale = await upload('file');
+    expect(sale.data.preview!.after).toBeLessThan(sale.data.preview!.before / 2);
+    const first = await details();
+    expect(first.file_path).toBe(sale.path);
+    expect(first.preview_path).toMatch(/\.woff2$/);
+    // เปิดผ่าน URL สาธารณะ (แบบเดียวกับหน้าร้าน lib/fonts.ts fontPreviewUrl)
+    const publicFile = (path: string) =>
+      handleLocalSupabase(new Request(browser().storage.from('font-previews').getPublicUrl(path).data.publicUrl), false);
+    const pub = await publicFile(first.preview_path!);
+    expect(pub.status).toBe(200);
+    expect(detectFontKind(new Uint8Array(await pub.arrayBuffer()))).toBe('woff2');
+
+    // อัปตัวอย่างเอง (.ttf) → ย่อเป็น .woff2 · ไฟล์ .ttf ที่อัปมาและตัวอย่างเก่าถูกลบ
+    const own = await upload('preview');
+    const second = await details();
+    expect(second.preview_path).toMatch(/\.woff2$/);
+    expect(second.preview_path).not.toBe(first.preview_path);
+    expect((await publicFile(second.preview_path!)).status).toBe(200);
+    expect((await publicFile(own.path)).status).toBe(404);
+    expect((await publicFile(first.preview_path!)).status).toBe(404);
   });
 
   // อัปเกรดสิทธิ์ฟอนต์: จ่ายแค่ส่วนต่าง (คิดในฐานข้อมูล) → ใบใหม่ + ใบเดิมเป็น upgraded (migration 20270110000000)
