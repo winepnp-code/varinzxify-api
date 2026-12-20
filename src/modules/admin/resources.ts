@@ -754,6 +754,87 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     invalidate: 'catalog:v1:*',
     softDeleteColumn: 'active',
   },
+  // แบนเนอร์โปรร้านฟอนต์ (สไลด์บนสุดของหน้า /fonts เท่านั้น) ← migration 20270113000000_font_banners.sql
+  // ราคา/ประหยัด คำนวณที่ fonts/font.service.ts (bannersFor) จากแพ็กเกจจริง ไม่ต้องกรอกเอง
+  font_banners: {
+    key: 'font_banners',
+    table: 'font_banners',
+    label: 'แบนเนอร์โปรร้านฟอนต์',
+    permission: 'content.manage',
+    fields: [
+      { name: 'title', label: 'หัวข้อ', type: 'text', required: true, list: true, help: 'เช่น เซต 7 วัน 699.- (แสดงด้วยฟอนต์ที่โปรโมต)' },
+      {
+        name: 'product_slug',
+        label: 'ฟอนต์ / ชุดฟอนต์ (slug)',
+        type: 'text',
+        required: true,
+        list: true,
+        help: 'slug ของสินค้าฟอนต์ เช่น set-7-days (ดูได้จากลิงก์ /fonts/<slug>)',
+      },
+      {
+        name: 'tier_code',
+        label: 'ราคาของประเภทสิทธิ์',
+        type: 'text',
+        list: true,
+        help: 'รหัสสิทธิ์ เช่น commercial · ว่าง = สิทธิ์ที่ร้านแนะนำ',
+      },
+      { name: 'subtitle', label: 'ข้อความรอง', type: 'text', help: 'ว่าง = สร้างให้อัตโนมัติ (จำนวนฟอนต์ · สิทธิ์ · วันหมดโปร)' },
+      {
+        name: 'image_path',
+        label: 'รูปประกอบ',
+        type: 'image',
+        image: { kind: 'banner', width: 1200, height: 900 },
+        help: 'แนะนำ 1200×900px (4:3) · ระบบย่อและแปลงเป็น WebP ให้อัตโนมัติ',
+      },
+      { name: 'badge', label: 'ป้ายมุม', type: 'text', help: 'ว่าง = "ประหยัด X.-" อัตโนมัติ' },
+      { name: 'button_label', label: 'ข้อความปุ่ม', type: 'text', help: 'ว่าง = ดูฟอนต์ในชุด / ดูฟอนต์' },
+      {
+        name: 'color',
+        label: 'สีการ์ด',
+        type: 'select',
+        options: [
+          { value: 'peach', label: 'พีช' },
+          { value: 'pink', label: 'ชมพู' },
+          { value: 'lavender', label: 'ม่วงลาเวนเดอร์' },
+          { value: 'mint', label: 'มิ้นต์' },
+          { value: 'sky', label: 'ฟ้า' },
+        ],
+      },
+      { name: 'starts_at', label: 'เริ่มแสดง', type: 'datetime' },
+      { name: 'ends_at', label: 'สิ้นสุด', type: 'datetime', list: true },
+      { name: 'sort', label: 'ลำดับ', type: 'number', list: true },
+      { name: 'active', label: 'แสดงหน้าเว็บ', type: 'boolean', list: true, toggle: ['แสดง', 'ซ่อน'] },
+    ],
+    schema: z.object({
+      title: z.string().trim().min(1).max(80),
+      product_slug: z.string().trim().min(1).max(120),
+      tier_code: z
+        .string()
+        .regex(/^[a-z0-9_]{2,30}$/, 'ใช้รหัสประเภทสิทธิ์ เช่น commercial')
+        .nullish()
+        .or(z.literal('').transform(() => null))
+        .transform((v) => v ?? null),
+      subtitle: textOrNull(200),
+      image_path: z
+        .string()
+        .regex(/^banners\/[0-9a-f-]{36}\.(webp|png|jpg|avif)$/)
+        .nullish()
+        .or(z.literal('').transform(() => null))
+        .transform((v) => v ?? null),
+      badge: textOrNull(30),
+      button_label: textOrNull(30),
+      color: z.enum(['lavender', 'mint', 'peach', 'pink', 'sky']).default('peach'),
+      starts_at: optionalDate,
+      ends_at: optionalDate,
+      sort: z.number().int().default(0),
+      active: z.boolean().default(true),
+    }) as unknown as z.ZodType<Record<string, unknown>>,
+    search: ['title', 'product_slug'],
+    order: { column: 'sort', ascending: true },
+    invalidate: 'catalog:v1:*',
+    softDeleteColumn: 'active',
+    files: ['image_path'],
+  },
 };
 
 export function getResource(key: string): ResourceConfig | null {

@@ -403,6 +403,63 @@ describe('Discord Gift and manual font email', () => {
     }
   });
 
+  // แบนเนอร์โปรร้านฟอนต์ (migration 20270113000000_font_banners.sql): ราคา/ประหยัด คิดจากแพ็กเกจจริงที่ API
+  it('font promo banners price a bundle against buying its fonts one by one', async () => {
+    const db = await localDb();
+    const { channelService } = await import('../../modules/channels/channel.service');
+    const { fontService } = await import('../../modules/fonts/font.service');
+    const { invalidate } = await import('../../shared/cache/cache');
+    // เทสต์นี้ไม่แตะค่าตั้งช่องทาง (เทสต์ channels ต้องการค่าเริ่มต้น "ฟอนต์ปิด") → ข้ามการตรวจช่องทาง
+    const assertOn = vi.spyOn(channelService, 'assertOn').mockResolvedValue(undefined as never);
+    await db.query(`with cat as (
+      insert into public.categories (slug, name, kind) values ('fixture-font-banner', 'เครือแบนเนอร์', 'font') returning id
+    ), fonts as (
+      insert into public.products (category_id, slug, name, kind, status)
+        select cat.id, 'fixture-font-banner-' || n, 'ฟอนต์แบนเนอร์ ' || n, 'font', 'active' from cat, generate_series(1, 3) n
+      returning id, slug
+    ), details as (
+      insert into public.font_details (product_id, is_bundle, preview_path)
+        select id, slug = 'fixture-font-banner-3', case when slug = 'fixture-font-banner-1' then '00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002.woff2' end from fonts
+      returning product_id
+    ), items as (
+      insert into public.font_bundle_items (bundle_id, font_id, sort)
+        select b.id, f.id, row_number() over (order by f.slug) from fonts b, fonts f
+         where b.slug = 'fixture-font-banner-3' and f.slug <> b.slug
+      returning bundle_id
+    ) insert into public.product_variants (product_id, code, name, sale_price_satang, original_price_satang, delivery_mode)
+        select f.id, x.code, x.code, x.price, x.original, 'manual'::public.delivery_mode
+          from fonts f join (values
+            ('fixture-font-banner-1', 'commercial', 59900, null::bigint), ('fixture-font-banner-2', 'commercial', 49900, null),
+            ('fixture-font-banner-3', 'commercial', 69900, null), ('fixture-font-banner-3', 'personal', 29900, null),
+            ('fixture-font-banner-1', 'personal', 19900, 29900)
+          ) as x(slug, code, price, original) on x.slug = f.slug
+         where (select count(*) from details) + (select count(*) from items) > 0`);
+    await db.query(`insert into public.font_banners (title, product_slug, tier_code, color, sort) values
+      ('เซต 2 ฟอนต์ 699.-', 'fixture-font-banner-3', 'commercial', 'peach', -100),
+      ('ฟอนต์เดี่ยวลดราคา', 'fixture-font-banner-1', 'personal', 'mint', -99),
+      ('สินค้าไม่มีจริง', 'fixture-no-such-font', null, 'sky', -98),
+      ('ปิดอยู่', 'fixture-font-banner-1', null, 'pink', -97)`);
+    await db.query(`update public.font_banners set active = false where title = 'ปิดอยู่'`);
+    await invalidate('catalog:v1:*');
+    try {
+      const mine = (await fontService.home()).banners.filter((b) => b.font.slug.startsWith('fixture-font-banner-'));
+      // แบนเนอร์ที่สินค้าไม่มีจริง/ปิดอยู่ ไม่แสดง
+      expect(mine.map((b) => b.title)).toEqual(['เซต 2 ฟอนต์ 699.-', 'ฟอนต์เดี่ยวลดราคา']);
+      // ชุด: ราคาเต็ม = 599 + 499 (ซื้อแยก สิทธิ์เดียวกัน) → ประหยัด 399 · หัวข้อใช้ไฟล์ตัวอย่างของฟอนต์ตัวแรกในชุด
+      expect(mine[0]).toMatchObject({
+        price_satang: 69900, original_satang: 109800, saving_satang: 39900,
+        font: { is_bundle: true, bundle_count: 2 }, preview_path: '00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002.woff2', color: 'peach',
+      });
+      // ฟอนต์เดี่ยว: ใช้ราคาเต็มของแพ็กเกจสิทธิ์ที่เลือก
+      expect(mine[1]).toMatchObject({ price_satang: 19900, original_satang: 29900, saving_satang: 10000, font: { is_bundle: false } });
+    } finally {
+      assertOn.mockRestore();
+      await db.query(`update public.products set status = 'archived' where slug like 'fixture-font-banner-%'`);
+      await db.query(`update public.font_banners set active = false where product_slug like 'fixture-%'`);
+      await invalidate('catalog:v1:*');
+    }
+  });
+
   // อัปเกรดสิทธิ์ฟอนต์: จ่ายแค่ส่วนต่าง (คิดในฐานข้อมูล) → ใบใหม่ + ใบเดิมเป็น upgraded (migration 20270110000000)
   it('upgrades a font license for the price difference only', async () => {
     const db = await localDb();

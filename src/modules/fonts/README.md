@@ -29,6 +29,12 @@
   - `GET /fonts/home` ได้ `deals` (โปรที่เปิดอยู่) · `GET /fonts/items/:slug` ได้ `deals` ที่ฟอนต์นั้นร่วมได้
   - migration `20270112000000_font_deals.sql`
 
+## แบนเนอร์โปร (สไลด์บนสุดหน้า /fonts เท่านั้น)
+- ตาราง `font_banners` (`/admin/r/font_banners`, สิทธิ์ `content.manage`): หัวข้อ, รูปประกอบ (4:3), `product_slug` ของฟอนต์/ชุดฟอนต์, `tier_code`, ป้ายมุม, ข้อความปุ่ม, สีการ์ด (pastel token), ช่วงเวลา
+- `GET /fonts/home` ได้ `banners`: ราคาของสิทธิ์ที่เลือก (ว่าง = สิทธิ์แนะนำ → ถูกสุด) · ราคาเต็มของชุด = ผลรวมราคาฟอนต์ในชุดสิทธิ์เดียวกัน · `saving_satang` = ส่วนต่าง
+- สินค้าไม่เจอ/ปิดขาย = ไม่แสดงแบนเนอร์นั้น · หัวข้อแสดงด้วยไฟล์ตัวอย่างของฟอนต์ (ชุด = ตัวแรกในชุด) · ราคาจริงยังคิดที่ `place_order()` เหมือนเดิม
+- migration `20270113000000_font_banners.sql` · หน้าเว็บ `components/features/fonts/font-banner.tsx`
+
 ## อัปเกรดสิทธิ์ (จ่ายแค่ส่วนต่าง)
 - คลังฟอนต์ปุ่ม "อัปเกรดสิทธิ์" → `GET /fonts/licenses/:id/upgrades` (ประเภทที่ rank สูงกว่า + ราคาส่วนต่าง) → `POST /cart { variant_id, upgrade_license_id }`
 - ราคา = max(0, ราคาสิทธิ์ใหม่ตอนนี้ − `paid_satang` ของใบเดิม) คิดในฐานข้อมูล `font_upgrade_price()` ทั้งตอนแสดงตะกร้าและใน `place_order()` (ห้ามเชื่อราคาจากหน้าเว็บ)

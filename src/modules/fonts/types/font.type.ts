@@ -62,6 +62,31 @@ export interface FontDeal {
   ends_at: string | null;
 }
 
+/**
+ * แบนเนอร์โปรร้านฟอนต์ (สไลด์บนสุดหน้า /fonts) ← ตาราง font_banners
+ * ราคาคิดจากแพ็กเกจจริงของสิทธิ์ที่เลือก · ราคาเต็มของชุด = ผลรวมราคาฟอนต์ในชุดสิทธิ์เดียวกัน
+ */
+export interface FontBanner {
+  id: string;
+  title: string;
+  /** null = หน้าเว็บสร้างข้อความรองให้เอง */
+  subtitle: string | null;
+  /** path ใน bucket สาธารณะ product-images */
+  image_path: string | null;
+  badge: string | null;
+  button_label: string | null;
+  color: FamilyColor;
+  ends_at: string | null;
+  font: { slug: string; name: string; is_bundle: boolean; bundle_count: number };
+  /** ไฟล์ตัวอย่างสำหรับแสดงหัวข้อด้วยฟอนต์จริง (ชุด = ฟอนต์ตัวแรกในชุด) */
+  preview_path: string | null;
+  tier_name: string | null;
+  price_satang: number | null;
+  /** ราคาเต็ม (null = ไม่มีส่วนลด) */
+  original_satang: number | null;
+  saving_satang: number;
+}
+
 export interface FontHome {
   families: FontFamily[];
   tags: string[];
@@ -69,6 +94,8 @@ export interface FontHome {
   tiers: FontLicenseTier[];
   /** โปรที่เปิดอยู่ตอนนี้ */
   deals: FontDeal[];
+  /** แบนเนอร์โปร (สไลด์บนสุด) */
+  banners: FontBanner[];
 }
 
 /** หน้าฟอนต์ /fonts/[slug] (ไม่มี path ไฟล์ขาย) */

@@ -14,6 +14,7 @@ import { settingsService } from '../settings/settings.service';
 import { buildLicensePdf } from './license-pdf';
 import type {
   FamilyColor,
+  FontBanner,
   FontCard,
   FontDeal,
   FontDetail,
@@ -148,6 +149,100 @@ async function activeDeals(): Promise<FontDeal[]> {
 }
 const loadDeals = () => cached('catalog:v1:fonts:deals', TTL, activeDeals);
 
+type BannerRow = {
+  id: string;
+  title: string;
+  subtitle: string | null;
+  image_path: string | null;
+  product_slug: string;
+  tier_code: string | null;
+  badge: string | null;
+  button_label: string | null;
+  color: FamilyColor;
+  ends_at: string | null;
+};
+type VariantRow = { product_id: string; code: string; sale_price_satang: number; original_price_satang: number | null };
+
+/**
+ * แบนเนอร์โปรที่เปิดอยู่ (ตาราง font_banners) + ราคาจากแพ็กเกจจริง ← หน้า /fonts (font-banner.tsx)
+ *   สิทธิ์: ตามที่แอดมินเลือก → สิทธิ์ที่ร้านแนะนำ → สิทธิ์ที่ถูกสุดของสินค้านั้น
+ *   ราคาเต็ม: ชุดฟอนต์ = ผลรวมราคาฟอนต์ในชุด (สิทธิ์เดียวกัน) · ฟอนต์เดี่ยว = ราคาเต็มของแพ็กเกจ
+ *   สินค้าไม่เจอ/ปิดขาย/ไม่มีแพ็กเกจ = ข้ามแบนเนอร์นั้น
+ */
+async function activeBanners(cards: FontCard[], tiers: FontLicenseTier[]): Promise<FontBanner[]> {
+  const now = new Date().toISOString();
+  const rows = unwrap(
+    await db()
+      .from('font_banners')
+      .select('id, title, subtitle, image_path, product_slug, tier_code, badge, button_label, color, ends_at')
+      .eq('active', true)
+      .or(`starts_at.is.null,starts_at.lte.${now}`)
+      .or(`ends_at.is.null,ends_at.gt.${now}`)
+      .order('sort')
+      .order('created_at', { ascending: false })
+      .limit(10),
+  ) as BannerRow[];
+  const bySlug = new Map(cards.map((c) => [c.slug, c]));
+  const shown = rows.filter((r) => bySlug.has(r.product_slug));
+  if (!shown.length) return [];
+
+  // ฟอนต์ในชุด (เพื่อคิดราคาเต็มของชุด + ใช้ไฟล์ตัวอย่างตัวแรกแสดงหัวข้อ)
+  const productIds = shown.map((r) => bySlug.get(r.product_slug)!.id);
+  const members = unwrap(
+    await db().from('font_bundle_items').select('bundle_id, font_id, sort').in('bundle_id', productIds).order('sort'),
+  ) as { bundle_id: string; font_id: string }[];
+  const membersOf = new Map<string, string[]>();
+  for (const m of members) membersOf.set(m.bundle_id, [...(membersOf.get(m.bundle_id) ?? []), m.font_id]);
+  const allIds = [...new Set([...productIds, ...members.map((m) => m.font_id)])];
+  const variants = unwrap(
+    await db()
+      .from('product_variants')
+      .select('product_id, code, sale_price_satang, original_price_satang')
+      .in('product_id', allIds)
+      .eq('active', true),
+  ) as VariantRow[];
+  const priceOf = (productId: string, code: string) =>
+    variants.find((v) => v.product_id === productId && v.code === code) ?? null;
+  const tierOf = new Map(tiers.map((t) => [t.code, t]));
+  const byId = new Map(cards.map((c) => [c.id, c]));
+
+  const out: FontBanner[] = [];
+  for (const r of shown) {
+    const card = bySlug.get(r.product_slug)!;
+    const own = variants.filter((v) => v.product_id === card.id && tierOf.has(v.code));
+    const recommended = own.find((v) => tierOf.get(v.code)?.recommended);
+    const cheapest = [...own].sort((a, b) => a.sale_price_satang - b.sale_price_satang)[0];
+    const v = (r.tier_code ? priceOf(card.id, r.tier_code) : null) ?? recommended ?? cheapest ?? null;
+    const inside = membersOf.get(card.id) ?? [];
+    let original: number | null = v?.original_price_satang ?? null;
+    if (v && card.is_bundle && inside.length) {
+      // ราคาเต็ม = ซื้อแยกทีละตัว (ฟอนต์ที่ไม่มีสิทธิ์นี้ไม่นับ)
+      const sum = inside.reduce((s, id) => s + (priceOf(id, v.code)?.sale_price_satang ?? 0), 0);
+      if (sum > 0) original = sum;
+    }
+    const price = v?.sale_price_satang ?? null;
+    if (price === null || original === null || original <= price) original = null;
+    const firstPreview = inside.map((id) => byId.get(id)?.preview_path).find(Boolean) ?? null;
+    out.push({
+      id: r.id,
+      title: r.title,
+      subtitle: r.subtitle,
+      image_path: r.image_path,
+      badge: r.badge,
+      button_label: r.button_label,
+      color: r.color,
+      ends_at: r.ends_at,
+      font: { slug: card.slug, name: card.name, is_bundle: card.is_bundle, bundle_count: card.bundle_count },
+      preview_path: card.preview_path ?? firstPreview,
+      tier_name: v ? (tierOf.get(v.code)?.name ?? null) : null,
+      price_satang: price,
+      original_satang: original,
+      saving_satang: original !== null && price !== null ? original - price : 0,
+    });
+  }
+  return out;
+}
+
 /** ชื่อบนใบรับรอง: ชื่อที่ลูกค้าตั้ง → ชื่อโปรไฟล์ → อีเมลแบบปิดบางส่วน */
 function maskEmail(email: string) {
   const [name = '', domain = ''] = email.split('@');
@@ -236,6 +331,8 @@ export const fontService = {
       cached('catalog:v1:fonts:tiers', TTL, activeTiers),
       loadDeals(),
     ]);
+    // แบนเนอร์โปรใช้การ์ด/สิทธิ์ชุดเดียวกัน → แคชแยก (แอดมินแก้แล้วล้าง catalog:v1:*)
+    const banners = await cached('catalog:v1:fonts:banners', TTL, () => activeBanners(cards, tiers));
     const tagCount = new Map<string, number>();
     for (const c of cards) for (const t of c.tags) tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
     const tags = [...tagCount.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
@@ -245,6 +342,7 @@ export const fontService = {
       fonts: cards,
       tiers,
       deals,
+      banners,
     };
   },
 
