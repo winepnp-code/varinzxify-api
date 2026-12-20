@@ -27,6 +27,7 @@ import {
   credentialRow,
   wepayFromEnv,
 } from './wepay.credentials';
+import { wepayFetch, wepayProxyUrl } from './wepay.http';
 
 export const UNLOCK_PHRASE = 'ปลดล็อก';
 
@@ -50,12 +51,13 @@ let ipCache: { at: number; ip: string | null } | undefined;
 /**
  * IP ขาออกของเซิร์ฟเวอร์ API ตอนนี้ (ค่าที่ wePAY เห็น) — ถามบริการสาธารณะ ส่งไปแค่คำขอเปล่า ไม่มีข้อมูลร้าน
  * ตั้งบริการอื่นได้ด้วย env SERVER_IP_ECHO_URL (ต้องตอบ JSON { ip })
+ * ตั้ง WEPAY_PROXY_URL → ถามผ่าน proxy เดียวกับที่เรียก wePAY = ได้ IP คงที่ที่ wePAY เห็นจริง (wepay.http.ts)
  */
 export async function serverOutboundIp(): Promise<string | null> {
   if (ipCache && ipCache.at > Date.now() - 300_000) return ipCache.ip;
   let ip: string | null = null;
   try {
-    const res = await fetch(
+    const res = await wepayFetch(
       process.env.SERVER_IP_ECHO_URL || 'https://api.ipify.org?format=json',
       {
         signal: AbortSignal.timeout(5_000),
@@ -108,6 +110,8 @@ export const wepayConnection = {
           : null,
       server_ip: registered,
       current_ip: current,
+      // true = เรียก wePAY ผ่าน proxy IP คงที่ (env WEPAY_PROXY_URL) · ไม่ส่ง URL/รหัส proxy ไปหน้าเว็บ
+      via_proxy: wepayProxyUrl() !== null,
       // ไม่รู้ IP ตอนนี้ = null (ตรวจไม่ได้) · ต่างกัน = wePAY จะปฏิเสธ (รหัส 20005)
       ip_match: registered && current ? registered === current : null,
       locked: fromEnv ? true : (row?.locked ?? false),

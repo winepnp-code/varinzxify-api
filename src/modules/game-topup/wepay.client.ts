@@ -17,6 +17,7 @@
 import { logger } from '../../common/logger/logger';
 
 import { wepayCredentials } from './wepay.credentials';
+import { wepayFetch } from './wepay.http';
 
 const TIMEOUT_MS = 20_000;
 
@@ -50,7 +51,8 @@ async function creds() {
 
 async function post(path: string, params: Record<string, string>) {
   const c = await creds();
-  const res = await fetch(`${base()}/${path}`, {
+  // ผ่าน proxy IP คงที่ถ้าตั้ง WEPAY_PROXY_URL (wepay.http.ts)
+  const res = await wepayFetch(`${base()}/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -214,7 +216,7 @@ export const wepay = {
    */
   async catalog(type: CatalogType = 'gtopup'): Promise<WepayGame[]> {
     if (!catalogCache || catalogCache.at <= Date.now() - 600_000) {
-      const res = await fetch(`${base()}/comp_export.php?json`, {
+      const res = await wepayFetch(`${base()}/comp_export.php?json`, {
         signal: AbortSignal.timeout(TIMEOUT_MS),
         cache: 'no-store',
       });

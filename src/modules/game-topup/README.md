@@ -46,7 +46,7 @@
 | POST | `/game-topup/orders` | ลูกค้า | `{ variant_id, player_uid, player_server?, coupon_code?, idempotency_key }` → 201 `{ order_id, order_no, status }` · UID ผิดรูปแบบ 422 · ยังไม่เปิด 422 · ยอดเงินไม่พอ = ยกเลิกคำสั่งซื้อ |
 | GET | `/game-topup/orders/:id` | เจ้าของ | สถานะต่อรายการ `queued/processing/review/succeeded/refunded` · คนอื่น 404 |
 | GET | `/admin/game-topup/provider` | orders.manage | ตั้งค่าครบไหม (`source`: env/admin), เปิดขายไหม, ยอดเงิน wePAY (ไม่เปิดเผยรหัสลับ) |
-| GET | `/admin/game-topup/connection` | orders.manage | การเชื่อมต่อ: ชื่อผู้ใช้ (ปิดบางส่วน), `server_ip`, `current_ip` (IP ขาออกตอนนี้), `ip_match`, `locked`, `can_edit` · ไม่คืนรหัสผ่าน |
+| GET | `/admin/game-topup/connection` | orders.manage | การเชื่อมต่อ: ชื่อผู้ใช้ (ปิดบางส่วน), `server_ip`, `current_ip` (IP ขาออกตอนนี้ · ผ่าน proxy ถ้าตั้ง), `ip_match`, `via_proxy`, `locked`, `can_edit` · ไม่คืนรหัสผ่าน |
 | PUT | `/admin/game-topup/connection` | super_admin | `{ username, password, server_ip }` → เข้ารหัสเก็บ + **ล็อกทันที** · ล็อกอยู่ 409 `provider_locked` · ตั้งผ่าน env อยู่ 409 `managed_by_env` |
 | POST | `/admin/game-topup/connection/unlock` | super_admin | `{ confirm: "ปลดล็อก" }` พิมพ์ผิด 400 · แจ้งเตือน super_admin ทุกคน + audit log |
 | POST | `/admin/game-topup/connection/test` | orders.manage | เช็กยอดเงิน wePAY → `{ ok, balance_baht, message }` |
@@ -84,7 +84,9 @@
 1. สมัครตัวแทน wePAY → เปิดใช้ API → แจ้ง **IP ของเซิร์ฟเวอร์ API** ให้ wePAY อนุญาต (ไม่งั้นได้รหัส 20005)
 2. หลังบ้าน `/admin/game-topup` การ์ด "เชื่อมต่อ wePAY" (super_admin) → กรอกชื่อผู้ใช้ / รหัสผ่าน / IP (กด "ใช้ IP ตอนนี้" ได้) → บันทึก = ล็อก
    (หรือตั้ง env `WEPAY_USERNAME`, `WEPAY_PASSWORD`, `WEPAY_CALLBACK_SECRET`, `WEPAY_SERVER_IP` แทน) · ตั้ง `API_URL` = URL สาธารณะของ API (ใช้สร้าง callback)
-   ⚠ เซิร์ฟเวอร์ต้องมี **IP ขาออกคงที่** (Vercel ปกติไม่คงที่ → ใช้ Static IP / proxy / VPS) หน้าหลังบ้านเตือนเมื่อ IP ตอนนี้ไม่ตรงกับที่ลงทะเบียน
+   ⚠ เซิร์ฟเวอร์ต้องมี **IP ขาออกคงที่** (Vercel ปกติไม่คงที่) → ตั้ง env `WEPAY_PROXY_URL=http://user:pass@host:port` (proxy IP คงที่ เช่น QuotaGuard Static)
+   การเรียก wePAY ทุกครั้ง (`wepay.client.ts`) + การตรวจ IP ในการ์ดหลังบ้าน ออกผ่าน `wepayFetch` (`wepay.http.ts`) → การ์ดโชว์ IP เดียวกับที่ wePAY เห็น (`via_proxy: true`)
+   ไม่ตั้ง = ออกตรงแบบเดิม · ส่วนอื่นของเว็บไม่ผ่าน proxy · หน้าหลังบ้านเตือนเมื่อ IP ตอนนี้ไม่ตรงกับที่ลงทะเบียน
 3. หลังบ้าน `/admin/game-topup` → ตรวจว่า "ตั้งค่าครบ" และเห็นยอดเงิน → นำเข้าเกม (เลือกหมวด, % กำไร)
 4. `/admin/settings/game_topup` → เปิด "ขายจริง"
 5. cron `/api/cron/deliver-game` ทุกนาที (มีใน `vercel.json`) ช่วยถามผลรายการที่ webhook ไม่มา
