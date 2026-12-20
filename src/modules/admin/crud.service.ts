@@ -29,6 +29,23 @@ const safeTerm = (q: string) =>
     .trim()
     .slice(0, 60);
 
+/**
+ * slug จากชื่อ (ตัด a-z 0-9 ออกมา) · สั้นเกิน (เช่น ชื่อไทยล้วน) = <prefix>-สุ่ม · ซ้ำ = ต่อท้ายสุ่ม
+ * ← save() เมื่อ resource ตั้ง autoSlug (เช่น หมวดหมู่/เครือฟอนต์) · แบบเดียวกับ fonts/font.admin.ts uniqueSlug
+ */
+async function autoSlug(table: string, name: string, prefix: string) {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
+  const rand = () => crypto.randomUUID().slice(0, 6);
+  let slug = base.length >= 2 ? base : `${prefix}-${rand()}`;
+  for (let i = 0; i < 5; i++) {
+    const { data, error } = await db().from(table).select('id').eq('slug', slug).limit(1);
+    if (error) throw error;
+    if (!data?.length) return slug;
+    slug = `${base.length >= 2 ? base : prefix}-${rand()}`;
+  }
+  return slug;
+}
+
 export const crudService = {
   async list(
     actor: Actor | null,
@@ -70,6 +87,11 @@ export const crudService = {
     const r = resource(key);
     requirePermission(actor, r.permission);
     const data = r.schema.parse(input);
+    if (r.autoSlug && !data.slug) {
+      // แก้แถวเดิม = ไม่แตะ slug เดิม · สร้างใหม่ = สร้างจากชื่อ (ไม่ซ้ำ)
+      if (id) delete data.slug;
+      else data.slug = await autoSlug(r.table, String(data[r.autoSlug.from] ?? ''), r.autoSlug.prefix);
+    }
     const before =
       id && r.files?.length
         ? ((

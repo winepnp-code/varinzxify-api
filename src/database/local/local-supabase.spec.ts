@@ -372,6 +372,20 @@ describe('Discord Gift and manual font email', () => {
     const products = (await call('GET', '/admin/products?q=manager-fixture', adminToken)).body!.data as unknown[];
     expect(products).toHaveLength(0);
     await db.query(`update public.products set status = 'archived' where slug like 'manager-fixture%'`);
+
+    // เพิ่มเครือ/หมวดหมู่ไม่ต้องกรอก slug: สร้างจากชื่อ · ชื่อไทยล้วน = cat-สุ่ม · แก้แล้วปล่อยว่าง = คง slug เดิม
+    const famEn = await call('POST', '/admin/r/categories', adminToken, { name: 'Auto Family Fixture', kind: 'font' });
+    expect(famEn.status).toBeLessThan(300);
+    const famTh = await call('POST', '/admin/r/categories', adminToken, { name: 'เครืออัตโนมัติ', kind: 'font', slug: '' });
+    expect(famTh.status).toBeLessThan(300);
+    const slugOf = async (cid: string) =>
+      (await db.query<{ slug: string }>(`select slug from public.categories where id = $1`, [cid])).rows[0]!.slug;
+    const enId = (famEn.body!.data as { id: string }).id;
+    expect(await slugOf(enId)).toBe('auto-family-fixture');
+    expect(await slugOf((famTh.body!.data as { id: string }).id)).toMatch(/^cat-[0-9a-f]{6}$/);
+    expect((await call('PATCH', `/admin/r/categories/${enId}`, adminToken, { name: 'Renamed', kind: 'font', slug: '' })).status).toBeLessThan(300);
+    expect(await slugOf(enId)).toBe('auto-family-fixture');
+    expect((await call('POST', '/admin/r/categories', adminToken, { name: 'x', kind: 'font', slug: 'Bad Slug' })).status).toBe(400);
   });
 
   // ไฟล์ตัวอย่างฟอนต์: ย่อเป็น .woff2 อัตโนมัติ · ไม่มีตัวอย่าง = สร้างจากไฟล์ขาย (modules/fonts/font-subset.ts)

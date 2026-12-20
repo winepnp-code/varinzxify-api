@@ -27,6 +27,8 @@ export interface ResourceConfig {
   softDeleteColumn?: string;
   /** คอลัมน์ที่เก็บ path รูป: ลบไฟล์เก่าออกจาก storage เมื่อเปลี่ยนรูปหรือลบแถว */
   files?: string[];
+  /** slug ว่าง = สร้างจากช่อง from ให้เอง (crud.service.ts save) · แก้แถวเดิมแล้วปล่อยว่าง = คง slug เดิม */
+  autoSlug?: { from: string; prefix: string };
 }
 
 const money = z.number().int().nonnegative();
@@ -60,9 +62,8 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         name: 'slug',
         label: 'slug (URL)',
         type: 'text',
-        required: true,
         list: true,
-        help: 'a-z 0-9 และ -',
+        help: 'ว่าง = สร้างจากชื่อให้เอง (a-z 0-9 และ -) · ตั้งแล้วอย่าเปลี่ยนภายหลัง เพราะลิงก์เดิมที่แชร์ไว้จะเปิดไม่เจอ',
       },
       {
         name: 'kind',
@@ -146,7 +147,10 @@ export const RESOURCES: Record<string, ResourceConfig> = {
         .enum(TAX_ITEM_CODES)
         .nullish()
         .or(z.literal('').transform(() => null)),
-      slug: z.string().regex(/^[a-z0-9-]{2,60}$/),
+      // ว่าง = สร้างจากชื่อ (autoSlug ด้านล่าง)
+      slug: z
+        .union([z.literal('').transform(() => null), z.string().trim().regex(/^[a-z0-9-]{2,60}$/, 'slug ใช้ a-z 0-9 และ - (2–60 ตัว)')])
+        .nullish(),
       kind: z.enum(['app', 'game', 'font', 'mobile', 'card', 'bill']), // ตรงกับ PRODUCT_KINDS (channels/channel.registry.ts)
       icon: textOrNull(40),
       image_path: z.string().regex(/^library\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(webp|png|jpg|avif)$/).nullish().or(z.literal('').transform(()=>null)),
@@ -163,6 +167,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     order: { column: 'sort', ascending: true },
     invalidate: 'catalog:v1:*',
     softDeleteColumn: 'active',
+    autoSlug: { from: 'name', prefix: 'cat' },
   },
   banners: {
     key: 'banners',
