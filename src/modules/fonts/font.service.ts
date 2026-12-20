@@ -178,6 +178,26 @@ async function holderNameOf(row: Pick<LicenseRow, 'holder_name' | 'user_id' | 'e
   return maskEmail(row.email);
 }
 
+/**
+ * ใบอนุญาตที่ซื้อแบบไม่เข้าระบบ (ออเดอร์ guest) → ผูกให้บัญชีที่ใช้อีเมลเดียวกัน
+ * เฉพาะบัญชีที่ยืนยันอีเมลแล้วเท่านั้น (กันคนสมัครด้วยอีเมลคนอื่นมาเอาไฟล์ไป)
+ */
+async function claimGuestLicenses(a: Actor) {
+  const email = a.email?.trim().toLowerCase();
+  if (!email) return;
+  const guest = unwrap(
+    await db().from('font_licenses').select('id').is('user_id', null).eq('email', email).limit(200),
+  ) as { id: string }[];
+  if (!guest.length) return;
+  const { data } = await db().auth.admin.getUserById(a.userId);
+  if (!data.user?.email_confirmed_at || data.user.email?.toLowerCase() !== email) return;
+  await db()
+    .from('font_licenses')
+    .update({ user_id: a.userId })
+    .in('id', guest.map((g) => g.id))
+    .is('user_id', null);
+}
+
 export const verifyUrl = (token: string) => `${env().SITE_URL}/fonts/verify/${token}`;
 
 export const fontService = {
@@ -267,6 +287,7 @@ export const fontService = {
         .limit(20),
     ) as { id: string }[];
     for (const o of pending) await this.issueForOrder(o.id).catch(() => 0);
+    await claimGuestLicenses(a);
 
     const rows = unwrap(
       await db()
