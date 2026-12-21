@@ -1,4 +1,7 @@
-import { unwrap } from '../../common/http/http';
+import { z } from 'zod';
+
+import { type Actor, requirePermission } from '../../common/guards/actor.guard';
+import { errors, unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 import { invalidate } from '../../shared/cache/cache';
 
@@ -99,3 +102,70 @@ export async function syncTierPrices(): Promise<{ updated: number; created: numb
   if (updated || create.length) await invalidate('catalog:v1:*');
   return { updated, created: create.length };
 }
+
+/* ---------- หน้าราคากลาง /admin/fonts/prices: ตั้งราคาทุกประเภทในหน้าเดียว บันทึกทีเดียว ---------- */
+
+export type CentralPriceRow = {
+  code: string;
+  name: string;
+  emoji: string | null;
+  recommended: boolean;
+  default_price_satang: number | null;
+  default_original_satang: number | null;
+};
+
+const centralInput = z.object({
+  prices: z
+    .array(
+      z.object({
+        code: z.string().trim().min(1).max(40),
+        // null = ยังไม่ขายประเภทนี้
+        default_price_satang: z.number().int().positive().max(100_000_000).nullable(),
+        default_original_satang: z.number().int().positive().max(100_000_000).nullable(),
+      }),
+    )
+    .min(1)
+    .max(20),
+});
+
+export const centralPrices = {
+  /** ประเภทที่เปิดใช้ + ราคากลาง ← หน้าเว็บ app/admin/fonts/prices */
+  async list(actor: Actor | null): Promise<CentralPriceRow[]> {
+    requirePermission(actor, 'products.manage');
+    const rows = unwrap(
+      await db()
+        .from('font_license_tiers')
+        .select('code, name, emoji, recommended, default_price_satang, default_original_satang')
+        .eq('active', true)
+        .order('sort')
+        .order('rank'),
+    ) as CentralPriceRow[];
+    return rows.map((r) => ({
+      ...r,
+      default_price_satang: r.default_price_satang == null ? null : Number(r.default_price_satang),
+      default_original_satang: r.default_original_satang == null ? null : Number(r.default_original_satang),
+    }));
+  },
+
+  /** บันทึกราคากลางทุกประเภท แล้วอัปเดตทุกฟอนต์ที่ใช้ราคากลาง (syncTierPrices) */
+  async save(actor: Actor | null, body: unknown) {
+    requirePermission(actor, 'products.manage');
+    const { prices } = centralInput.parse(body);
+    for (const p of prices)
+      if (p.default_original_satang && (!p.default_price_satang || p.default_original_satang <= p.default_price_satang))
+        throw errors.badRequest(`ราคาเต็มของ ${p.code} ต้องมากกว่าราคากลาง`);
+    for (const p of prices)
+      unwrap(
+        await db()
+          .from('font_license_tiers')
+          .update({ default_price_satang: p.default_price_satang, default_original_satang: p.default_original_satang })
+          .eq('code', p.code)
+          .select('code')
+          .single(),
+        `ประเภทใบอนุญาต ${p.code}`,
+      );
+    await invalidate('catalog:v1:*');
+    const synced = await syncTierPrices();
+    return { items: await centralPrices.list(actor), ...synced };
+  },
+};

@@ -1,6 +1,7 @@
 import { routes } from '../../common/router/router';
 
 import { fontAdmin } from './font.admin';
+import { centralPrices } from './font.prices';
 import { fontService } from './font.service';
 
 /**
@@ -34,6 +35,9 @@ r.get('/fonts/licenses/:id/files', async (c) => fontService.files(await c.actor(
 /* ---------- หลังบ้าน ---------- */
 // หน้าจัดการฟอนต์ /admin/fonts: สต๊อก + สร้าง/แก้ฟอนต์ (ข้อมูล + ราคาตามสิทธิ์)
 r.get('/admin/fonts', async (c) => fontAdmin.list(await c.actor(), c.query));
+// ราคากลางต่อประเภทใบอนุญาต: ตั้งทุกประเภทในหน้าเดียว (font.prices.ts) ← หน้าเว็บ /admin/fonts/prices
+r.get('/admin/fonts/central/prices', async (c) => centralPrices.list(await c.actor()));
+r.put('/admin/fonts/central/prices', async (c) => centralPrices.save(await c.actor(), await c.body()));
 r.post('/admin/fonts', async (c) => fontAdmin.create(await c.actor(), await c.body()), { status: 201 });
 r.put('/admin/fonts/:id', async (c) => fontAdmin.update(await c.actor(), c.param('id'), await c.body()));
 r.get('/admin/fonts/products/:id', async (c) => fontAdmin.get(await c.actor(), c.param('id')));

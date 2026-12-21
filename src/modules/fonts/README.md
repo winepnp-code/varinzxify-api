@@ -15,6 +15,7 @@
 - `/admin/fonts` สต๊อกฟอนต์: ทุกฟอนต์/ชุด + พร้อมขายไหม ขาดอะไร (`file` ไม่มีไฟล์ขาย · `price` ไม่มีราคา · `draft` ยังไม่เปิดขาย · `bundle_fonts` ชุดว่าง · `preview` ไม่มีตัวอย่าง = แค่เตือน)
 - `/admin/fonts/new` → `/admin/fonts/[id]`: ข้อมูล + ราคาตามสิทธิ์ + ไฟล์ฟอนต์ + ใบอนุญาตล่าสุด ในหน้าเดียว
 - ฟอนต์ไม่โผล่ในรายการ "สินค้า" ทั่วไปแล้ว · เปิด `/admin/products/<ฟอนต์>` = พาไปหน้าใหม่
+- **หน้าราคากลาง** `/admin/fonts/prices`: กรอกทุกประเภทในหน้าเดียว → `GET/PUT /admin/fonts/central/prices` (`centralPrices` ใน font.prices.ts) บันทึกแล้ว sync ทุกฟอนต์ทันที
 - **ราคากลาง** (`font.prices.ts` ← migration `20270115000000_font_tier_default_prices.sql`): ตั้งราคา/ราคาเต็มครั้งเดียวต่อประเภทที่ `/admin/r/font_license_tiers`
   - ฟอนต์ใหม่ขายทุกประเภทที่มีราคากลางเอง (กรอกแค่ชื่อ + เครือ) · ติ๊กออกรายฟอนต์ได้ (`off_tiers` → แพ็กเกจปิดไว้)
   - แก้ราคากลาง/เปิดประเภท → `syncTierPrices()` (afterSave ใน admin/crud.service.ts) อัปเดตทุกฟอนต์ที่ `font_details.custom_prices = false` ทันที (ไม่แตะเปิด/ปิด)

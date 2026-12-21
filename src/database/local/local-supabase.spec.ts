@@ -477,6 +477,30 @@ describe('Discord Gift and manual font email', () => {
     const tierId = (await db.query<{ id: string }>(`select id from public.font_license_tiers where code = 'personal'`)).rows[0]!.id;
     expect((await call('PATCH', `/admin/r/font_license_tiers/${tierId}`, adminToken, { name: 'x', code: 'personal', default_price_satang: 0 })).status).toBe(400);
 
+    // หน้าราคากลาง (/admin/fonts/prices): ตั้งทุกประเภทในหน้าเดียว → ฟอนต์ที่ใช้ราคากลางเปลี่ยนตามทันที
+    const central = '/admin/fonts/central/prices';
+    expect((await call('GET', central)).status).toBe(401);
+    const rowsNow = (await call('GET', central, adminToken)).body!.data as { code: string; default_price_satang: number | null }[];
+    expect(rowsNow.find((r) => r.code === 'commercial')?.default_price_satang).toBe(14900);
+    expect((await call('PUT', central, adminToken, {
+      prices: [{ code: 'commercial', default_price_satang: 10000, default_original_satang: 9000 }],
+    })).status).toBe(400);
+    expect((await call('PUT', central, adminToken, {
+      prices: [{ code: 'nope', default_price_satang: 10000, default_original_satang: null }],
+    })).status).toBe(404);
+    const bulk = await call('PUT', central, adminToken, {
+      prices: [
+        { code: 'personal', default_price_satang: 6900, default_original_satang: null },
+        { code: 'commercial', default_price_satang: 16900, default_original_satang: 25900 },
+      ],
+    });
+    expect(bulk.status, JSON.stringify(bulk.body)).toBe(200);
+    expect(await rows(a.id)).toEqual([
+      { code: 'personal', active: false, sale_price_satang: 6900, original_price_satang: null },
+      { code: 'commercial', active: true, sale_price_satang: 16900, original_price_satang: 25900 },
+    ]);
+    expect(await rows(b.id)).toEqual([{ code: 'commercial', active: true, sale_price_satang: 30000, original_price_satang: null }]);
+
     // คืนค่าให้เทสต์อื่น
     await db.query(`update public.font_license_tiers set default_price_satang = null, default_original_satang = null`);
     await db.query(`update public.products set status = 'archived' where category_id = $1`, [family]);
