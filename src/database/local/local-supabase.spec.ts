@@ -391,6 +391,31 @@ describe('Discord Gift and manual font email', () => {
     expect((await call('POST', '/admin/r/categories', adminToken, { name: 'x', kind: 'font', slug: 'Bad Slug' })).status).toBe(400);
   });
 
+  // หน้าเครือฟอนต์ /admin/r/font_families = หมวดชนิดฟอนต์เท่านั้น (admin/resources.ts scope)
+  it('manages font families only within font categories', async () => {
+    const db = await localDb();
+    const shop = (await db.query<{ id: string; name: string }>(`select id, name from public.categories where kind <> 'font' limit 1`)).rows[0]!;
+    // สร้างจากฟอร์มเครือ (ช่องว่างส่งมาเป็น null) → ได้หมวดชนิดฟอนต์ + slug จากชื่อ
+    const made = await call('POST', '/admin/r/font_families', adminToken, {
+      name: 'Family Scope Fixture', slug: null, image_path: null, color: null, sort: null, active: true, kind: 'app',
+    });
+    expect(made.status, JSON.stringify(made.body)).toBeLessThan(300);
+    const id = (made.body!.data as { id: string }).id;
+    expect((await db.query(`select kind, slug from public.categories where id = $1`, [id])).rows).toEqual([
+      { kind: 'font', slug: 'family-scope-fixture' },
+    ]);
+    // รายการมีแต่หมวดฟอนต์
+    const list = (await call('GET', '/admin/r/font_families?pageSize=100', adminToken)).body!.data as { id: string; kind: string }[];
+    expect(list.some((c) => c.id === id)).toBe(true);
+    expect(list.every((c) => c.kind === 'font')).toBe(true);
+    // หมวดสินค้าทั่วไปเปิด/แก้/ซ่อนผ่านหน้าเครือไม่ได้
+    expect((await call('GET', `/admin/r/font_families/${shop.id}`, adminToken)).status).toBe(404);
+    expect((await call('PATCH', `/admin/r/font_families/${shop.id}`, adminToken, { name: 'hijack' })).status).toBe(404);
+    expect((await call('DELETE', `/admin/r/font_families/${shop.id}`, adminToken)).status).toBeLessThan(500);
+    expect((await db.query(`select name, kind, active from public.categories where id = $1`, [shop.id])).rows[0]).toMatchObject({ name: shop.name, active: true });
+    await db.query(`update public.categories set active = false where id = $1`, [id]);
+  });
+
   // ราคากลางต่อประเภทใบอนุญาต: ตั้งครั้งเดียว ทุกฟอนต์ใช้ตาม · แก้แล้วเปลี่ยนตามหมด ยกเว้นฟอนต์ที่ "ตั้งราคาเอง" (fonts/font.prices.ts)
   it('applies central tier prices to fonts and follows later changes', async () => {
     const db = await localDb();

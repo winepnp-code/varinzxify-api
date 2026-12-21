@@ -46,6 +46,11 @@ async function autoSlug(table: string, name: string, prefix: string) {
   return slug;
 }
 
+/** แถวนอก scope (เช่น หมวดที่ไม่ใช่ฟอนต์ในหน้าเครือฟอนต์) = ไม่พบ */
+function inScope<Q extends { eq: (column: string, value: string) => Q }>(r: ResourceConfig, q: Q): Q {
+  return r.scope ? q.eq(r.scope.column, r.scope.value) : q;
+}
+
 export const crudService = {
   async list(
     actor: Actor | null,
@@ -63,6 +68,7 @@ export const crudService = {
         nullsFirst: false,
       })
       .range(...rangeOf(page));
+    if (r.scope) q = q.eq(r.scope.column, r.scope.value);
     const term = typeof params.q === 'string' ? safeTerm(params.q) : '';
     if (term && r.search.length)
       q = q.or(r.search.map((c) => `${c}.ilike.%${term}%`).join(','));
@@ -78,7 +84,7 @@ export const crudService = {
     const r = resource(key);
     requirePermission(actor, r.permission);
     return unwrap(
-      await db().from(r.table).select('*').eq('id', id).single(),
+      await inScope(r, db().from(r.table).select('*').eq('id', id)).single(),
       r.label,
     ) as Record<string, unknown>;
   },
@@ -87,6 +93,7 @@ export const crudService = {
     const r = resource(key);
     requirePermission(actor, r.permission);
     const data = r.schema.parse(input);
+    if (r.scope) data[r.scope.column] = r.scope.value;
     if (r.autoSlug && !data.slug) {
       // แก้แถวเดิม = ไม่แตะ slug เดิม · สร้างใหม่ = สร้างจากชื่อ (ไม่ซ้ำ)
       if (id) delete data.slug;
@@ -103,7 +110,7 @@ export const crudService = {
           ).data as Record<string, unknown> | null)
         : null;
     const res = id
-      ? await db().from(r.table).update(data).eq('id', id).select('id').single()
+      ? await inScope(r, db().from(r.table).update(data).eq('id', id)).select('id').single()
       : await db().from(r.table).insert(data).select('id').single();
     if (res.error?.code === '23505')
       throw errors.conflict(
@@ -136,6 +143,7 @@ export const crudService = {
         .from(r.table)
         .update({ [field.name]: body.value })
         .eq('id', id)
+        .eq(r.scope?.column ?? 'id', r.scope?.value ?? id)
         .select('id')
         .single(),
       r.label,
@@ -163,7 +171,8 @@ export const crudService = {
           .from(r.table)
           .update({ [r.softDeleteColumn]: false })
           .eq('id', id)
-      : await db().from(r.table).delete().eq('id', id);
+          .eq(r.scope?.column ?? 'id', r.scope?.value ?? id)
+      : await db().from(r.table).delete().eq('id', id).eq(r.scope?.column ?? 'id', r.scope?.value ?? id);
     if (res.error) {
       if (res.error.code === '23503')
         throw errors.conflict(

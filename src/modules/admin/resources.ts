@@ -31,6 +31,8 @@ export interface ResourceConfig {
   autoSlug?: { from: string; prefix: string };
   /** งานต่อหลังบันทึก/สลับสวิตช์ (crud.service.ts) เช่น ราคากลางฟอนต์ → อัปเดตแพ็กเกจทุกฟอนต์ */
   afterSave?: () => Promise<unknown>;
+  /** ล็อกแถวของตาราง เช่น เครือฟอนต์ = categories ที่ kind = 'font' เท่านั้น: ดู/แก้/ลบได้เฉพาะแถวนี้ · สร้างใหม่ใส่ค่าให้เอง (crud.service.ts) */
+  scope?: { column: string; value: string };
 }
 
 const money = z.number().int().nonnegative();
@@ -176,6 +178,57 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     invalidate: 'catalog:v1:*',
     softDeleteColumn: 'active',
     autoSlug: { from: 'name', prefix: 'cat' },
+  },
+  // เครือฟอนต์ (ค่าย/แบรนด์ของฟอนต์) = หมวดหมู่ชนิดฟอนต์ ใช้ตาราง categories เดิม ← หน้า /fonts กรองตามเครือ (fonts/font.service.ts)
+  // ฟอร์มเฉพาะช่องที่ใช้กับฟอนต์ ไม่มีส่วนลด/ใบกำกับ/ชนิดหมวดให้สับสน
+  font_families: {
+    key: 'font_families',
+    table: 'categories',
+    label: 'เครือฟอนต์',
+    permission: 'products.manage',
+    scope: { column: 'kind', value: 'font' },
+    fields: [
+      { name: 'name', label: 'ชื่อเครือ', type: 'text', required: true, list: true, help: 'เช่น VZM · แสดงเป็นตัวกรองบนหน้าร้านฟอนต์' },
+      {
+        name: 'slug',
+        label: 'slug (URL)',
+        type: 'text',
+        list: true,
+        help: 'ว่าง = สร้างจากชื่อให้เอง · ตั้งแล้วอย่าเปลี่ยนภายหลัง เพราะลิงก์ตัวกรองเครือที่แชร์ไว้จะเปิดไม่เจอ',
+      },
+      { name: 'image_path', label: 'โลโก้ / ภาพเครือ', type: 'image', image: { kind: 'library', width: 800, height: 450 }, help: 'ไม่ใส่ก็ได้ จะใช้วงกลมสีแทน' },
+      {
+        name: 'color',
+        label: 'สีวงกลมเครือ',
+        type: 'select',
+        list: true,
+        options: [
+          { value: '', label: 'อัตโนมัติ' },
+          { value: 'pink', label: 'ชมพู' },
+          { value: 'mint', label: 'เขียวมิ้นต์' },
+          { value: 'peach', label: 'ส้มพีช' },
+          { value: 'lavender', label: 'ม่วงลาเวนเดอร์' },
+          { value: 'sky', label: 'ฟ้า' },
+        ],
+      },
+      { name: 'sort', label: 'ลำดับ', type: 'number', list: true },
+      { name: 'active', label: 'แสดงหน้าร้าน', type: 'boolean', list: true, toggle: ['แสดง', 'ซ่อน'], help: 'ซ่อน = ฟอนต์ในเครือนี้ไม่แสดงหน้าร้าน' },
+    ],
+    schema: z.object({
+      name: z.string().trim().min(1).max(60),
+      slug: z
+        .union([z.literal('').transform(() => null), z.string().trim().regex(/^[a-z0-9-]{2,60}$/, 'slug ใช้ a-z 0-9 และ - (2–60 ตัว)')])
+        .nullish(),
+      image_path: z.string().regex(/^library\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(webp|png|jpg|avif)$/).nullish().or(z.literal('').transform(() => null)),
+      color: z.enum(['pink', 'lavender', 'mint', 'peach', 'sky']).nullish().or(z.literal('').transform(() => null)),
+      sort: orDefault(z.number().int(), 0),
+      active: z.boolean().default(true),
+    }),
+    search: ['name', 'slug'],
+    order: { column: 'sort', ascending: true },
+    invalidate: 'catalog:v1:*',
+    softDeleteColumn: 'active',
+    autoSlug: { from: 'name', prefix: 'family' },
   },
   banners: {
     key: 'banners',
