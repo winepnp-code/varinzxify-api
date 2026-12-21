@@ -177,6 +177,8 @@ export function unwrap<T>(
   what?: string,
 ): T {
   if (result.error) {
+    // .single() แล้วไม่เจอแถว (PostgREST PGRST116) = ไม่พบ 404 ไม่ใช่ 500
+    if (result.error.code === 'PGRST116') throw errors.notFound(what);
     throw (
       fromDbError(result.error) ??
       Object.assign(new Error(result.error.message), { cause: result.error })
