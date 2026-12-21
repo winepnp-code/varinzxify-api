@@ -541,6 +541,47 @@ describe('Discord Gift and manual font email', () => {
     expect((await publicFile(withBold.preview_bold_path!)).status).toBe(404);
   });
 
+  // ปิดขาย (สวิตช์หน้าสต๊อกฟอนต์ → status draft) = ไม่แสดงหน้าเว็บ ไม่มีลิงก์ตรง ใส่ตะกร้า/สั่งซื้อไม่ได้ → ไม่มีส่งไฟล์/ออกใบอนุญาต
+  it('hides a font switched off sale everywhere and blocks new orders', async () => {
+    const db = await localDb();
+    const account = await browser().auth.signUp({ email: 'font-off-buyer@test.local', password: 'font-off-fixture' });
+    const user = account.data.user!.id;
+    const token = account.data.session!.access_token;
+    const family = (await db.query<{ id: string }>(
+      `insert into public.categories (slug, name, kind) values ('fixture-font-off', 'เครือปิดขาย', 'font') returning id`,
+    )).rows[0]!.id;
+    const made = await call('POST', '/admin/fonts', adminToken, {
+      name: 'Off Sale Fixture', category_id: family, status: 'active', custom_prices: true,
+      prices: [{ tier_code: 'commercial', sale_price_satang: 10000 }],
+    });
+    const { id, slug } = made.body!.data as { id: string; slug: string };
+    const variantId = (await db.query<{ id: string }>(`select id from public.product_variants where product_id = $1`, [id])).rows[0]!.id;
+    // รายการสินค้าหน้าร้าน (หน้า /fonts ใช้กติกาเดียวกัน: เฉพาะ status active ← fonts/font.service.ts allCards)
+    const listed = async () =>
+      ((await call('GET', '/products?kind=font&q=Off%20Sale%20Fixture')).body!.data as { id: string }[]).some((p) => p.id === id);
+    try {
+      // เปิดขาย: เห็นในหน้าร้าน + เปิดลิงก์ตรงได้ + ใส่ตะกร้าได้
+      expect(await listed()).toBe(true);
+      expect((await call('GET', `/products/${slug}`)).status).toBe(200);
+      expect((await call('POST', '/cart', token, { variant_id: variantId })).status).toBeLessThan(300);
+
+      // ปิดขาย (สวิตช์เดียวกับหน้าสต๊อก)
+      expect((await call('PATCH', `/admin/products/${id}/status`, adminToken, { status: 'draft' })).status).toBe(200);
+      expect(await listed()).toBe(false);
+      expect((await call('GET', `/products/${slug}`)).status).toBe(404);
+      // ใส่ตะกร้าใหม่ไม่ได้ · ที่ค้างในตะกร้าก่อนปิด สั่งซื้อไม่ผ่าน → ไม่มีใบอนุญาตออก
+      expect((await call('POST', '/cart', token, { variant_id: variantId })).status).toBe(409);
+      expect((await call('POST', `/admin/customers/${user}/balance`, adminToken, { set_satang: 100000, expected_satang: 0 })).status).toBeLessThan(300);
+      const order = await call('POST', '/orders', token, {
+        payment_method: 'wallet', email: 'font-off-buyer@test.local', accept_terms: true, idempotency_key: crypto.randomUUID(),
+      });
+      expect(order.status, JSON.stringify(order.body)).toBe(409);
+      expect((await db.query(`select count(*)::int as n from public.font_licenses where product_id = $1`, [id])).rows[0]).toEqual({ n: 0 });
+    } finally {
+      await db.query(`update public.products set status = 'archived' where id = $1`, [id]);
+    }
+  });
+
   // โปรร้านฟอนต์: จับคู่/ซื้อครบ N ฟอนต์ ราคาพิเศษ คิดในฐานข้อมูล (migration 20270112000000_font_deals.sql)
   it('applies the best font deal in the cart and in place_order', async () => {
     const db = await localDb();
