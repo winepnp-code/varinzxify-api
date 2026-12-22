@@ -212,6 +212,12 @@ describe('Discord Gift and manual font email', () => {
     ) select (select id from font) as font, (select id from bundle) as bundle, (select order_id from lines limit 1) as order_id,
         (select count(*) from details) + (select count(*) from items) as _`, [user]);
     const { font, order_id } = ids.rows[0]!;
+    // ทดสอบบันทึกสมาชิกในชุดตอนที่ฟอนต์ยังอยู่ในร้าน ก่อนเก็บถาวรเพื่อทดสอบสิทธิ์ลูกค้าเดิม
+    const saved = await call('PUT', `/admin/fonts/products/${ids.rows[0]!.bundle}`, adminToken, {
+      tags: ['น่ารัก'], is_bundle: true, bundle_font_ids: [font],
+    });
+    expect(saved.status).toBe(200);
+    expect((await db.query(`select font_id from public.font_bundle_items where bundle_id = $1`, [ids.rows[0]!.bundle])).rows).toEqual([{ font_id: font }]);
     // ซ่อนจากหน้าร้านทันที (ไม่ให้ปนแคตตาล็อกของเทสต์ channels) · การออกใบ/โหลดไฟล์ไม่ขึ้นกับสถานะสินค้า
     await db.query(`update public.products set status = 'archived' where slug in ('fixture-font-license', 'fixture-font-bundle')`);
 
@@ -283,12 +289,6 @@ describe('Discord Gift and manual font email', () => {
     expect(unnamed.status).toBe(200);
     expect(JSON.stringify(unnamed.body)).not.toContain('font-license-buyer');
 
-    // แอดมินบันทึกข้อมูลชุดฟอนต์ (แทนที่รายการในชุด) ได้ · ฟอนต์ในชุดยังครบ
-    const saved = await call('PUT', `/admin/fonts/products/${ids.rows[0]!.bundle}`, adminToken, {
-      tags: ['น่ารัก'], is_bundle: true, bundle_font_ids: [font],
-    });
-    expect(saved.status).toBe(200);
-    expect((await db.query(`select font_id from public.font_bundle_items where bundle_id = $1`, [ids.rows[0]!.bundle])).rows).toEqual([{ font_id: font }]);
     // "ใช้งานได้กับ" ติ๊กได้หลายแอป → ข้อความยาวเกิน 200 ได้ (สูงสุด 600 · migration 20270114000000_font_compatible_apps.sql)
     const manyApps = Array.from({ length: 30 }, (_, i) => `แอปทดสอบ ${i + 1}`).join(', ');
     expect(manyApps.length).toBeGreaterThan(200);
@@ -504,6 +504,65 @@ describe('Discord Gift and manual font email', () => {
     // คืนค่าให้เทสต์อื่น
     await db.query(`update public.font_license_tiers set default_price_satang = null, default_original_satang = null`);
     await db.query(`update public.products set status = 'archived' where category_id = $1`, [family]);
+  });
+
+  it('requires real single fonts in a bundle and keeps the last valid selection when a save fails', async () => {
+    const db = await localDb();
+    const fixture = await db.query<{ id: string }>(`with family as (
+      insert into public.categories (slug, name, kind) values ('fixture-selection', 'ทดสอบชุด', 'font') returning id
+    ) insert into public.products (category_id, slug, name, kind, status)
+      select family.id, 'fixture-selection-' || n, 'ทดสอบชุด ' || n, 'font', 'draft'
+      from family cross join generate_series(1, 5) n returning id`);
+    const ids = fixture.rows.map((r) => r.id);
+    const [set, first, second, other, archived] = ids as [string, string, string, string, string];
+    const path = (id: string) => `/admin/fonts/products/${id}`;
+    const save = (id: string, members: string[], sample = 'เดิม') =>
+      call('PUT', path(id), adminToken, { is_bundle: true, bundle_font_ids: members, sample_text: sample });
+    const details = async () => (await call('GET', path(set), adminToken)).body!.data;
+    await db.query("update public.products set status = 'archived' where id = $1", [archived]);
+    const nonFont = (await db.query<{ id: string }>("select id from public.products where kind <> 'font' limit 1")).rows[0]!.id;
+    expect((await save(set, [])).status).toBe(400);
+    expect(await details()).toMatchObject({ is_bundle: false, bundle_font_ids: [] });
+    expect((await save(other, [first])).status).toBe(200);
+    expect((await save(first, [second])).status).toBe(400);
+    expect((await save(set, [first, first, second])).status).toBe(200);
+    const stock = async () => {
+      const response = await call('GET', '/admin/fonts?q=fixture-selection&filter=bundle', adminToken);
+      expect(response.status).toBe(200);
+      const data = response.body!.data as { items: { id: string; bundle_count: number; missing: string[] }[] };
+      return data.items.find((item) => item.id === set)!;
+    };
+    expect(await stock()).toMatchObject({ bundle_count: 2, missing: expect.arrayContaining(['file']) });
+    const firstFile = `${first}/${crypto.randomUUID()}.ttf`;
+    await db.query(`insert into public.font_details (product_id, file_path)
+      values ($1, $2), ($3, $4)`, [first, firstFile, second, `${second}/${crypto.randomUUID()}.ttf`]);
+    expect((await stock()).missing).not.toContain('file');
+    expect(JSON.stringify(await details())).not.toContain(firstFile);
+    for (const members of [[], [set], [other], [archived], [nonFont], [crypto.randomUUID()], [first, other]]) {
+      expect((await save(set, members, 'ห้ามทับ')).status).toBe(400);
+    }
+    expect(await details()).toMatchObject({ is_bundle: true, bundle_font_ids: [first, second], sample_text: 'เดิม' });
+    // บังคับให้เขียนสมาชิกล้มเหลวหลังเขียนรายละเอียดแล้ว ต้องย้อนทั้งข้อความตัวอย่างและสมาชิก
+    await db.exec('alter table public.font_bundle_items add constraint fixture_sort check (sort = 0) not valid');
+    try {
+      const rejected = await save(set, [second, first], 'ต้องย้อนกลับ');
+      expect(rejected.status).toBeGreaterThanOrEqual(400);
+      expect(await details()).toMatchObject({ bundle_font_ids: [first, second], sample_text: 'เดิม' });
+    } finally {
+      await db.exec('alter table public.font_bundle_items drop constraint fixture_sort');
+    }
+    expect((await save(set, [second, first])).status).toBe(200);
+    expect(await details()).toMatchObject({ bundle_font_ids: [second, first] });
+    expect((await db.query(`select has_function_privilege('authenticated', 'public.save_font_details(uuid,jsonb,uuid[])', 'execute') as allowed`)).rows)
+      .toEqual([{ allowed: false }]);
+    expect((await save(set, [second])).status).toBe(200);
+    expect(await details()).toMatchObject({ bundle_font_ids: [second] });
+    await db.query("update public.products set status = 'archived' where id = $1", [second]);
+    expect(await stock()).toMatchObject({ bundle_count: 0, missing: expect.arrayContaining(['bundle_fonts']) });
+    expect(await details()).toMatchObject({ is_bundle: true, bundle_font_ids: [] });
+    expect((await call('PUT', path(set), adminToken, { is_bundle: false })).status).toBe(200);
+    expect(await details()).toMatchObject({ is_bundle: false, bundle_font_ids: [] });
+    await db.query("update public.products set status = 'archived' where id = any($1::uuid[])", [ids]);
   });
 
   // ไฟล์ตัวอย่างฟอนต์: ย่อเป็น .woff2 อัตโนมัติ · ไม่มีตัวอย่าง = สร้างจากไฟล์ขาย (modules/fonts/font-subset.ts)

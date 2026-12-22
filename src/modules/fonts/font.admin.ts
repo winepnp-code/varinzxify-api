@@ -64,6 +64,33 @@ async function fontProduct(productId: string) {
   return p;
 }
 
+// แบ่งหน้าตามลำดับคงที่ เพื่อไม่ตัดสมาชิกเดิมออกตอนบันทึกถ้าร้านมีฟอนต์เกินหนึ่งหน้า
+async function bundleChoices(productId: string) {
+  type Detail = { is_bundle: boolean; file_path: string | null };
+  type Row = { id: string; name: string; status: string; details: Detail | Detail[] | null };
+  const choices: { id: string; name: string; status: string; has_file: boolean }[] = [];
+  const pageSize = 500;
+  for (let start = 0; ; start += pageSize) {
+    const rows = unwrap(
+      await db()
+        .from('products')
+        .select('id, name, status, details:font_details(is_bundle, file_path)')
+        .eq('kind', 'font')
+        .neq('status', 'archived')
+        .neq('id', productId)
+        .order('name')
+        .order('id')
+        .range(start, start + pageSize - 1),
+    ) as Row[];
+    for (const { id, name, status, details } of rows) {
+      // ฐานจำลองคืน relation ย้อนกลับเป็นอาร์เรย์ ส่วน Supabase คืนวัตถุกรณี 1:1
+      const detail = Array.isArray(details) ? details[0] : details;
+      if (!detail?.is_bundle) choices.push({ id, name, status, has_file: Boolean(detail?.file_path) });
+    }
+    if (rows.length < pageSize) return choices;
+  }
+}
+
 /** ออกใบ/ปิดรายการที่รอไฟล์อยู่ (หลังแอดมินอัปไฟล์ขาย): คำสั่งซื้อที่มีฟอนต์นี้หรือชุดที่มีฟอนต์นี้ */
 async function releasePending(productId: string) {
   const bundles = unwrap(
@@ -327,7 +354,7 @@ export const fontAdmin = {
             .in('product_id', ids)
         : none,
       ids.length ? db().from('product_variants').select('product_id, code, active, sale_price_satang').in('product_id', ids) : none,
-      ids.length ? db().from('font_bundle_items').select('bundle_id').in('bundle_id', ids) : none,
+      ids.length ? db().rpc('font_bundle_stock', { p_bundles: ids }) : none,
       ids.length ? db().from('font_licenses').select('product_id').is('bundle_id', null).in('product_id', ids).limit(50_000) : none,
       ids.length ? db().from('font_licenses').select('bundle_id').in('bundle_id', ids).limit(50_000) : none,
     ]);
@@ -342,7 +369,9 @@ export const fontAdmin = {
       for (const r of rows) m.set(r[key], (m.get(r[key]) ?? 0) + 1);
       return m;
     };
-    const bundleCount = countBy(unwrap(bundleRes) as { bundle_id: string }[], 'bundle_id');
+    // ชุดเก่าอาจอ้างถึงฟอนต์ที่ลบไปแล้วหรือกลายเป็นชุดเอง จึงนับเฉพาะฟอนต์เดี่ยวที่ยังอยู่ในร้าน
+    type BundleStock = { bundle_id: string; member_count: number; missing_file: boolean };
+    const stock = new Map((unwrap(bundleRes) as BundleStock[]).map((row) => [row.bundle_id, row]));
     const licCount = countBy(unwrap(licRes) as { product_id: string }[], 'product_id');
     const bundleLicCount = countBy(unwrap(bundleLicRes) as { bundle_id: string }[], 'bundle_id');
 
@@ -352,7 +381,9 @@ export const fontAdmin = {
       const own = prices.get(p.id) ?? [];
       const missing: AdminFontMissing[] = [];
       // ชุดฟอนต์: ลูกค้าได้ไฟล์ของแต่ละฟอนต์ในชุด จึงไม่ต้องมีไฟล์ขายของตัวเอง
-      if (isBundle ? !bundleCount.get(p.id) : !d?.file_path) missing.push(isBundle ? 'bundle_fonts' : 'file');
+      const bundle = isBundle ? stock.get(p.id) : undefined;
+      if (isBundle && !bundle) missing.push('bundle_fonts');
+      else if (isBundle ? bundle?.missing_file : !d?.file_path) missing.push('file');
       if (!own.length) missing.push('price');
       if (p.status !== 'active') missing.push('draft');
       if (!isBundle && !d?.preview_path) missing.push('preview');
@@ -368,7 +399,7 @@ export const fontAdmin = {
         file_size: d?.file_size ?? null,
         weights: { thin: Boolean(d?.preview_thin_path), bold: Boolean(d?.preview_bold_path) },
         is_bundle: isBundle,
-        bundle_count: bundleCount.get(p.id) ?? 0,
+        bundle_count: bundle?.member_count ?? 0,
         priced_tiers: own.length,
         total_tiers: tiers.length,
         from_price_satang: own.length ? Math.min(...own) : null,
@@ -417,7 +448,7 @@ export const fontAdmin = {
       db().from('font_details').select('*').eq('product_id', productId).maybeSingle(),
       db().from('font_bundle_items').select('font_id').eq('bundle_id', productId).order('sort'),
       activeTiers(),
-      db().from('products').select('id, name, status').eq('kind', 'font').neq('id', productId).neq('status', 'archived').order('name').limit(500),
+      bundleChoices(productId),
       db()
         .from('products')
         .select('id, slug, name, status, category_id, short_description, description, sold_count, images:product_images(id, storage_path, alt, sort)')
@@ -434,6 +465,7 @@ export const fontAdmin = {
         .order('issued_at', { ascending: false })
         .limit(5),
     ]);
+    const choices = new Set(fonts.map((f) => f.id));
     const variants = unwrap(variantsRes) as VariantRow[];
     const variantOf = new Map(variants.map((v) => [v.code, v]));
     const central = new Map((await tierPrices()).map((t) => [t.code, t]));
@@ -470,9 +502,9 @@ export const fontAdmin = {
       custom_prices: d?.custom_prices ?? false,
       featured: d?.featured ?? false,
       bestseller: d?.bestseller ?? false,
-      bundle_font_ids: (unwrap(bundle) as { font_id: string }[]).map((b) => b.font_id),
+      bundle_font_ids: (unwrap(bundle) as { font_id: string }[]).map((b) => b.font_id).filter((id) => choices.has(id)),
       tiers,
-      fonts: unwrap(fonts) as { id: string; name: string; status: string }[],
+      fonts,
       product: unwrap(productRes) as unknown as {
         id: string;
         slug: string;
@@ -494,27 +526,19 @@ export const fontAdmin = {
   async save(actor: Actor | null, productId: string, body: unknown) {
     requirePermission(actor, 'products.manage');
     await fontProduct(productId);
-    const input = detailsInput.parse(body);
-    const { bundle_font_ids, ...details } = input;
-    unwrap(
-      await db()
-        .from('font_details')
-        .upsert({ product_id: productId, ...details, updated_at: new Date().toISOString() }, { onConflict: 'product_id' })
-        .select('product_id'),
-    );
-    // ฟอนต์ในชุด: แทนที่ทั้งชุด (ฟอนต์ที่เลือกต้องเป็นสินค้าฟอนต์จริง และไม่ใช่ชุด)
-    unwrap(await db().from('font_bundle_items').delete().eq('bundle_id', productId).select('font_id'));
-    const ids = input.is_bundle ? [...new Set(bundle_font_ids)].filter((id) => id !== productId) : [];
-    if (ids.length) {
-      const valid = unwrap(await db().from('products').select('id').eq('kind', 'font').in('id', ids)) as { id: string }[];
-      const bundles = unwrap(
-        await db().from('font_details').select('product_id').eq('is_bundle', true).in('product_id', ids),
-      ) as { product_id: string }[];
-      const ok = new Set(valid.map((v) => v.id));
-      for (const b of bundles) ok.delete(b.product_id);
-      const rows = ids.filter((id) => ok.has(id)).map((font_id, sort) => ({ bundle_id: productId, font_id, sort }));
-      if (rows.length) unwrap(await db().from('font_bundle_items').insert(rows).select('font_id'));
-    }
+    const { bundle_font_ids, ...details } = detailsInput.parse(body);
+    const ids = details.is_bundle ? [...new Set(bundle_font_ids.map((id) => id.toLowerCase()))] : [];
+    if (details.is_bundle && !ids.length)
+      throw errors.badRequest('กรุณาเลือกฟอนต์ในชุดอย่างน้อย 1 ตัว');
+    // ตรวจสมาชิกใต้ล็อกและบันทึกพร้อมกันในฐานข้อมูล ถ้าเขียนพลาดข้อมูลเดิมจะอยู่ครบ
+    const result = unwrap(await db().rpc('save_font_details', {
+      p_product: productId, p_details: details, p_members: ids,
+    }));
+    if (result === 'in_bundle')
+      throw errors.badRequest('ฟอนต์นี้อยู่ในชุดอื่น กรุณานำออกจากชุดเดิมก่อนเปลี่ยนเป็นชุดฟอนต์');
+    if (result === 'not_font') throw errors.notFound('ฟอนต์');
+    if (result !== 'ok')
+      throw errors.badRequest('เลือกได้เฉพาะฟอนต์เดี่ยวอื่นที่ยังอยู่ในร้าน กรุณาตรวจสอบรายการอีกครั้ง');
     await invalidate('catalog:v1:*');
     return { ok: true };
   },
