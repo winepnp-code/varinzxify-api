@@ -698,7 +698,7 @@ describe('Discord Gift and manual font email', () => {
   });
 
   // โปรร้านฟอนต์: จับคู่/ซื้อครบ N ฟอนต์ ราคาพิเศษ คิดในฐานข้อมูล (migration 20270112000000_font_deals.sql)
-  it('applies the best font deal in the cart and in place_order', async () => {
+  it('applies the best font deal and delivers the individual fonts and bundle after payment', async () => {
     const db = await localDb();
     const account = await browser().auth.signUp({ email: 'font-deal-buyer@test.local', password: 'font-deal-fixture' });
     const user = account.data.user!.id;
@@ -709,8 +709,15 @@ describe('Discord Gift and manual font email', () => {
       insert into public.products (category_id, slug, name, kind, status)
         select cat.id, 'fixture-font-deal-' || n, 'ฟอนต์โปร ' || n, 'font', 'active' from cat, generate_series(1, 4) n
       returning id, slug
-    ), bundle as (
-      insert into public.font_details (product_id, is_bundle) select id, true from fonts where slug = 'fixture-font-deal-4' returning product_id
+    ), details as (
+      insert into public.font_details (product_id, is_bundle, file_path)
+        select id, slug = 'fixture-font-deal-4',
+          case when slug <> 'fixture-font-deal-4' then id || '/' || gen_random_uuid() || '.ttf' end
+        from fonts
+    ), members as (
+      insert into public.font_bundle_items (bundle_id, font_id, sort)
+        select b.id, f.id, row_number() over (order by f.slug) from fonts b cross join fonts f
+        where b.slug = 'fixture-font-deal-4' and f.slug in ('fixture-font-deal-1', 'fixture-font-deal-2')
     ), variants as (
       insert into public.product_variants (product_id, code, name, sale_price_satang, delivery_mode)
         select f.id, x.code, x.code, x.price, 'manual'::public.delivery_mode
@@ -720,8 +727,7 @@ describe('Discord Gift and manual font email', () => {
             ('fixture-font-deal-4', 'commercial', 30000)
           ) as x(slug, code, price) on x.slug = f.slug
       returning id, code, product_id
-    ) select v.code || ':' || f.slug as code, v.id from variants v join fonts f on f.id = v.product_id
-       where (select count(*) from bundle) >= 0`);
+    ) select v.code || ':' || f.slug as code, v.id from variants v join fonts f on f.id = v.product_id`);
     const variant = new Map(ids.rows.map((r) => [r.code, r.id]));
     const deals = await db.query<{ id: string }>(`insert into public.font_deals (title, qty, tier_code, deal_price_satang, discount_percent) values
       ('จับคู่ 2 ฟอนต์ 199.-', 2, 'commercial', 19900, null),
@@ -749,9 +755,14 @@ describe('Discord Gift and manual font email', () => {
         payment_method: 'wallet', email: 'font-deal-buyer@test.local', accept_terms: true, idempotency_key: crypto.randomUUID(),
       });
       expect(order.status, JSON.stringify(order.body)).toBeLessThan(300);
-      const placed = (await db.query(`select subtotal_satang::int, discount_satang::int, amount_satang::int, font_deal_satang::int
-        from public.orders where id = $1`, [(order.body!.data as { order_id: string }).order_id])).rows[0];
-      expect(placed).toEqual({ subtotal_satang: 71000, discount_satang: 7200, amount_satang: 63800, font_deal_satang: 7200 });
+      const orderId = (order.body!.data as { order_id: string }).order_id;
+      const placed = (await db.query(`select status, subtotal_satang::int, discount_satang::int, amount_satang::int, font_deal_satang::int
+        from public.orders where id = $1`, [orderId])).rows[0];
+      expect(placed).toEqual({ status: 'delivered', subtotal_satang: 71000, discount_satang: 7200, amount_satang: 63800, font_deal_satang: 7200 });
+      // สิทธิ์เดี่ยว 4 ใบ + สิทธิ์ในชุด 2 ใบ ต้องส่งครบและไม่มีรายการตกค้างในคิวส่งมอบ
+      const licenses = await db.query(`select count(*)::int as total, count(bundle_id)::int as bundled
+        from public.font_licenses where order_id = $1`, [orderId]);
+      expect(licenses.rows[0]).toEqual({ total: 6, bundled: 2 });
     } finally {
       await db.query(`update public.products set status = 'archived' where slug like 'fixture-font-deal-%'`);
       await db.query(`update public.font_deals set active = false where id = any($1::uuid[])`, [deals.rows.map((d) => d.id)]);
