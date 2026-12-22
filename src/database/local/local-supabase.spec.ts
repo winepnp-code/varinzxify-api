@@ -18,6 +18,7 @@ process.env.WALLET_TOPUP_QR_ONLY = 'false';
 process.env.INVENTORY_ENCRYPTION_KEY ??= Buffer.alloc(32, 7).toString('base64');
 delete process.env.SUPABASE_URL;
 delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+delete process.env.WEPAY_PROXY_URL;
 
 const { localDb, useMemoryDb } = await import('./local-database');
 const { resetSchemaCache } = await import('./postgrest');
@@ -8411,6 +8412,8 @@ describe('local supabase', () => {
         ip_match: false,
       });
 
+      const { registeredWepayIp } = await import('../../modules/game-topup/wepay.credentials');
+      expect(await registeredWepayIp()).toBe('198.51.100.9');
       // audit log ไม่มีรหัสผ่าน/รหัสลับ
       const { rows: audits } = await db.query<{ t: string }>(
         "select coalesce(before::text,'') || coalesce(after::text,'') as t from public.audit_logs where table_name = 'provider_credentials'",
@@ -8738,6 +8741,42 @@ describe('local supabase', () => {
       .from('payment-slips')
       .createSignedUploadUrl('x/y.png');
     expect(signed.error).not.toBeNull();
+  });
+
+  it('VPS wePAY: แจ้งเตือนเมื่อขัดข้องและฟื้นตัว เก็บ IP ไว้เฉพาะหลังบ้าน', async () => {
+    const { runMonitor } = await import('../../modules/admin/system-monitor');
+    const telegram = await import('../../modules/admin/monitor-telegram');
+    const http = await import('../../modules/game-topup/wepay.http');
+    const checked_at = new Date().toISOString();
+    const sample = { ms: 81, checked_at, current_ip: '203.0.113.7' };
+    const probe = vi.spyOn(http, 'probeOutboundIp').mockResolvedValue(sample);
+    const send = vi.spyOn(telegram, 'sendSystemTelegram').mockResolvedValue(true);
+    vi.stubEnv('WEPAY_USERNAME', 'test-env');
+    vi.stubEnv('WEPAY_SERVER_IP', '203.0.113.7');
+    vi.stubEnv('WEPAY_PROXY_URL', 'https://test:private-test@proxy.invalid');
+    try {
+      const status = await call('GET', '/admin/system/status', adminToken);
+      expect(status.body!.data).toMatchObject({
+        wepay_proxy: { ...sample, level: 'ok', ip_match: true, server_ip: sample.current_ip },
+      });
+      expect(JSON.stringify(status.body)).not.toMatch(/private-test|proxy\.invalid/);
+      probe.mockResolvedValue({ ...sample, current_ip: null });
+      expect(await runMonitor()).toMatchObject({ level: 'fail', issues: ['wepay_proxy'], alerted: true });
+      expect(await runMonitor()).toMatchObject({ alerted: false });
+      const ready = await call('GET', '/health/ready');
+      expect(ready.status).toBe(200);
+      expect(JSON.stringify(ready.body)).not.toMatch(/wepay|203\.0\.113|private-test/);
+      probe.mockResolvedValue(sample);
+      expect(await runMonitor()).toMatchObject({ level: 'ok', alerted: true });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[0]?.[0]).toContain('พร็อกซี wePAY');
+      expect(send.mock.calls[1]?.[0]).toContain('กลับมาทำงานแล้ว');
+      expect(JSON.stringify(send.mock.calls)).not.toMatch(/203\.0\.113|private-test|proxy\.invalid/);
+    } finally {
+      probe.mockRestore();
+      send.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('system monitor: /health/ready, admin status, stuck queue → alert state → recovered', async () => {

@@ -4,6 +4,8 @@ import { env } from '../../config/env.validation';
 import { isLocalSupabase } from '../../database/supabase-admin';
 import { db } from '../../database/supabase.service';
 import { categoryService } from '../categories/category.service';
+import { registeredWepayIp } from '../game-topup/wepay.credentials';
+import { probeOutboundIp, wepayProxyUrl } from '../game-topup/wepay.http';
 import { runOutbox } from '../premium/premium.outbox';
 import {
   alertDatabaseDown,
@@ -80,9 +82,13 @@ export function decideAlert(
   const bad = checks.filter((c) => c.level !== 'ok');
   const issues = bad.map((c) => c.key).sort();
   const prevLevel = prev?.level ?? 'ok';
+  const proxyRecovered = prev?.issues.includes('wepay_proxy') &&
+    checks.some((c) => c.key === 'wepay_proxy' && c.level === 'ok');
 
   if (level === 'ok') {
-    const text = prevLevel !== 'ok' ? '✅ ระบบกลับมาทำงานปกติแล้ว' : null;
+    const text = proxyRecovered
+      ? '✅ พร็อกซี wePAY กลับมาทำงานแล้ว และ IP ตรงกับที่ลงทะเบียน'
+      : prevLevel !== 'ok' ? '✅ ระบบกลับมาทำงานปกติแล้ว' : null;
     return {
       text,
       state: {
@@ -111,6 +117,7 @@ export function decideAlert(
   return {
     text: [
       head + (changed ? '' : ' (ยังไม่หาย)'),
+      ...(proxyRecovered ? ['✅ พร็อกซี wePAY กลับมาทำงานแล้ว'] : []),
       ...lines,
       'ดูรายละเอียด: หลังบ้าน → ระบบ → สถานะระบบ',
     ].join('\n'),
@@ -232,6 +239,32 @@ function storefrontCheck(sample: StorefrontSample): Check {
   };
 }
 
+/** ตรวจเฉพาะหลังบ้านและ cron ไม่ผูกความพร้อมของเว็บทั้งร้านกับบริการตรวจ IP */
+export async function checkWepayProxy() {
+  if (!wepayProxyUrl()) return null;
+  const [sample, registered] = await Promise.all([
+    probeOutboundIp(),
+    registeredWepayIp().catch(() => undefined),
+  ]);
+  const match = sample.current_ip && registered ? sample.current_ip === registered : null;
+  let level: CheckLevel = 'ok';
+  let detail = 'IP ขาออกตรงกับที่ลงทะเบียนไว้';
+  if (!sample.current_ip) {
+    level = 'fail';
+    detail = 'ตรวจ IP ขาออกไม่ได้ ตรวจพร็อกซี HTTPS และบริการตรวจ IP';
+  } else if (match === false) {
+    level = 'fail';
+    detail = 'IP ขาออกไม่ตรงกับที่ลงทะเบียนไว้กับ wePAY';
+  } else if (!registered) {
+    level = 'warn';
+    detail = registered === undefined ? 'อ่าน IP ที่ลงทะเบียนไม่ได้' : 'ยังไม่ได้ตั้ง IP ที่ลงทะเบียนกับ wePAY';
+  }
+  return {
+    key: 'wepay_proxy', label: 'พร็อกซี wePAY', level, detail,
+    ...sample, server_ip: registered ?? null, ip_match: match,
+  };
+}
+
 /** ค่าตั้งที่ต้องมีก่อนเปิดขายจริง (แสดงในหลังบ้านเท่านั้น ไม่ใช้แจ้งเตือน) */
 function configChecks(): Check[] {
   const e = env();
@@ -310,15 +343,17 @@ export async function readiness() {
 /** GET /admin/system/status */
 export async function systemStatus(actor: Actor | null) {
   requirePermission(actor, 'settings.manage');
-  const [checks, state] = await Promise.all([
+  const [checks, state, proxy] = await Promise.all([
     runtimeChecks(),
     readState().catch(() => null),
+    checkWepayProxy(),
   ]);
   const runtime = state?.storefront
     ? [...checks, storefrontCheck(state.storefront)]
     : checks;
   return {
-    status: overall(runtime),
+    status: overall(proxy ? [...runtime, proxy] : runtime),
+    wepay_proxy: proxy,
     checked_at: new Date().toISOString(),
     runtime,
     config: configChecks(),
@@ -360,9 +395,10 @@ export async function runMonitor() {
   const prev = await readState();
   const shopUrl = new URL(env().SITE_URL);
   const probeEnabled = !isLocalSupabase() && shopUrl.protocol === 'https:';
-  const storefront = probeEnabled
-    ? await probeStorefront(shopUrl, prev?.storefront)
-    : null;
+  const [storefront, proxy] = await Promise.all([
+    probeEnabled ? probeStorefront(shopUrl, prev?.storefront) : null,
+    checkWepayProxy(),
+  ]);
   const now = new Date();
   const canRecover =
     database.level === 'ok' &&
@@ -376,9 +412,9 @@ export async function runMonitor() {
         ? 'cache'
         : null
     : null;
-  const checks = storefront
-    ? [...runtime, storefrontCheck(storefront)]
-    : runtime;
+  const checks: Check[] = [...runtime];
+  if (storefront) checks.push(storefrontCheck(storefront));
+  if (proxy) checks.push(proxy);
   const { text, state } = decideAlert(prev, checks, now);
 
   const { data: committed, error } = await db().rpc('save_monitor_result', {
