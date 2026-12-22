@@ -45,6 +45,8 @@ npm run dev                    # http://localhost:3001
 
 สร้างโปรเจกต์จาก repo นี้ ใส่ env ตาม `.env.example`
 
+สำหรับ wePAY ดู [ติดตั้ง VPS และตรวจ IP คงที่](scripts/wepay-proxy/README.md) หากใช้ HTTP proxy เดิม ต้องย้ายไป HTTPS ก่อนอัปเดต API รุ่นนี้ ทดสอบ HTTPS ในเครื่องด้วย OpenSSL (Windows ใช้ตัวที่มากับ Git for Windows)
+
 cron: `vercel.json` มีเฉพาะงานวันละครั้ง (ใช้ได้กับ Vercel แผนฟรี) · งานที่ถี่กว่านั้นรันจาก GitHub Actions
 (`.github/workflows/cron.yml` ทุก 5 นาที) ต้องตั้งใน GitHub → Settings → Secrets and variables → Actions:
 Variable `API_URL` (URL ของ API บน Vercel) และ Secret `CRON_SECRET` (ค่าเดียวกับใน Vercel)

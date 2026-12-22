@@ -25,9 +25,10 @@ import { publicApiUrl, wepay } from './wepay.client';
 import {
   clearWepayCredentialsCache,
   credentialRow,
+  registeredIpValue,
   wepayFromEnv,
 } from './wepay.credentials';
-import { wepayFetch, wepayProxyUrl } from './wepay.http';
+import { probeOutboundIp, wepayProxyUrl } from './wepay.http';
 
 export const UNLOCK_PHRASE = 'ปลดล็อก';
 
@@ -54,21 +55,9 @@ let ipCache: { at: number; ip: string | null } | undefined;
  * ตั้ง WEPAY_PROXY_URL → ถามผ่าน proxy เดียวกับที่เรียก wePAY = ได้ IP คงที่ที่ wePAY เห็นจริง (wepay.http.ts)
  */
 export async function serverOutboundIp(): Promise<string | null> {
+  if (wepayProxyUrl()) return (await probeOutboundIp()).current_ip;
   if (ipCache && ipCache.at > Date.now() - 300_000) return ipCache.ip;
-  let ip: string | null = null;
-  try {
-    const res = await wepayFetch(
-      process.env.SERVER_IP_ECHO_URL || 'https://api.ipify.org?format=json',
-      {
-        signal: AbortSignal.timeout(5_000),
-        cache: 'no-store',
-      },
-    );
-    const body = (await res.json()) as { ip?: unknown };
-    ip = typeof body.ip === 'string' && isIP(body.ip) ? body.ip : null;
-  } catch {
-    ip = null;
-  }
+  const { current_ip: ip } = await probeOutboundIp();
   ipCache = { at: Date.now(), ip };
   return ip;
 }
@@ -86,9 +75,7 @@ export const wepayConnection = {
     const a = requirePermission(actor, 'orders.manage');
     const fromEnv = wepayFromEnv();
     const row = fromEnv ? null : await credentialRow();
-    const registered = fromEnv
-      ? process.env.WEPAY_SERVER_IP || null
-      : (row?.server_ip ?? null);
+    const registered = registeredIpValue(fromEnv ? process.env.WEPAY_SERVER_IP : row?.server_ip);
     const current = await serverOutboundIp();
     const api = publicApiUrl();
     return {

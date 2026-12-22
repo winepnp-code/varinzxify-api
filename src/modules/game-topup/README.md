@@ -84,12 +84,12 @@
 1. สมัครตัวแทน wePAY → เปิดใช้ API → แจ้ง **IP ของเซิร์ฟเวอร์ API** ให้ wePAY อนุญาต (ไม่งั้นได้รหัส 20005)
 2. หลังบ้าน `/admin/game-topup` การ์ด "เชื่อมต่อ wePAY" (super_admin) → กรอกชื่อผู้ใช้ / รหัสผ่าน / IP (กด "ใช้ IP ตอนนี้" ได้) → บันทึก = ล็อก
    (หรือตั้ง env `WEPAY_USERNAME`, `WEPAY_PASSWORD`, `WEPAY_CALLBACK_SECRET`, `WEPAY_SERVER_IP` แทน) · ตั้ง `API_URL` = URL สาธารณะของ API (ใช้สร้าง callback)
-   ⚠ เซิร์ฟเวอร์ต้องมี **IP ขาออกคงที่** (Vercel ปกติไม่คงที่) → ตั้ง env `WEPAY_PROXY_URL=http://user:pass@host:port` (proxy IP คงที่ · แบบฟรีบน Oracle Cloud: `scripts/wepay-proxy/README.md` · แบบเสียเงิน เช่น QuotaGuard Static)
+   สำหรับ **IP ขาออกคงที่** ตั้ง `WEPAY_PROXY_URL` แบบ HTTPS ฝั่ง API ตาม [คู่มือ VPS](../../../scripts/wepay-proxy/README.md) ถ้ามี HTTP proxy เดิมให้ย้ายก่อนอัปเดต API
    การเรียก wePAY ทุกครั้ง (`wepay.client.ts`) + การตรวจ IP ในการ์ดหลังบ้าน ออกผ่าน `wepayFetch` (`wepay.http.ts`) → การ์ดโชว์ IP เดียวกับที่ wePAY เห็น (`via_proxy: true`)
    ไม่ตั้ง = ออกตรงแบบเดิม · ส่วนอื่นของเว็บไม่ผ่าน proxy · หน้าหลังบ้านเตือนเมื่อ IP ตอนนี้ไม่ตรงกับที่ลงทะเบียน
 3. หลังบ้าน `/admin/game-topup` → ตรวจว่า "ตั้งค่าครบ" และเห็นยอดเงิน → นำเข้าเกม (เลือกหมวด, % กำไร)
 4. `/admin/settings/game_topup` → เปิด "ขายจริง"
-5. cron `/api/cron/deliver-game` ทุกนาที (มีใน `vercel.json`) ช่วยถามผลรายการที่ webhook ไม่มา
+5. GitHub Actions เรียก `/api/cron/deliver-game` และ `/api/cron/monitor` รอบละ 5 นาทีเพื่อถามผลรายการที่ webhook ไม่มาและตรวจพร็อกซี ดูผลที่ `/admin/system`
 6. เติมเงินบัญชี wePAY ให้พอเสมอ (ไม่พอ = งานค้างตรวจ) · ตั้ง "แจ้งเตือนเมื่อยอดต่ำกว่า" ที่ `/admin/settings/game_topup` (cron `wepay-balance` ทุกชั่วโมง)
 
 ## เทสต์

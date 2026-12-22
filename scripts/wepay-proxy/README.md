@@ -1,41 +1,71 @@
-# proxy IP คงที่สำหรับ wePAY (ฟรี: Oracle Cloud Always Free)
+# VPS สำหรับ wePAY
 
-wePAY รับคำสั่งจาก IP ที่ลงทะเบียนเท่านั้น (ไม่ตรง = รหัส 20005) แต่ Vercel สุ่ม IP ขาออก
-→ ตั้ง proxy บนเครื่องที่ IP คงที่ แล้วให้ API ส่งคำสั่ง wePAY ผ่าน (`WEPAY_PROXY_URL` → `src/modules/game-topup/wepay.http.ts`)
+เว็บและ API ทำงานบน Vercel ตามเดิม เฉพาะการเรียก wePAY และการตรวจ IP ผ่าน HAProxy บนพอร์ต 443 ไปยัง Squid ที่ฟังบน 127.0.0.1 เท่านั้น เว็บฮุกยังเข้าที่ API เดิม บน VPS ไม่ต้องเก็บบัญชี wePAY หรือคีย์ฐานข้อมูล
 
-## 1. สร้างเครื่องฟรีใน Oracle Cloud
-1. สมัคร https://www.oracle.com/cloud/free/ · Home Region เลือก **Singapore** (ใกล้ไทย · ของฟรีใช้ได้แค่ region นี้ เปลี่ยนทีหลังไม่ได้)
-2. Compute → Instances → Create instance
-   - Image: **Ubuntu** 22.04 หรือ 24.04
-   - Shape: **VM.Standard.E2.1.Micro** (ป้าย Always Free) หรือ Ampere A1 (Always Free)
-   - Networking: สร้าง VCN ใหม่ + public subnet · Assign public IPv4 = Yes
-   - SSH keys: Generate → **ดาวน์โหลด private key เก็บไว้**
-3. ทำ IP ให้คงที่: Networking → IP management → **Reserved public IPs** → Reserve
-   แล้วไปที่ instance → Attached VNICs → IPv4 Addresses → แถว primary → Edit
-   → เลือก No public IP → Update → Edit อีกครั้ง → **Reserved public IP** → เลือกอันที่จองไว้
-4. เข้าเครื่อง: ปุ่ม **Cloud Shell** มุมขวาบนของ Oracle หรือจาก PowerShell `ssh -i <ไฟล์key> ubuntu@<IP>`
+**ก่อนอัปเดต API** ถ้าใช้งาน `WEPAY_PROXY_URL=http://…` อยู่ ให้เตรียมพร็อกซี HTTPS และเปลี่ยนค่าใน deployment ใหม่พร้อมกัน รุ่นนี้ปฏิเสธ HTTP และไม่สลับไปออกตรงเมื่อเชื่อมต่อพร็อกซีไม่ได้ ถ้าไม่เคยตั้งค่า พฤติกรรมการออกตรงคงเดิม
 
-## 2. ติดตั้ง proxy (คำสั่งเดียว)
-```bash
-curl -fsSL https://raw.githubusercontent.com/winepnp-code/varinzxify-api/main/scripts/wepay-proxy/setup-squid.sh -o setup.sh && sudo bash setup.sh
+## 1. สร้างเครื่องใหม่
+
+ใช้ [CloudFormation สำหรับ Lightsail](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-lightsail-instance.html) ใน Singapore บัญชีผู้ดูแลต้องมีสิทธิ์สร้าง stack, instance และ Static IP เตรียมคู่คีย์ SSH ของ Lightsail ใน region เดียวกัน เก็บ private key ไว้ในเครื่องผู้ดูแลเท่านั้น
+
+ใน PowerShell จากโฟลเดอร์ `varinzxify-api/scripts/wepay-proxy` ตรวจแพ็กเกจและราคาในบัญชีก่อนสร้าง เครื่องเริ่มมีค่าใช้จ่ายเมื่อสร้างสำเร็จ ดู [ราคา Lightsail](https://aws.amazon.com/lightsail/pricing/) และ [ค่า Static IP](https://docs.aws.amazon.com/lightsail/latest/userguide/understanding-static-ip-addresses-in-amazon-lightsail.html)
+
+```powershell
+$region = "ap-southeast-1"
+$stack = "varinzxify-wepay"
+aws lightsail get-bundles --region $region --query "bundles[?bundleId=='small_3_0'].[bundleId,ramSizeInGb,cpuCount,diskSizeInGb,price]"
+aws lightsail get-blueprints --region $region --query "blueprints[?blueprintId=='ubuntu_24_04'].[blueprintId,isActive]"
+aws cloudformation validate-template --region $region --template-body file://lightsail.json
 ```
-สคริปต์ติดตั้ง squid + รหัสผ่านสุ่ม + ให้ผ่านได้เฉพาะ wePAY/api.ipify.org + เปิดไฟร์วอลล์ในเครื่อง + ทดสอบตัวเอง
-ท้ายสุดพิมพ์ **พอร์ต**, **IP** และ **WEPAY_PROXY_URL** ให้ (รหัสผ่านแสดงครั้งเดียว)
 
-## 3. เปิดพอร์ตใน Oracle
-Networking → Virtual cloud networks → VCN ของเครื่อง → Subnet → Security List (Default) → Add Ingress Rules
-- Source CIDR `0.0.0.0/0` · IP Protocol TCP · Destination Port = พอร์ตที่สคริปต์บอก
+ตรวจว่าได้ Ubuntu 24.04 และแพ็กเกจ 2 vCPU, RAM 2 GB, SSD 60 GB ตามงบที่อนุมัติ หากไม่พบแพ็กเกจหรือราคาเปลี่ยน ให้ตรวจบัญชีก่อนดำเนินการ
 
-(ต้นทางต้องเปิดกว้าง เพราะ IP ของ Vercel สุ่ม · กันคนอื่นด้วยรหัสผ่าน + จำกัดปลายทางแค่ wePAY)
+```powershell
+$admin = Read-Host "Public IPv4 ที่ใช้งาน SSH (ไม่ใส่ /32)"
+$keyName = Read-Host "ชื่อคู่คีย์ Lightsail"
+$keyFile = Read-Host "ตำแหน่งไฟล์ private key บนเครื่องนี้"
+aws cloudformation deploy --region $region --stack-name $stack --template-file lightsail.json --parameter-overrides "AdminIPv4=$admin" "KeyPair=$keyName"
+if ($LASTEXITCODE -ne 0) { throw "CloudFormation deploy failed" }
+$ip = aws cloudformation describe-stacks --region $region --stack-name $stack --query "Stacks[0].Outputs[?OutputKey=='PublicIPv4'].OutputValue" --output text
+$ip
+```
 
-## 4. ต่อเข้าเว็บ
-1. Vercel โปรเจกต์ **varinzxify-api** → Settings → Environment Variables → `WEPAY_PROXY_URL` = URL จากสคริปต์ (Sensitive, Production) → Save → **Redeploy**
-2. แจ้ง wePAY ให้อนุญาต IP ของเครื่อง
-3. หลังบ้าน `/admin/game-topup` การ์ด "เชื่อมต่อ wePAY" ต้องขึ้น "ออกผ่าน proxy · IP คงที่" และเลขตรงกับเครื่อง
-   → ปลดล็อก → "ใช้ IP ตอนนี้" → บันทึก → ทดสอบ (เห็นยอดเงิน = ใช้ได้)
+- ตรวจหน้า Networking ว่า Static IPv4 ตรงกับผลลัพธ์ เปิด TCP 22 เฉพาะ IP ผู้ดูแล เปิด 80 สำหรับ Certbot และ 443 สำหรับ HTTPS ปิดพอร์ต 3128 จากภายนอก ไม่เปิดทางเข้า IPv6
+- ตั้ง DNS ชนิด A ของ `proxy.vizmi.xyz` เป็น IP นี้ ใช้ **DNS only** ไม่เพิ่ม AAAA ไม่เปลี่ยนระเบียนหน้าร้าน ตรวจด้วย `Resolve-DnsName proxy.vizmi.xyz -Type A`
+- ตรวจ fingerprint ของเครื่องก่อนยอมรับ SSH ครั้งแรก ถ้า IP ผู้ดูแลเปลี่ยน ให้อัปเดต `AdminIPv4` ใน stack จากบัญชี AWS
 
-## ดูแล
-- ดู log: `sudo tail -f /var/log/squid/access.log` · สถานะ: `systemctl status squid`
-- เปลี่ยนรหัสผ่าน: รันสคริปต์ซ้ำ `sudo bash setup.sh <พอร์ตเดิม>` แล้วอัปเดต `WEPAY_PROXY_URL` ใน Vercel
-- เครื่องดับ = ส่งคำสั่ง wePAY ไม่ได้ชั่วคราว ออเดอร์ค้างในคิว `game_delivery_jobs` แล้วลองใหม่เอง (ไม่หาย ไม่หักซ้ำ)
-- Oracle อาจเก็บคืนเครื่องฟรีที่ไม่ได้ใช้งานนานๆ (CPU ต่ำมาก) · ถ้าโดน ให้อัปเกรดบัญชีเป็น Pay As You Go (ของ Always Free ยังฟรี)
+## 2. ติดตั้งและตรวจเครื่อง
+
+ใช้เฉพาะ VPS ใหม่สำหรับงานนี้ สคริปต์จัดการค่าของ Squid และ HAProxy ทั้งชุด ตรวจ DNS และ IPv4 ก่อนขอใบรับรอง Let's Encrypt การรันสคริปต์ถือเป็นการยอมรับเงื่อนไขของ Let's Encrypt โดยผู้ติดตั้ง
+
+```powershell
+scp -i $keyFile ./setup-squid.sh "ubuntu@${ip}:setup-squid.sh"
+ssh -i $keyFile "ubuntu@$ip"
+```
+
+ใน SSH ใช้อีเมลผู้ดูแลที่รับข้อความได้จริงแทนตัวอย่าง
+
+```bash
+sudo cloud-init status --wait
+sudo bash setup-squid.sh proxy.vizmi.xyz admin@example.com
+sudo systemctl is-active squid haproxy certbot.timer
+sudo certbot renew --dry-run
+```
+
+ผลที่ต้องได้คือ `HTTPS proxy verified` พร้อม IPv4 ของ stack สคริปต์จะหยุดเมื่อ IP ไม่ตรง ปลายทางอื่นไม่ได้รับ 403 หรือการเชื่อมต่อโดยไม่มีรหัสผ่านไม่ได้รับ 407 ทดสอบรีบูตเครื่องก่อนเปิดใช้จริงแล้วรันสคริปต์ซ้ำเพื่อตรวจ IP รหัสผ่านจะคงเดิม
+
+## 3. เชื่อม API และเปิดใช้งาน
+
+1. หากร้านเปิดขายอยู่ ให้ตรวจคิวค้างที่ `/admin/game-delivery` และพักการขาย wePAY ใน `/admin/settings/game_topup` ช่วงสลับ IP เก็บค่า deployment เดิมและ IP ที่ได้รับอนุญาตเดิมไว้สำหรับย้อนกลับ
+2. แจ้ง Static IPv4 ให้ wePAY อนุญาต รอผลยืนยัน การบันทึก IP ในร้านใช้เทียบค่าเท่านั้น
+3. อ่าน URL ด้วย `sudo cat /etc/wepay-proxy/url` ใน SSH ส่วนตัว นำค่าไปเก็บเป็น Sensitive environment variable ชื่อ `WEPAY_PROXY_URL` ใน Vercel โปรเจกต์ **varinzxify-api** เฉพาะ Production แล้ว redeploy ห้ามใส่ใน Git, log, แชตหรือ `NEXT_PUBLIC_*`
+4. ถ้าตั้ง `WEPAY_USERNAME` ผ่าน env ให้ตั้ง `WEPAY_SERVER_IP` พร้อมกัน มิฉะนั้นให้ super_admin บันทึก IP ในการ์ดเชื่อมต่อที่ `/admin/game-topup` คงค่า `API_URL` และรหัสเว็บฮุกเดิมไว้
+5. ตรวจที่ `/admin/system` ว่าพร็อกซีออนไลน์และ IP ตรงกัน กลับไปทดสอบยอดเงินที่ `/admin/game-topup` เมื่อสำเร็จจึงเปิดขาย ตรวจคิวค้างซ้ำ การตรวจ IP เพียงอย่างเดียวยังยืนยันสิทธิ์ของบัญชี wePAY ไม่ได้
+
+## 4. เฝ้าระวังและกู้คืน
+
+- `GET /api/v1/admin/system/status` ต้องมีสิทธิ์ `settings.manage` และตรวจผ่านพร็อกซีใหม่ทุกครั้ง ฟิลด์ `wepay_proxy` เป็น null เมื่อไม่ได้ตั้งค่า มิฉะนั้นจะแสดง IP ขาออกและ IP ที่บันทึก ผลเปรียบเทียบ เวลา และระยะเวลาการตรวจ ลิงก์สาธารณะ `/api/v1/health/ready` ตรวจฐานข้อมูลและคิวเหมือนเดิม
+- ตั้ง GitHub Actions ของ API ให้มี Variable `API_URL` และ Secret `CRON_SECRET` ที่ตรงกับ API ระบบเรียกงาน `monitor` ทุก 5 นาที เปิด Telegram ของร้านและสวิตช์ `on_system` เพื่อรับการแจ้งปัญหา แจ้งซ้ำทุกชั่วโมง และแจ้งเมื่อกลับมาปกติ
+- หากตรวจ IP ไม่ได้ ให้ตรวจ DNS, ใบรับรอง, บริการ `api.ipify.org` และ `sudo journalctl -u haproxy -u squid -u certbot --since '30 minutes ago'` รหัส 20005 ให้ตรวจ IP ที่ wePAY อนุญาตด้วย ไม่ต้องเปิดพอร์ต Squid เพิ่ม
+- เมื่อต้องเปลี่ยนรหัสผ่าน ใช้สคริปต์เดิมเติม `--rotate` ต่อท้าย แล้วเปลี่ยนค่าใน Vercel และ redeploy ในช่วงพักขาย ตัวต่ออายุใบรับรองจะอัปเดต PEM และ reload HAProxy เอง
+- หากต้องย้อนกลับ ให้พักขาย คืน deployment กับค่าพร็อกซีและ IP เดิมที่ wePAY ยังอนุญาต ทดสอบยอดเงินก่อนเปิดขาย ตรวจรายการค้างด้วยเลขอ้างอิงเดิม ห้ามส่งคำสั่งใหม่หรือคืนเงินเองเมื่อยังไม่ทราบผล ถ้าไม่มีเส้นทางเดิมที่ใช้งานได้ ให้พักขายจนกู้คืนสำเร็จ

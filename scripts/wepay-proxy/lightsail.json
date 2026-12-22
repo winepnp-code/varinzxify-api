@@ -1,0 +1,62 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Dedicated Varinzxify wePAY HTTPS proxy on Lightsail (install setup-squid.sh after DNS is ready)",
+  "Parameters": {
+    "AdminIPv4": {
+      "Type": "String",
+      "Description": "Administrator public IPv4 without a CIDR suffix",
+      "AllowedPattern": "([0-9]{1,3}\\.){3}[0-9]{1,3}"
+    },
+    "KeyPair": {
+      "Type": "String",
+      "Description": "Name of an existing Lightsail SSH key pair in this region",
+      "MinLength": 1
+    }
+  },
+  "Resources": {
+    "ProxyServer": {
+      "Type": "AWS::Lightsail::Instance",
+      "Properties": {
+        "InstanceName": { "Ref": "AWS::StackName" },
+        "BlueprintId": "ubuntu_24_04",
+        "BundleId": "small_3_0",
+        "KeyPairName": { "Ref": "KeyPair" },
+        "Networking": {
+          "Ports": [
+            { "Protocol": "tcp", "FromPort": 22, "ToPort": 22, "Cidrs": [{ "Fn::Sub": "${AdminIPv4}/32" }], "Ipv6Cidrs": [] },
+            { "Protocol": "tcp", "FromPort": 80, "ToPort": 80, "Cidrs": ["0.0.0.0/0"], "Ipv6Cidrs": [] },
+            { "Protocol": "tcp", "FromPort": 443, "ToPort": 443, "Cidrs": ["0.0.0.0/0"], "Ipv6Cidrs": [] }
+          ]
+        },
+        "UserData": {
+          "Fn::Join": ["\n", [
+            "#!/bin/bash",
+            "set -eu",
+            "printf '%s\\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'PubkeyAuthentication yes' > /etc/ssh/sshd_config.d/00-wepay.conf",
+            "install -d -m 755 /run/sshd",
+            "sshd -t",
+            "if systemctl is-active --quiet ssh; then systemctl reload ssh; fi",
+            "dev=$(ip -4 route show default | awk 'NR==1 { print $5 }')",
+            "test -n \"$dev\"",
+            "echo \"net.ipv6.conf.$dev.disable_ipv6=1\" > /etc/sysctl.d/90-wepay-ipv4.conf",
+            "sysctl -p /etc/sysctl.d/90-wepay-ipv4.conf"
+          ]]
+        }
+      }
+    },
+    "ProxyIPv4": {
+      "Type": "AWS::Lightsail::StaticIp",
+      "DependsOn": "ProxyServer",
+      "Properties": {
+        "StaticIpName": { "Fn::Sub": "${AWS::StackName}-ip" },
+        "AttachedTo": { "Ref": "AWS::StackName" }
+      }
+    }
+  },
+  "Outputs": {
+    "PublicIPv4": {
+      "Description": "DNS A record and registered wePAY source IP",
+      "Value": { "Fn::GetAtt": ["ProxyIPv4", "IpAddress"] }
+    }
+  }
+}

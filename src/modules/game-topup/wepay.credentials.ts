@@ -10,6 +10,8 @@
  * ใช้ที่: wepay.client.ts (เรียก API), wepay.callback.ts (ตรวจรหัสลับ), game-topup.connection.ts (หลังบ้าน)
  * ห้ามส่งค่าที่ได้จากไฟล์นี้กลับไปหน้าเว็บ
  */
+import { isIP } from 'node:net';
+
 import { requireEnv } from '../../config/env.validation';
 import { db } from '../../database/supabase.service';
 import { decryptSecret } from '../../shared/security/services/crypto.service';
@@ -37,6 +39,25 @@ export type CredentialRow = {
 
 /** ตั้งค่าผ่าน env อยู่ไหม (ถ้าใช่ หลังบ้านแก้ไม่ได้) */
 export const wepayFromEnv = () => Boolean(process.env.WEPAY_USERNAME);
+
+/** ห้ามส่งค่าตั้งผิดชนิดที่อาจมีข้อมูลลับกลับไปในช่อง IP */
+export function registeredIpValue(ip: string | null | undefined) {
+  const value = ip?.trim();
+  return value && isIP(value) ? value : null;
+}
+
+/** ตัวตรวจ VPS อ่านเฉพาะ IP จากแหล่งเดียวกับการ์ด wePAY โดยไม่โหลดรหัสผ่าน */
+export async function registeredWepayIp(): Promise<string | null> {
+  if (wepayFromEnv()) return registeredIpValue(process.env.WEPAY_SERVER_IP);
+  const { data, error } = await db()
+    .from('provider_credentials')
+    .select('server_ip')
+    .eq('provider', 'wepay')
+    .abortSignal(AbortSignal.timeout(3_000))
+    .maybeSingle();
+  if (error) throw error;
+  return registeredIpValue(data?.server_ip);
+}
 
 let cache: { at: number; value: WepayCredentials | null } | undefined;
 /** เรียกหลังบันทึก/ปลดล็อก (และในเทสต์) */
