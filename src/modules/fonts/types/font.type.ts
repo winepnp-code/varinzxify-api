@@ -113,6 +113,8 @@ export interface FontDetail {
   is_bundle: boolean;
   /** แพ็กเกจของสินค้านี้ที่ตรงกับประเภทสิทธิ์ (เรียงตาม rank) */
   licenses: { variant_id: string; tier: FontLicenseTier; sale_price_satang: number; original_price_satang: number | null }[];
+  /** แพ็กเกจส่งอีเมลของฟอนต์แบบเดิม เมื่อไม่มีใบอนุญาตให้เลือก */
+  email_variant_ids: string[];
   /** ฟอนต์ในชุด (หน้าชุดฟอนต์) */
   bundle_fonts: FontCard[];
   /** ชุดที่มีฟอนต์นี้ */

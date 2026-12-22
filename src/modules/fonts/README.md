@@ -7,7 +7,7 @@
 - **ประเภทสิทธิ์** (Personal / Commercial / Freelance / Company / Company & Organization / Webfont) ตั้งกลางครั้งเดียวที่ `/admin/r/font_license_tiers`
 - **ราคาแยกต่อฟอนต์** = แพ็กเกจ (variants) ของสินค้า: "รหัสตัวเลือก" (`code`) ตรงกับ `font_license_tiers.code` → ขายเป็นใบอนุญาตประเภทนั้น
   แพ็กเกจต้องเป็นโหมดส่ง `manual` ไม่จำกัดสต๊อก · หน้า `/admin/fonts/[id]` ตั้งราคาเป็นตารางต่อสิทธิ์ (เอาติ๊กออก = ปิดแพ็กเกจ ไม่ลบ)
-  แพ็กเกจที่ code ไม่ตรงประเภทสิทธิ์ ยังส่งทางอีเมลแบบเดิม (`confirm_font_email_sent`)
+  ถ้าไม่มีใบอนุญาตให้เลือก หน้าฟอนต์จะแสดงแพ็กเกจ `manual` ที่รหัสไม่ตรงกับประเภทสิทธิ์ใดเลย เพื่อให้ซื้อแบบส่งอีเมลได้ (`confirm_font_email_sent`) ประเภทสิทธิ์ที่ปิดไว้จะไม่ถูกนำมาขายทางอีเมล
 - **เครือ** = หมวด `categories.kind = 'font'` (สีวงกลม `color`) · **แท็ก** = `font_details.tags`
 - **ชุดฟอนต์** = สินค้าฟอนต์ที่ `font_details.is_bundle = true` + รายการใน `font_bundle_items` · ซื้อชุด = ได้ใบอนุญาตทุกฟอนต์ในชุด
   - เลือกฟอนต์เดี่ยวในร้าน 1–100 ตัว ห้ามเลือกตัวเอง ชุดอื่น หรือฟอนต์ที่เก็บถาวร นำฟอนต์ออกจากชุดอื่นก่อนเปลี่ยนเป็นชุด
@@ -79,7 +79,7 @@
 | เมธอด | เส้นทาง | สิทธิ์ | หมายเหตุ |
 | --- | --- | --- | --- |
 | GET | `/fonts/home` | สาธารณะ | `{ families, tags, fonts, tiers }` การ์ดทุกฟอนต์ (หน้าเว็บกรอง/ค้นเอง) · ช่องทาง fonts ปิด = 403 |
-| GET | `/fonts/items/:slug` | สาธารณะ | หน้าฟอนต์: `product` (แบบ `/products/:slug`), `licenses` (แพ็กเกจที่ตรงประเภทสิทธิ์), `bundle_fonts`, `in_bundles`, `family_fonts` |
+| GET | `/fonts/items/:slug` | สาธารณะ | ข้อมูลหน้าฟอนต์มี `product` (แบบ `/products/:slug`), `licenses` (แพ็กเกจที่ตรงประเภทสิทธิ์), `email_variant_ids` (แพ็กเกจส่งอีเมล), `bundle_fonts`, `in_bundles`, `family_fonts` |
 | GET | `/fonts/verify/:token` · `/fonts/verify?no=VZF-…` | สาธารณะ (rate จำกัด) | `{ license_no, status: active\|upgraded\|revoked, font_name, tier_name, holder_name, issued_at, revoked_at, upgraded_to }` ไม่มีอีเมล |
 | GET | `/fonts/licenses` | ลูกค้า | คลังฟอนต์ของฉัน (+ออกใบที่ค้าง) |
 | GET | `/fonts/licenses/:id/upgrades` | เจ้าของใบ | `[{ variant_id, tier, upgrade_satang }]` ตัวเลือกอัปเกรด (ใบที่ไม่ active = `[]`) |

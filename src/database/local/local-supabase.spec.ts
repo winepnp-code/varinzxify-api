@@ -153,6 +153,37 @@ describe('Discord Gift and manual font email', () => {
     }
   });
 
+  it('offers legacy email delivery only for manual font packages outside all license tiers', async () => {
+    const db = await localDb();
+    const path = '/admin/settings/channels';
+    const original = (await call('GET', path, adminToken)).body!.data as Record<string, unknown>;
+    await db.query("insert into public.font_license_tiers (code, name, active) values ('paused_test', 'ปิดขาย', false)");
+    const fixture = await db.query<{ id: string; code: string }>(`
+      with font as (
+        insert into public.products (category_id, slug, name, kind, status)
+          select id, 'fixture-email-picker', 'ฟอนต์ทางอีเมล', 'font', 'active' from public.categories where active limit 1 returning id
+      )
+      insert into public.product_variants (product_id, code, name, sale_price_satang, delivery_mode)
+        select font.id, code, code, 3900, 'manual' from font cross join (values ('legacy'), ('paused_test')) v(code)
+        returning id, code`);
+    try {
+      await call('PUT', path, adminToken, { ...original, fonts: true });
+      const detail = async () => (await call('GET', '/fonts/items/fixture-email-picker')).body?.data;
+      const legacy = fixture.rows.find((v) => v.code === 'legacy')!.id;
+      expect(await detail()).toMatchObject({ licenses: [], email_variant_ids: [legacy] });
+      await db.query("update public.product_variants set delivery_mode = 'inventory' where id = $1", [legacy]);
+      expect(await detail()).toMatchObject({ licenses: [], email_variant_ids: [] });
+      await db.query("update public.product_variants set delivery_mode = 'manual' where id = $1", [legacy]);
+      const paused = fixture.rows.find((v) => v.code === 'paused_test')!.id;
+      await db.query("update public.product_variants set code = 'personal' where id = $1", [paused]);
+      expect(await detail()).toMatchObject({ licenses: [{ variant_id: paused }], email_variant_ids: [] });
+    } finally {
+      await call('PUT', path, adminToken, original);
+      await db.query("update public.products set status = 'archived' where slug = 'fixture-email-picker'");
+      await db.query("delete from public.font_license_tiers where code = 'paused_test'");
+    }
+  });
+
   it('confirms a paid font was emailed once and keeps the order email', async () => {
     const db = await localDb();
     const account = await browser().auth.signUp({ email: 'font-email-buyer@test.local', password: 'font-email-fixture' });

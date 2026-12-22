@@ -401,6 +401,14 @@ export const fontService = {
         original_price_satang: v.original_price_satang,
       }))
       .sort((a, b) => a.tier.rank - b.tier.rank);
+    // issue_font_licenses จับคู่ด้วย code แม้ปิดประเภทสิทธิ์แล้ว จึงห้ามนำสิทธิ์ที่ปิดมาขายแบบส่งอีเมล
+    const manual = product.variants.filter((v) => v.delivery_mode === 'manual');
+    let emailVariantIds: string[] = [];
+    if (!licenses.length && manual.length) {
+      const allTiers = unwrap(await db().from('font_license_tiers').select('code')) as { code: string }[];
+      const tierCodes = new Set(allTiers.map((t) => t.code));
+      emailVariantIds = manual.filter((v) => !tierCodes.has(v.code)).map((v) => v.id);
+    }
     const pick = (ids: string[]) => ids.map((id) => byId.get(id)).filter((c): c is FontCard => Boolean(c));
     return {
       product,
@@ -414,6 +422,7 @@ export const fontService = {
       tags: d?.tags ?? [],
       is_bundle: d?.is_bundle ?? false,
       licenses,
+      email_variant_ids: emailVariantIds,
       bundle_fonts: pick((unwrap(bundleRes) as { font_id: string }[]).map((b) => b.font_id)),
       in_bundles: pick((unwrap(inRes) as { bundle_id: string }[]).map((b) => b.bundle_id)),
       family_fonts: me?.family
