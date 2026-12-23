@@ -19,9 +19,10 @@ const customer: Actor = {
 };
 const admin: Actor = { ...customer, permissions: new Set(['payments.manage']) };
 
+// สร้าง PGlite และรัน migrations ทั้งหมด ให้เวลาเฉพาะขั้นเตรียมฐานเหมือนชุดทดสอบบัญชี
 beforeAll(async () => {
   await useMemoryDb();
-});
+}, 30_000);
 
 it('keeps the storefront usable without seeding payment channels or overwriting saved settings', async () => {
   const db = await localDb();
