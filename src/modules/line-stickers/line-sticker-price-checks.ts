@@ -37,6 +37,22 @@ export async function queuedStickerCoins(codes: string[], observed: Map<string, 
   return current;
 }
 
+/**
+ * จำจำนวนเหรียญของชุดที่ลูกค้าเปิดดูแล้ว (ตรวจผ่าน Nethinat สำเร็จ) ← line-stickers.service.ts quote
+ *   เขียนลงตารางเดียวกับคิวตรวจราคา → หน้ารวมแสดงราคาชุดนั้นได้เลย (queuedStickerCoins อายุ 1 ชม.)
+ *   แล้วงานเบื้องหลัง (runLineStickerPriceChecks) ตรวจซ้ำเมื่อครบ next_at ให้ราคาไม่หาย
+ *   ใช้กับสติกเกอร์/ธีมเท่านั้น · ก่อนหักเงินยังตรวจเหรียญใหม่ทุกครั้ง (placeOrder) ค่าที่จำจึงใช้แสดงผลอย่างเดียว
+ *   บันทึกไม่สำเร็จไม่ทำให้การเช็กราคาของลูกค้าล้ม (ผู้เรียก .catch)
+ */
+export async function rememberCheckedCoins(product_code: string, coins: number, name?: string) {
+  const now = Date.now();
+  const { error } = await db().from('line_sticker_price_checks').upsert({
+    product_code, coins, ...(name ? { name: name.slice(0, 120) } : {}), status: 'confirmed', reason: null, lease: null,
+    checked_at: new Date(now).toISOString(), next_at: new Date(now + 55 * 60_000).toISOString(),
+  }, { onConflict: 'product_code' });
+  if (error) throw error;
+}
+
 async function verifyPriceCheck({ product_code, lease }: CheckJob) {
   let coins: number | null = null;
   let name: string | undefined;

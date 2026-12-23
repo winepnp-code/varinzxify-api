@@ -12,7 +12,7 @@ import { settingsService } from '../settings/settings.service';
 
 import { lineChecksAtDelivery, lineGiftProductCode, lineGiftShop, lineStickerProductCode, lineThemeProductCode } from './line-product';
 import { queueLineCheckoutFailure } from './line-order-alerts';
-import { PRICE_CHECK_FIELDS, queuedStickerCoins, runLineStickerPriceChecks, runSingleLinePriceCheck, type PriceCheck } from './line-sticker-price-checks';
+import { PRICE_CHECK_FIELDS, queuedStickerCoins, rememberCheckedCoins, runLineStickerPriceChecks, runSingleLinePriceCheck, type PriceCheck } from './line-sticker-price-checks';
 import { checkedLineRecipient, encryptLineDelivery, lineRecipientCapabilities, presentMessage, verifyLineRecipient } from './line-recipient';
 import { queueNethinatBalanceAlert, readNethinatBalance, syncNethinatRates } from './nethinat.connection';
 import { browseNethinatExtra, browseNethinatStickers, browseNethinatThemes, extraLineId, lineStickerCode, lookupNethinatExtra, lookupNethinatSticker, lookupNethinatTheme, type ExtraLineKind, type PublicLineSticker } from './nethinat.catalog';
@@ -459,6 +459,11 @@ export const lineStickers = {
       throw errors.conflict('line_sticker_price_changed', 'จำนวนเหรียญของชุดนี้เปลี่ยน ร้านกำลังตรวจสอบราคา');
     }
     const coins = pricedProduct.coins;
+    // จำเหรียญของชุดที่เปิดแล้ว → หน้ารวมขึ้นราคาชุดนี้ได้เลย (สติกเกอร์/ธีม ไม่รวมอิโมจิ/เมโลดี้) ← line-sticker-price-checks.ts
+    if (!lineChecksAtDelivery(code)) {
+      await rememberCheckedCoins(code, coins, 'name' in pricedProduct ? pricedProduct.name : undefined)
+        .catch(() => logger.warn('line_sticker.remember_coins_failed'));
+    }
     const reseller = actor?.roles.includes('reseller') ?? false;
     let pricing = ratePrice(await stickerRate(coins), reseller);
     if (pricing.price_status === 'awaiting_cost') {
