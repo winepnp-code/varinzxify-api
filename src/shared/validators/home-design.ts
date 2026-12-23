@@ -45,6 +45,8 @@ export const homeDesignSchema = z.discriminatedUnion('template', [
     card: z.enum(['standard', 'compact', 'cover', 'purchase']).optional(),
     // จำนวนสินค้าต่อหมวด และแถบสมัครสมาชิก (ใช้กับเทมเพลต market)
     items: z.number().int().min(6).max(24).optional(),
+    // จำนวนการ์ดแถว "ดีลพิเศษวันนี้" หน้าแรก (ทุกเทมเพลต) · ไม่ตั้ง = ร้านแน่น 10 / อื่นๆ 5 ← home/store-showcase.tsx
+    deals: z.number().int().min(1).max(20).optional(),
     signup_image_path: signupImage.nullable().optional(),
     signup_title: z.string().trim().max(60).optional(),
     signup_text: z.string().trim().max(120).optional(),

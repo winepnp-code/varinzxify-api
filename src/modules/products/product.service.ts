@@ -82,8 +82,8 @@ export const productService = {
           clearanceShelf(),
           productRepository.flashSaleEndsAt(),
         ]);
-      // ร้านแน่นแสดงได้ 10 ใบ (home/store-showcase.tsx row) → ส่งเผื่อ 12 ให้หน้าเว็บกรองช่องทางที่ปิด
-      const specialOffers = onSale.items.slice(0, 12);
+      // แอดมินตั้งจำนวนการ์ดดีลได้ 1–20 (home_design.deals) → ส่ง 24 เผื่อหน้าเว็บกรองช่องทางที่ปิด
+      const specialOffers = onSale.items.slice(0, 24);
       // เวลาจบดีลจริงต่อสินค้า (จากโปรโมชันที่ผูกแพ็กเกจ) → นับถอยหลังบนการ์ดดีล
       const dealEndsAt = await productRepository.dealEndsByProduct(specialOffers.map((p) => p.id));
       return {
