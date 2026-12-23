@@ -94,6 +94,8 @@ export interface FontHome {
   tiers: FontLicenseTier[];
   /** โปรที่เปิดอยู่ตอนนี้ */
   deals: FontDeal[];
+  /** เวลาจบ Flash Sale ของร้าน (ตัวเดียวกับหน้าแรก) → นับถอยหลังหัวข้อ "ดีลพิเศษ" · ไม่มี = null */
+  flash_sale_ends_at: string | null;
   /** แบนเนอร์โปร (สไลด์บนสุด) */
   banners: FontBanner[];
 }
@@ -123,6 +125,8 @@ export interface FontDetail {
   family_fonts: FontCard[];
   /** โปรที่ใช้กับฟอนต์นี้ได้ (ฟอนต์เดี่ยวที่มีแพ็กเกจสิทธิ์ตรงกับโปร) */
   deals: FontDeal[];
+  /** เวลาจบ Flash Sale ของร้าน → นับถอยหลังหัวข้อ "ฟอนต์นี้ร่วมโปร" · ไม่มี = null */
+  flash_sale_ends_at: string | null;
 }
 
 export type FontLicenseStatus = 'active' | 'upgraded' | 'revoked';
