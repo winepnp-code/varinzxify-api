@@ -184,6 +184,80 @@ describe('Discord Gift and manual font email', () => {
     }
   });
 
+  it('stops selling a disabled font tier even if the item is already in a cart', async () => {
+    const db = await localDb();
+    const email = 'tier-buyer@test.local';
+    const account = await browser().auth.signUp({ email, password: 'tier-buyer-fixture' });
+    const token = account.data.session!.access_token;
+    const user = account.data.user!.id;
+    const code = 'tier_fixture';
+    await db.query('update public.profiles set balance_satang = 5000 where id = $1', [user]);
+    const tier = (await db.query<{ id: string }>(
+      "insert into public.font_license_tiers (code, name) values ($1, 'สิทธิ์ทดสอบ') returning id", [code],
+    )).rows[0]!;
+    const variants = await db.query<{ id: string; code: string }>(`
+      with font as (
+        insert into public.products (category_id, slug, name, kind, status)
+          select id, 'fixture-tier', 'Tier Fixture', 'font', 'active' from public.categories where active limit 1 returning id
+      )
+      insert into public.product_variants (product_id, code, name, sale_price_satang, delivery_mode)
+        select font.id, v.code, v.code, v.price, 'manual' from font
+        cross join (values ($1, 2900), ('commercial', 3900)) v(code, price)
+        returning id, code`, [code]);
+    const variant = variants.rows.find((v) => v.code === code)!.id;
+    await db.query("insert into public.font_banners (title, product_slug, tier_code) values ('Tier banner', 'fixture-tier', $1)", [code]);
+    await db.query("insert into public.font_deals (title, qty, tier_code, discount_percent) values ('Tier deal', 2, $1, 10)", [code]);
+    const path = '/admin/settings/channels';
+    const channels = (await call('GET', path, adminToken)).body!.data as Record<string, unknown>;
+    const tierPath = '/admin/r/font_license_tiers';
+    const toggle = async (active: boolean) => {
+      const res = await call('PATCH', `${tierPath}/${tier.id}/toggle`, adminToken, { field: 'active', value: active });
+      expect(res.status).toBe(200);
+    };
+    try {
+      await call('PUT', path, adminToken, { ...channels, fonts: true });
+      expect((await call('POST', '/cart', token, { variant_id: variant })).status).toBeLessThan(300);
+      await toggle(false);
+      // ปิดสิทธิ์กลางโดยไม่เปลี่ยนสวิตช์ของแพ็กเกจที่ฟอนต์แต่ละตัวตั้งไว้
+      const cart = await call('GET', '/cart', token);
+      expect(cart.body!.data).toMatchObject({ count: 0, subtotal_satang: 0, lines: [{ variant: { active: false } }] });
+      const [line] = (cart.body!.data as { lines: { id: string }[] }).lines;
+      expect((await call('PATCH', '/cart', token, { item_id: line!.id, quantity: 2 })).status).toBe(409);
+      const detail = await call('GET', '/products/fixture-tier');
+      expect(detail.body!.data).toMatchObject({ variants: [{ code: 'commercial' }] });
+      const list = await call('GET', '/products?kind=font&q=Tier%20Fixture');
+      expect(list.body!.data).toMatchObject([{ from_price_satang: 3900 }]);
+      const home = async () => (await call('GET', '/fonts/home')).body!.data as { deals: unknown[]; banners: unknown[] };
+      const closed = await home();
+      expect(closed.banners).not.toContainEqual(expect.objectContaining({ title: 'Tier banner' }));
+      expect(closed.deals).not.toContainEqual(expect.objectContaining({ tier_code: code }));
+      const order = await call('POST', '/orders', token, {
+        payment_method: 'wallet', email, accept_terms: true, idempotency_key: crypto.randomUUID(),
+      });
+      expect(order.body?.error?.code).toBe('variant_unavailable');
+      expect(order.status).toBe(409);
+      expect((await call('POST', '/cart', token, { variant_id: variant })).status).toBe(409);
+      // ตรวจซ้ำในธุรกรรมจริง หากสวิตช์เปลี่ยนหลัง API ตรวจตะกร้าไปแล้ว
+      await expect(db.query(
+        "select public.place_order($1, $2, $3::jsonb, 'wallet')",
+        [user, email, JSON.stringify([{ variant_id: variant, quantity: 1 }])],
+      )).rejects.toThrow('variant_unavailable');
+      expect((await db.query('select id from public.orders where user_id = $1', [user])).rows).toHaveLength(0);
+      expect((await db.query('select balance_satang from public.profiles where id = $1', [user])).rows[0]).toEqual({ balance_satang: 5000 });
+      await toggle(true);
+      const reopened = await home();
+      expect(reopened.banners).toContainEqual(expect.objectContaining({ title: 'Tier banner', price_satang: 2900 }));
+      expect(reopened.deals).toContainEqual(expect.objectContaining({ tier_code: code }));
+      expect((await call('GET', '/cart', token)).body!.data).toMatchObject({ count: 1, subtotal_satang: 2900 });
+    } finally {
+      await call('PUT', path, adminToken, channels);
+      await db.query('delete from public.font_deals where tier_code = $1', [code]);
+      await db.query('delete from public.font_banners where tier_code = $1', [code]);
+      await db.query("update public.products set status = 'archived' where slug = 'fixture-tier'");
+      await db.query('delete from public.font_license_tiers where code = $1', [code]);
+    }
+  });
+
   it('confirms a paid font was emailed once and keeps the order email', async () => {
     const db = await localDb();
     const account = await browser().auth.signUp({ email: 'font-email-buyer@test.local', password: 'font-email-fixture' });

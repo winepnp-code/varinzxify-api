@@ -1,5 +1,6 @@
 import { errors, unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
+import { disabledFontTiers } from '../fonts/font-availability';
 
 import {
   applyClearance,
@@ -100,19 +101,21 @@ export const cartService = {
     const { data: variant } = await db()
       .from('product_variants')
       .select(
-        'id, active, delivery_mode, delivery_template, provider_sku, provider_requires_server, product:products(requires_uid, status)',
+        'id, code, active, delivery_mode, delivery_template, provider_sku, provider_requires_server, product:products(kind, requires_uid, status)',
       )
       .eq('id', data.variant_id)
       .maybeSingle();
     const v = variant as {
+      code: string;
       active: boolean;
       delivery_mode: string;
       delivery_template: unknown;
       provider_sku: string | null;
       provider_requires_server: boolean;
-      product: { requires_uid: boolean; status: string };
+      product: { kind: string; requires_uid: boolean; status: string };
     } | null;
-    if (!v || !v.active || v.product.status !== 'active')
+    if (!v || !v.active || v.product.status !== 'active' ||
+        (v.product.kind === 'font' && (await disabledFontTiers()).has(v.code)))
       throw errors.conflict('variant_unavailable', 'แพ็กเกจนี้ปิดขายแล้ว');
     const game = v.delivery_mode === 'provider';
     if ((game || v.delivery_template) && !('userId' in owner))
@@ -168,6 +171,8 @@ export const cartService = {
       const item = (await cartRepository.lines(cartId)).find(
         (line) => line.id === data.item_id,
       );
+      if (item && !item.variant.active && data.quantity > item.quantity)
+        throw errors.conflict('variant_unavailable', 'แพ็กเกจนี้ปิดขายแล้ว');
       if (item?.font_upgrade_from)
         throw errors.badRequest('อัปเกรดใบอนุญาตได้ครั้งละ 1 ใบ');
       if (item?.variant.delivery_mode === 'provider')

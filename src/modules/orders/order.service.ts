@@ -59,6 +59,9 @@ export const orderService = {
     const cart = await cartService.get(owner);
     if (!cart.lines.length)
       throw errors.unprocessable('cart_empty', 'ตะกร้าว่าง');
+    // สิทธิ์กลางอาจปิดหลังใส่ตะกร้า แม้แพ็กเกจรายฟอนต์ยังเปิดอยู่
+    if (cart.lines.some((line) => line.variant.product.kind === 'font' && !line.variant.active))
+      throw errors.conflict('variant_unavailable', 'มีแพ็กเกจฟอนต์ที่ปิดขายแล้วในตะกร้า');
 
     // แพ็กเกจเติมเกม: บอก place_order ว่าขายจริง (provider_live) หรือทดสอบ (provider_test)
     const flags = await gameFlags(cart.lines.map((l) => l.variant.id));

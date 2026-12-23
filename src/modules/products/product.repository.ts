@@ -1,6 +1,7 @@
 import { rangeOf, unwrap } from '../../common/http/http';
 import type { ProductVariant, SaleType } from '../../database';
 import { db } from '../../database/supabase.service';
+import { disabledFontTiers } from '../fonts/font-availability';
 import { providerSellable } from '../game-topup/game-topup.rules';
 
 import { categoryService } from '../categories/category.service';
@@ -17,7 +18,7 @@ import type {
 const LIST_COLUMNS = `id, slug, name, short_description, icon, kind, status, rating_avg, rating_count, sold_count, is_featured, created_at,
   category:categories(slug, name, icon),
   images:product_images(storage_path, alt, width, height, sort),
-  variants:product_variants(id, sale_price_satang, original_price_satang, active, sale_type, delivery_mode, stock_counter)`;
+  variants:product_variants(id, code, sale_price_satang, original_price_satang, active, sale_type, delivery_mode, stock_counter)`;
 
 type Row = Omit<
   ProductListItem,
@@ -26,6 +27,7 @@ type Row = Omit<
   images: (ProductImage & { sort: number })[];
   variants: {
     id: string;
+    code: string;
     sale_price_satang: number;
     original_price_satang: number | null;
     active: boolean;
@@ -37,8 +39,14 @@ type Row = Omit<
 
 type Clearance = Awaited<ReturnType<typeof storefrontClearance>>;
 
+/** ใช้กติกาเดียวกันทั้งการ์ดร้านทั่วไปและ /fonts โดยอ่านสวิตช์สิทธิ์ครั้งเดียวต่อรายการสินค้า */
+async function toListItems(rows: Row[], cl: Clearance) {
+  const disabled = rows.some((row) => row.kind === 'font') ? await disabledFontTiers() : null;
+  return rows.map((row) => toListItem(row, cl, row.kind === 'font' ? disabled : null));
+}
+
 /** แถวจากฐานข้อมูล → การ์ดสินค้า (ราคาเริ่มต้นใช้ราคาหลังลดค้างสต๊อกแล้ว ← clearance.ts) */
-function toListItem(row: Row, cl: Clearance): ProductListItem {
+function toListItem(row: Row, cl: Clearance, disabled: Set<string> | null): ProductListItem {
   const {
     images,
     variants,
@@ -48,7 +56,7 @@ function toListItem(row: Row, cl: Clearance): ProductListItem {
     cat?: unknown;
   };
   const active = variants
-    .filter((v) => v.active)
+    .filter((v) => v.active && !disabled?.has(v.code))
     .map((v) => applyClearance(v, cl.live, cl.category))
     .sort((a, b) => a.sale_price_satang - b.sale_price_satang);
   const cheapest = active[0];
@@ -188,9 +196,7 @@ export const productRepository = {
       storefrontClearance(),
     ]);
     if (error) throw error;
-    let items = ((data ?? []) as unknown as Row[]).map((r) =>
-      toListItem(r, cl),
-    );
+    let items = await toListItems((data ?? []) as unknown as Row[], cl);
     if (query.onSale)
       items = items.filter(
         (i) =>
@@ -225,9 +231,7 @@ export const productRepository = {
       storefrontClearance(),
     ]);
     if (error) throw error;
-    const items = ((data ?? []) as unknown as Row[]).map((r) =>
-      toListItem(r, cl),
-    );
+    const items = await toListItems((data ?? []) as unknown as Row[], cl);
     return items.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
   },
 
@@ -271,9 +275,10 @@ export const productRepository = {
     for (const v of row.variants)
       if (v.delivery_mode === 'provider')
         sellable.set(v.id, await providerSellable(v.provider_sku));
-    const [{ data: stock }, cl] = await Promise.all([
+    const [{ data: stock }, cl, disabled] = await Promise.all([
       db().rpc('public_variant_stock', { p_product: row.id }),
       storefrontClearance(),
+      row.kind === 'font' ? disabledFontTiers() : null,
     ]);
     const available = new Map(
       ((stock ?? []) as { variant_id: string; available: number | null }[]).map(
@@ -287,7 +292,7 @@ export const productRepository = {
         .sort((a, b) => a.sort - b.sort)
         .map(({ sort: _s, ...img }) => img),
       variants: row.variants
-        .filter((v) => v.active)
+        .filter((v) => v.active && !disabled?.has(v.code))
         .sort((a, b) => a.sort - b.sort)
         // ราคาลดของค้างสต๊อก (ถ้ามี) ← clearance.ts
         .map(({ delivery_template, provider_sku, ...v }) => ({

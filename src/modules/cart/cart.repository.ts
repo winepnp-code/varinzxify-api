@@ -1,6 +1,7 @@
 import { unwrap } from '../../common/http/http';
 import { db } from '../../database/supabase.service';
 import { sha256 } from '../../shared/security/services/crypto.service';
+import { disabledFontTiers } from '../fonts/font-availability';
 
 import type { CartLine, CartOwner } from './types/cart.type';
 
@@ -41,13 +42,19 @@ export const cartRepository = {
         .from('cart_items')
         .select(
           `id, quantity, player_uid, player_server, font_upgrade_from,
-          variant:product_variants(id, name, sale_price_satang, original_price_satang, duration_days, active, delivery_mode,
+          variant:product_variants(id, code, name, sale_price_satang, original_price_satang, duration_days, active, delivery_mode,
             product:products(slug, name, kind, requires_uid, status, images:product_images(storage_path, sort)))`,
         )
         .eq('cart_id', cartId)
         .order('added_at'),
     );
-    return rows as unknown as CartLine[];
+    // ยังเก็บบรรทัดเดิมให้ลูกค้าเอาออกได้ แต่ไม่นับยอดหากร้านเพิ่งปิดประเภทสิทธิ์
+    const lines = rows as unknown as (CartLine & { variant: { code: string } })[];
+    const disabled = lines.some((line) => line.variant.product.kind === 'font') ? await disabledFontTiers() : null;
+    return lines.map(({ variant: { code, ...variant }, ...line }) => {
+      if (variant.product.kind === 'font' && disabled?.has(code)) variant.active = false;
+      return { ...line, variant };
+    });
   },
 
   async upsertLine(

@@ -213,16 +213,18 @@ async function activeBanners(cards: FontCard[], tiers: FontLicenseTier[]): Promi
     const own = variants.filter((v) => v.product_id === card.id && tierOf.has(v.code));
     const recommended = own.find((v) => tierOf.get(v.code)?.recommended);
     const cheapest = [...own].sort((a, b) => a.sale_price_satang - b.sale_price_satang)[0];
-    const v = (r.tier_code ? priceOf(card.id, r.tier_code) : null) ?? recommended ?? cheapest ?? null;
+    // แบนเนอร์ระบุสิทธิ์ไว้ชัดเจน ต้องไม่โฆษณาสิทธิ์ที่ปิดหรือเอาราคาสิทธิ์อื่นมาแทน
+    const v = r.tier_code ? own.find((item) => item.code === r.tier_code) : recommended ?? cheapest;
+    if (!v) continue;
     const inside = membersOf.get(card.id) ?? [];
-    let original: number | null = v?.original_price_satang ?? null;
-    if (v && card.is_bundle && inside.length) {
+    let original = v.original_price_satang;
+    if (card.is_bundle && inside.length) {
       // ราคาเต็ม = ซื้อแยกทีละตัว (ฟอนต์ที่ไม่มีสิทธิ์นี้ไม่นับ)
       const sum = inside.reduce((s, id) => s + (priceOf(id, v.code)?.sale_price_satang ?? 0), 0);
       if (sum > 0) original = sum;
     }
-    const price = v?.sale_price_satang ?? null;
-    if (price === null || original === null || original <= price) original = null;
+    const price = v.sale_price_satang;
+    if (original !== null && original <= price) original = null;
     const firstPreview = inside.map((id) => byId.get(id)?.preview_path).find(Boolean) ?? null;
     out.push({
       id: r.id,
@@ -235,10 +237,10 @@ async function activeBanners(cards: FontCard[], tiers: FontLicenseTier[]): Promi
       ends_at: r.ends_at,
       font: { slug: card.slug, name: card.name, is_bundle: card.is_bundle, bundle_count: card.bundle_count },
       preview_path: card.preview_path ?? firstPreview,
-      tier_name: v ? (tierOf.get(v.code)?.name ?? null) : null,
+      tier_name: tierOf.get(v.code)?.name ?? null,
       price_satang: price,
       original_satang: original,
-      saving_satang: original !== null && price !== null ? original - price : 0,
+      saving_satang: original !== null ? original - price : 0,
     });
   }
   return out;
@@ -366,7 +368,7 @@ export const fontService = {
       tags,
       fonts: cards,
       tiers,
-      deals,
+      deals: deals.filter((deal) => tiers.some((tier) => tier.code === deal.tier_code)),
       banners,
     };
   },
