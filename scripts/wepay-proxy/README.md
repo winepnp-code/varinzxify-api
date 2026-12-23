@@ -34,6 +34,32 @@ $ip
 - ตั้ง DNS ชนิด A ของ `proxy.vizmi.xyz` เป็น IP นี้ ใช้ **DNS only** ไม่เพิ่ม AAAA ไม่เปลี่ยนระเบียนหน้าร้าน ตรวจด้วย `Resolve-DnsName proxy.vizmi.xyz -Type A`
 - ตรวจ fingerprint ของเครื่องก่อนยอมรับ SSH ครั้งแรก ถ้า IP ผู้ดูแลเปลี่ยน ให้อัปเดต `AdminIPv4` ใน stack จากบัญชี AWS
 
+### ทางเลือก: Oracle Cloud Always Free (ไม่มีค่าเครื่อง)
+
+ใช้แทน Lightsail ได้ สคริปต์ `setup-squid.sh` ตัวเดิมใช้ได้เลย แต่ต้องทำ 4 ข้อนี้ให้ครบก่อนรัน ข้อไหนขาด สคริปต์จะหยุดหรือขอใบรับรองไม่ผ่าน
+
+1. **สมัครเลือก Home Region = Singapore** เลือกแล้วเปลี่ยนไม่ได้ ต้องใช้บัตรเครดิตยืนยันตัวตน แต่ไม่ถูกตัดเงินถ้าใช้เฉพาะของฟรี
+2. **สร้างเครื่อง** (Compute → Instances → Create)
+   - Image: **Canonical Ubuntu 24.04**
+   - Shape: `VM.Standard.E2.1.Micro` หรือ `VM.Standard.A1.Flex` 1 OCPU / 6 GB ทั้งสองแบบอยู่ใน Always Free
+   - Networking: เลือก public subnet และ Assign public IPv4 **ห้ามเปิด IPv6** เพราะสคริปต์จะหยุด
+   - SSH keys: เลือก Save private key เก็บไฟล์ไว้ในเครื่องผู้ดูแลเท่านั้น
+3. **ใช้ Reserved public IP** ไปที่ Instance → Attached VNICs → IPv4 Addresses → Edit แล้วเปลี่ยนจาก Ephemeral เป็น Reserved ถ้าใช้ IP ชั่วคราว IP จะเปลี่ยนเมื่อหยุดเครื่อง และ wePAY จะตอบ 20005
+4. **เปิดพอร์ต 2 ชั้น** Oracle มีทั้งไฟร์วอลล์ระดับเครือข่ายและ iptables ในเครื่อง
+   - Security List ของ VCN:
+     - เพิ่ม Ingress TCP 80 และ 443 จาก `0.0.0.0/0`
+     - จำกัด TCP 22 ให้เปิดเฉพาะ `IP ผู้ดูแล/32`
+     - ไม่เปิด 3128
+   - iptables ในเครื่อง: image Ubuntu ของ Oracle ปิดทุกพอร์ตยกเว้น 22 ให้รันหลัง SSH เข้าไปแล้วและก่อนรันสคริปต์
+
+```bash
+sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
+sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
+sudo netfilter-persistent save
+```
+
+ตั้ง DNS `proxy.vizmi.xyz` ให้ชี้ไปที่ Reserved IP แบบ DNS only เหมือนหัวข้อด้านบน แล้วทำต่อที่ข้อ 2 โดยใช้ไฟล์ private key ของ Oracle แทน `$keyFile` และใช้ Reserved IP แทน `$ip` ข้ามขั้น `cloud-init status --wait` ได้ ถ้าเครื่องเปิดมาครบแล้ว
+
 ## 2. ติดตั้งและตรวจเครื่อง
 
 ใช้เฉพาะ VPS ใหม่สำหรับงานนี้ สคริปต์จัดการค่าของ Squid และ HAProxy ทั้งชุด ตรวจ DNS และ IPv4 ก่อนขอใบรับรอง Let's Encrypt การรันสคริปต์ถือเป็นการยอมรับเงื่อนไขของ Let's Encrypt โดยผู้ติดตั้ง
