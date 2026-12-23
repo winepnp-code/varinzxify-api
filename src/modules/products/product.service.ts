@@ -15,6 +15,21 @@ import { productRepository } from './product.repository';
 const TTL = 60;
 
 /**
+ * สินค้าลดราคาทุกชนิดในร้าน (แอป/เกม/ฟอนต์ ...) → แถว "ดีลพิเศษวันนี้" หน้าแรก (homeShelves)
+ *   ราคาลดคิดหลังดึงรายการ (product.repository.ts list onSale) → ไล่ดูทุกหน้า ไม่ใช่แค่ 24 ตัวแรก
+ *   จำกัด 10 หน้า (600 สินค้า) กันร้านใหญ่ช้า · ผลถูกแคชพร้อม homeShelves
+ */
+async function allOnSale() {
+  const items: Awaited<ReturnType<typeof productRepository.list>>['items'] = [];
+  for (let page = 1; page <= 10; page++) {
+    const res = await productRepository.list(productListQuery.parse({ onSale: true, page, pageSize: 60 }));
+    items.push(...res.items);
+    if (page * 60 >= res.total) break;
+  }
+  return { items };
+}
+
+/**
  * Section "ของพร้อมส่ง จัดเต็ม": สินค้าที่ค้างสต๊อกมากสุดขึ้นก่อน (นับรวมทุกแพ็กเกจ)
  * ข้อมูล ← clearance.ts ← ฐานข้อมูล clearance_list() · ปิดระบบในหลังบ้าน = ว่าง (Section ซ่อนเอง)
  */
@@ -63,13 +78,12 @@ export const productService = {
           productRepository.list(
             productListQuery.parse({ sort: 'newest', pageSize: 8 }),
           ),
-          productRepository.list(
-            productListQuery.parse({ onSale: true, pageSize: 24 }),
-          ),
+          allOnSale(),
           clearanceShelf(),
           productRepository.flashSaleEndsAt(),
         ]);
-      const specialOffers = onSale.items.slice(0, 8);
+      // ร้านแน่นแสดงได้ 10 ใบ (home/store-showcase.tsx row) → ส่งเผื่อ 12 ให้หน้าเว็บกรองช่องทางที่ปิด
+      const specialOffers = onSale.items.slice(0, 12);
       // เวลาจบดีลจริงต่อสินค้า (จากโปรโมชันที่ผูกแพ็กเกจ) → นับถอยหลังบนการ์ดดีล
       const dealEndsAt = await productRepository.dealEndsByProduct(specialOffers.map((p) => p.id));
       return {
