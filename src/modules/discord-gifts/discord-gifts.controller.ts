@@ -5,7 +5,7 @@ import { listDiscordGifts, syncDiscordGiftCatalog } from './discord-gift-catalog
 import { discordGifts } from './discord-gifts';
 
 const r = routes();
-r.get('/discord-gifts', async (c) => listDiscordGifts(c.query), { rate: 'api' });
+r.get('/discord-gifts', async (c) => listDiscordGifts(await c.actor(), c.query), { rate: 'api' });
 r.post('/discord-gifts/orders', async (c) => discordGifts.buy(await c.actor(), await c.body()), { rate: 'checkout', status: 201 });
 r.get('/discord-gifts/orders/:id', async (c) => discordGifts.order(await c.actor(), c.param('id')));
 r.get('/admin/discord-gifts', async (c) => discordGiftAdmin.overview(await c.actor(), c.query));

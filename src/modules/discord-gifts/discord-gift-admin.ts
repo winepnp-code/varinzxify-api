@@ -20,7 +20,8 @@ const connectionInput = z.object({
   enabled: z.boolean().optional(),
 });
 const tiersInput = z.object({ tiers: z.array(z.object({
-  scope: z.enum(['single', 'bundle']), reference_satang: money, sale_satang: money.nullable(), active: z.boolean(),
+  scope: z.enum(['single', 'bundle']), reference_satang: money, sale_satang: money.nullable(),
+  reseller_satang: money.nullable(), active: z.boolean(),
 })).min(1).max(100) });
 // tier = ใช้ราคาตามระดับ · own = ราคาเฉพาะชิ้นนี้ · hidden = ไม่ขายชิ้นนี้
 const productInput = z.object({ sku: z.string().regex(/^\d{1,24}$/), mode: z.enum(['tier', 'own', 'hidden']), sale_satang: money.optional() });
@@ -31,10 +32,11 @@ const adminQuery = z.object({
 });
 
 type Tier = { scope: 'single' | 'bundle'; reference_satang: number; cost_satang: number; retail_satang: number | null;
-  items: number; auto_satang: number; sale_satang: number | null; active: boolean };
+  items: number; auto_satang: number; sale_satang: number | null;
+  auto_reseller_satang: number; reseller_satang: number | null; active: boolean };
 type AdminProduct = { sku: string; kind: DiscordKind; name: string; category: string | null; image_url: string | null;
   reference_satang: number | null; cost_satang: number; sale_satang: number | null; active: boolean; hidden: boolean; listed: boolean;
-  price_satang: number | null };
+  price_satang: number | null; reseller_satang: number | null };
 type QueueRow = Pick<Job, 'order_id' | 'sku' | 'status' | 'reason' | 'attempts' | 'created_at'>;
 
 function requireOwner(actor: Actor | null) {
@@ -57,7 +59,7 @@ export const discordGiftAdmin = {
     requirePermission(actor, 'settings.manage');
     const { q, kind, page } = adminQuery.parse(input);
     let query = db().from('discord_gift_shop')
-      .select('sku,kind,name,category,image_url,reference_satang,cost_satang,sale_satang,active,hidden,listed,price_satang', { count: 'exact' });
+      .select('sku,kind,name,category,image_url,reference_satang,cost_satang,sale_satang,active,hidden,listed,price_satang,reseller_satang', { count: 'exact' });
     if (kind) query = query.eq('kind', kind);
     const filter = searchFilter(q);
     if (filter) query = query.or(filter);
@@ -103,7 +105,7 @@ export const discordGiftAdmin = {
     return { enabled: await discordGiftEnabled() };
   },
 
-  /** ราคาขายตามระดับราคา Discord — sale_satang ว่าง = ราคาอัตโนมัติตามทุน · ตั้งเองต่ำกว่าทุนไม่ได้ */
+  /** ราคาขายตามระดับราคา Discord — ช่องว่าง = ราคาอัตโนมัติตามทุน · ปลีก/ส่งต่ำกว่าทุนไม่ได้ และราคาส่งต้องไม่เกินราคาปลีก */
   async saveTiers(actor: Actor | null, input: unknown) {
     requirePermission(actor, 'settings.manage');
     const { tiers } = tiersInput.parse(input);
@@ -113,6 +115,10 @@ export const discordGiftAdmin = {
       if (!current) throw errors.notFound('ระดับราคานี้');
       if (tier.active && tier.sale_satang !== null && tier.sale_satang < current.cost_satang) {
         throw errors.badRequest(`ระดับ ${tier.reference_satang / 100} บาท ต้องตั้งราคาขายไม่ต่ำกว่าทุน ${current.cost_satang / 100} บาท`);
+      }
+      if (tier.active && tier.reseller_satang !== null
+        && (tier.reseller_satang < current.cost_satang || tier.reseller_satang > (tier.sale_satang ?? current.auto_satang))) {
+        throw errors.badRequest(`ระดับ ${tier.reference_satang / 100} บาท ราคาส่งต้องไม่ต่ำกว่าทุนและไม่เกินราคาปลีก`);
       }
     }
     const now = new Date().toISOString();

@@ -206,27 +206,49 @@ describe('Discord Gift and manual font email', () => {
       // ซิงก์แล้วได้ราคาปลีกอัตโนมัติทันที · Nitro ถูกตัดออก
       expect((await call('POST', '/admin/discord-gifts/sync', adminToken)).body?.data).toEqual({ updated: 3 });
       const price = async (sku: string) => (await shop()).products.find((p) => p.sku === sku)?.price_satang;
-      expect([await price(cat.skuId), await price(bundle.skuId)]).toEqual([10900, 17400]); // ราคาแนะนำ (กำไร 44 บาท)
-      // ราคาส่งเปลี่ยน → ราคาปลีกตาม · ราคาแนะนำเท่าทุน = ทุน + 15% (อย่างน้อย 39) ลงท้าย 9
+      expect([await price(cat.skuId), await price(bundle.skuId)]).toEqual([8900, 15900]);
+      // ราคาส่งเปลี่ยน → ราคาปลีกตาม · ทุน + 15% (อย่างน้อย 24) ลงท้าย 9 ไม่เกินราคาแนะนำที่ยังมีกำไร
       const wholesale = async (cost: number, retail: number) => {
         items = [cat, plate, { ...bundle, resellerPriceThb: cost, retailPriceThb: retail }, nitro];
         await call('POST', '/admin/discord-gifts/sync', adminToken);
         return price(bundle.skuId);
       };
       expect([await wholesale(130, 130), await wholesale(135, 135), await wholesale(320, 320), await wholesale(380, 420)])
-        .toEqual([16900, 17900, 36900, 42000]);
+        .toEqual([15900, 15900, 36900, 42000]);
       await wholesale(130, 174);
       // ปิดขายระดับนั้น / เปิดกลับเป็นอัตโนมัติ (sale_satang ว่าง)
-      const auto = { scope: 'bundle', reference_satang: 44000, sale_satang: null };
+      const auto = { scope: 'bundle', reference_satang: 44000, sale_satang: null, reseller_satang: null };
       await call('PUT', tiers, adminToken, { tiers: [{ ...auto, active: false }] });
       expect(await price(bundle.skuId)).toBeUndefined();
       await call('PUT', tiers, adminToken, { tiers: [{ ...auto, active: true }] });
-      expect(await price(bundle.skuId)).toBe(17400);
-      const tier = { scope: 'single', reference_satang: 25000, sale_satang: 9900, active: true };
+      expect(await price(bundle.skuId)).toBe(15900);
+      const tier = { scope: 'single', reference_satang: 25000, sale_satang: 9900, reseller_satang: null as number | null, active: true };
       expect((await call('PUT', tiers, adminToken, { tiers: [{ ...tier, sale_satang: 6400 }] })).status).toBe(400);
       expect((await call('PUT', tiers, adminToken, { tiers: [tier] })).status).toBe(200);
       expect(await price(cat.skuId)).toBe(9900);
-      expect((await call('PUT', tiers, adminToken, { tiers: [{ scope: 'bundle', reference_satang: 44000, sale_satang: 15000, active: true }] })).status).toBe(200);
+
+      // ราคาส่ง: เห็นและซื้อได้เฉพาะตัวแทน · ลูกค้าทั่วไปไม่เห็นและใช้ราคาส่งซื้อไม่ได้
+      const seen = async () => ((await call('GET', '/discord-gifts?kind=decoration', token)).body!.data as { reseller: boolean; products: unknown[] });
+      expect(JSON.stringify(await seen())).not.toContain('reseller_satang');
+      expect(await seen()).toMatchObject({ reseller: false, products: [{ price_satang: 9900, normal_satang: null }] });
+      expect((await buy(cat.skuId, 7500)).body?.error?.code).toBe('discord_gift_price_changed');
+      await db.query("insert into public.user_roles (user_id, role_code) values ($1, 'reseller')", [user]);
+      expect(await seen()).toMatchObject({ reseller: true, products: [{ price_satang: 7500, normal_satang: 9900 }] });
+      expect((await buy(cat.skuId, 9900)).body?.error?.code).toBe('discord_gift_price_changed');
+      for (const reseller_satang of [6400, 10000]) { // ต่ำกว่าทุน / แพงกว่าราคาปลีก
+        expect((await call('PUT', tiers, adminToken, { tiers: [{ ...tier, reseller_satang }] })).status).toBe(400);
+      }
+      await call('PUT', tiers, adminToken, { tiers: [{ ...tier, reseller_satang: 7000 }] });
+      expect(await seen()).toMatchObject({ products: [{ price_satang: 7000 }] });
+      order = () => Response.json({ ok: false, code: 'INSUFFICIENT_BALANCE' }, { status: 402 });
+      const wholesaleOrder = idOf(await buy(cat.skuId, 7000));
+      expect(await wallet()).toBe(43000);
+      await workDiscordGifts(wholesaleOrder);
+      expect(await wallet()).toBe(50000);
+      orders = 0;
+      await db.query("delete from public.user_roles where user_id = $1 and role_code = 'reseller'", [user]);
+      expect(await seen()).toMatchObject({ reseller: false, products: [{ price_satang: 9900 }] });
+      expect((await call('PUT', tiers, adminToken, { tiers: [{ scope: 'bundle', reference_satang: 44000, sale_satang: 15000, reseller_satang: null, active: true }] })).status).toBe(200);
 
       // หมวด ธีม ค้นหา เรียงราคา
       expect(await skus('?kind=nameplate')).toEqual([plate.skuId]);

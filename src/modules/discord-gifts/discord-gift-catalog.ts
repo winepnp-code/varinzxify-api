@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { type Actor } from '../../common/guards/actor.guard';
 import { errors, unwrap } from '../../common/http/http';
 import { logger } from '../../common/logger/logger';
 import { db } from '../../database/supabase.service';
@@ -145,18 +146,23 @@ export function searchFilter(q: string) {
 }
 
 export type DiscordProduct = { sku: string; kind: DiscordKind; name: string; name_en: string | null; category: string | null;
-  image_url: string | null; reference_satang: number | null; price_satang: number };
+  image_url: string | null; reference_satang: number | null; price_satang: number;
+  /** ราคาปลีก ส่งให้ตัวแทนไว้เทียบกับราคาส่งที่ตัวเองจ่าย (ลูกค้าทั่วไป = null) */
+  normal_satang: number | null };
 
-/** GET /discord-gifts — สินค้าที่ซื้อได้จริงเท่านั้น (มีราคาขายไม่ต่ำกว่าทุน) */
-export async function listDiscordGifts(input: unknown) {
+/** GET /discord-gifts — สินค้าที่ซื้อได้จริงเท่านั้น · ตัวแทน (role reseller) เห็นราคาส่ง คนอื่นเห็นราคาปลีกอย่างเดียว */
+export async function listDiscordGifts(actor: Actor | null, input: unknown) {
+  const reseller = actor?.roles.includes('reseller') ?? false;
+  const priceColumn = reseller ? 'reseller_satang' : 'price_satang';
   const query = listQuery.parse(input);
-  const empty = { enabled: false, products: [] as DiscordProduct[], categories: [] as { id: string; name: string; items: number }[],
+  const empty = { enabled: false, reseller, products: [] as DiscordProduct[], categories: [] as { id: string; name: string; items: number }[],
     page: 1, total: 0, total_pages: 1, delivery_online: null as boolean | null };
   if (!(await discordGiftEnabled())) return empty;
-  const [column, ascending] = SORTS[query.sort];
+  const [sortColumn, ascending] = SORTS[query.sort];
+  const column = sortColumn === 'price_satang' ? priceColumn : sortColumn;
   let rows = db().from('discord_gift_shop')
-    .select('sku,kind,name,name_en,category,image_url,reference_satang,price_satang', { count: 'exact' })
-    .not('price_satang', 'is', null);
+    .select('sku,kind,name,name_en,category,image_url,reference_satang,price_satang,reseller_satang', { count: 'exact' })
+    .not(priceColumn, 'is', null);
   if (query.kind) rows = rows.eq('kind', query.kind);
   if (query.category) rows = rows.eq('category_id', query.category);
   const filter = searchFilter(query.q);
@@ -167,9 +173,12 @@ export async function listDiscordGifts(input: unknown) {
     db().rpc('discord_gift_categories', { p_kind: query.kind ?? null }),
   ]);
   // ขอหน้าเกินจำนวนจริง: Supabase ตอบ PGRST103 → ถือว่าไม่มีรายการ
-  const products = result.error?.code === 'PGRST103' ? [] : unwrap<DiscordProduct[]>(result);
+  const products = result.error?.code === 'PGRST103' ? [] : 
+    unwrap<(Omit<DiscordProduct, 'normal_satang'> & { reseller_satang: number })[]>(result)
+      .map(({ reseller_satang, ...row }): DiscordProduct => reseller
+        ? { ...row, price_satang: reseller_satang, normal_satang: row.price_satang } : { ...row, normal_satang: null });
   const total = result.count ?? 0;
-  return { enabled: true, products, categories: unwrap<typeof empty.categories>(categories),
+  return { enabled: true, reseller, products, categories: unwrap<typeof empty.categories>(categories),
     page: query.page, total, total_pages: Math.max(1, Math.ceil(total / PAGE_SIZE)),
     delivery_online: delivery && Date.now() - delivery.at < 5 * 60_000 ? delivery.online : null };
 }
