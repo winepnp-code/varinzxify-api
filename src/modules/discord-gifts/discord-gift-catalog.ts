@@ -75,7 +75,8 @@ const toRow = (item: ProviderProduct, kind: DiscordKind, position: number, check
 
 let syncing: Promise<number> | null = null;
 
-/** ดึงสินค้าทั้งหมด → อัปเดตเฉพาะข้อมูลจากผู้ให้บริการ (ราคา/สวิตช์ที่ร้านตั้งไม่ถูกแตะ) */
+/** ดึงสินค้าทั้งหมด → อัปเดตเฉพาะข้อมูลจากผู้ให้บริการ (ราคา/สวิตช์ที่ร้านตั้งไม่ถูกแตะ)
+ *  ราคาปลีกอัตโนมัติคิดจากทุนที่อัปเดตที่นี่ทันที → discord_gift_auto_price() ในฐานข้อมูล */
 export function syncDiscordGiftCatalog() {
   // เรียกซ้อนกันในเครื่องเดียว = รอผลรอบเดียวกัน (ผู้ให้บริการจำกัด 60 ครั้ง/นาที)
   syncing ??= runSync().finally(() => { syncing = null; });

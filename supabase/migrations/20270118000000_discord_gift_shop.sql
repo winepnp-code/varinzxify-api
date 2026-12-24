@@ -13,15 +13,14 @@ alter table public.discord_gift_catalog
   add column hidden boolean not null default false;        -- true = ร้านซ่อนชิ้นนี้เอง
 create index discord_gift_catalog_browse on public.discord_gift_catalog (kind, position);
 
--- ราคาขายตามระดับราคา Discord (ชิ้นเดี่ยว/บันเดิล) ร้านต้องเปิดเอง ไม่มีแถว = ยังไม่ขาย
+-- ร้านตั้งทับราคาอัตโนมัติรายระดับ (ชิ้นเดี่ยว/บันเดิล) · ไม่มีแถว หรือ sale_satang ว่าง = ราคาอัตโนมัติ · active = false คือปิดขาย
 create table public.discord_gift_tiers (
   scope text not null check (scope in ('single','bundle')),
   reference_satang integer not null check (reference_satang > 0),
   sale_satang integer check (sale_satang > 0),
-  active boolean not null default false,
+  active boolean not null default true,
   updated_at timestamptz not null default now(),
-  primary key (scope, reference_satang),
-  check (not active or sale_satang is not null)
+  primary key (scope, reference_satang)
 );
 
 -- คีย์ Partner และสวิตช์เปิดหน้าร้าน (แถวเดียว) เข้ารหัสที่ API ก่อนบันทึก
@@ -51,16 +50,24 @@ $$;
 create trigger audit_discord_gift_connection after insert or update on public.discord_gift_connection
 for each row execute function public.audit_discord_gift_connection();
 
--- ราคาขายจริงของ 1 ชิ้น: ราคาเฉพาะชิ้น (active) มาก่อน ไม่มีก็ใช้ราคาระดับ · ต่ำกว่าทุน/ซ่อน/เลิกขาย = null (ซื้อไม่ได้)
+-- ราคาปลีกอัตโนมัติจากราคาส่งล่าสุด: ใช้ราคาแนะนำของผู้ให้บริการถ้ากำไรถึง 39 บาท
+-- ไม่ถึง = ทุน + 15% (อย่างน้อย 39 บาท) ปัดขึ้นให้ลงท้ายด้วย 9 บาท
+create function public.discord_gift_auto_price(p_cost integer, p_retail integer) returns integer
+language sql immutable set search_path = '' as $$
+  select case when p_retail >= p_cost + 3900 then p_retail
+    else (ceil((p_cost + greatest(3900, p_cost * 0.15) - 900) / 1000.0) * 1000 + 900)::integer end;
+$$;
+
+-- ราคาขายจริงของ 1 ชิ้น: ราคาเฉพาะชิ้น (active) → ราคาที่ตั้งตามระดับ → ราคาอัตโนมัติ · ต่ำกว่าทุน/ซ่อน/เลิกขาย = null (ซื้อไม่ได้)
 -- หน้าร้าน (view ด้านล่าง) และตอนหักเงิน (buy_discord_gift) ใช้ฟังก์ชันนี้ตัวเดียวกัน
 create function public.discord_gift_price(c public.discord_gift_catalog) returns integer
 language sql stable security definer set search_path = '' as $$
   select price from (
-    select case when c.active then c.sale_satang else (
-      select t.sale_satang from public.discord_gift_tiers t
-       where t.active and t.reference_satang = c.reference_satang
-         and t.scope = case when c.kind = 'bundle' then 'bundle' else 'single' end
-    ) end as price
+    select case when c.active then c.sale_satang
+      when c.reference_satang is not null and coalesce(t.active, true)
+        then coalesce(t.sale_satang, public.discord_gift_auto_price(c.cost_satang, c.retail_satang)) end as price
+      from (select 1) one left join public.discord_gift_tiers t on t.reference_satang = c.reference_satang
+       and t.scope = case when c.kind = 'bundle' then 'bundle' else 'single' end
   ) p where c.listed and not c.hidden and price >= c.cost_satang;
 $$;
 
@@ -81,9 +88,10 @@ $$;
 -- สรุประดับราคาทั้งหมดจากแคตตาล็อก + ราคาที่ร้านตั้ง → ตารางตั้งราคาในหลังบ้าน
 create function public.discord_gift_tier_summary()
 returns table (scope text, reference_satang integer, cost_satang integer, retail_satang integer,
-  items bigint, sale_satang integer, active boolean)
+  items bigint, auto_satang integer, sale_satang integer, active boolean)
 language sql stable security definer set search_path = '' as $$
-  select g.scope, g.reference_satang, g.cost_satang, g.retail_satang, g.items, t.sale_satang, coalesce(t.active, false)
+  select g.scope, g.reference_satang, g.cost_satang, g.retail_satang, g.items,
+         public.discord_gift_auto_price(g.cost_satang, g.retail_satang), t.sale_satang, coalesce(t.active, true)
     from (
       select case when c.kind = 'bundle' then 'bundle' else 'single' end as scope, c.reference_satang,
              max(c.cost_satang) as cost_satang, max(c.retail_satang) as retail_satang, count(*) as items
@@ -182,8 +190,8 @@ begin
 end;
 $$;
 
-revoke all on function public.audit_discord_gift_connection(), public.discord_gift_price(public.discord_gift_catalog),
+revoke all on function public.audit_discord_gift_connection(), public.discord_gift_auto_price(integer, integer), public.discord_gift_price(public.discord_gift_catalog),
   public.discord_gift_categories(text), public.discord_gift_tier_summary(), public.claim_discord_gifts(uuid)
   from public, anon, authenticated;
-grant execute on function public.discord_gift_price(public.discord_gift_catalog),
+grant execute on function public.discord_gift_auto_price(integer, integer), public.discord_gift_price(public.discord_gift_catalog),
   public.discord_gift_categories(text), public.discord_gift_tier_summary(), public.claim_discord_gifts(uuid) to service_role;

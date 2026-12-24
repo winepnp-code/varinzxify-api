@@ -31,7 +31,7 @@ const adminQuery = z.object({
 });
 
 type Tier = { scope: 'single' | 'bundle'; reference_satang: number; cost_satang: number; retail_satang: number | null;
-  items: number; sale_satang: number | null; active: boolean };
+  items: number; auto_satang: number; sale_satang: number | null; active: boolean };
 type AdminProduct = { sku: string; kind: DiscordKind; name: string; category: string | null; image_url: string | null;
   reference_satang: number | null; cost_satang: number; sale_satang: number | null; active: boolean; hidden: boolean; listed: boolean;
   price_satang: number | null };
@@ -103,7 +103,7 @@ export const discordGiftAdmin = {
     return { enabled: await discordGiftEnabled() };
   },
 
-  /** ราคาขายตามระดับราคา Discord — เปิดขายต่ำกว่าทุนไม่ได้ */
+  /** ราคาขายตามระดับราคา Discord — sale_satang ว่าง = ราคาอัตโนมัติตามทุน · ตั้งเองต่ำกว่าทุนไม่ได้ */
   async saveTiers(actor: Actor | null, input: unknown) {
     requirePermission(actor, 'settings.manage');
     const { tiers } = tiersInput.parse(input);
@@ -111,7 +111,7 @@ export const discordGiftAdmin = {
     for (const tier of tiers) {
       const current = known.get(`${tier.scope}:${tier.reference_satang}`);
       if (!current) throw errors.notFound('ระดับราคานี้');
-      if (tier.active && (tier.sale_satang ?? 0) < current.cost_satang) {
+      if (tier.active && tier.sale_satang !== null && tier.sale_satang < current.cost_satang) {
         throw errors.badRequest(`ระดับ ${tier.reference_satang / 100} บาท ต้องตั้งราคาขายไม่ต่ำกว่าทุน ${current.cost_satang / 100} บาท`);
       }
     }

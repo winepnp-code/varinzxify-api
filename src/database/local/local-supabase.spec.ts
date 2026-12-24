@@ -203,13 +203,29 @@ describe('Discord Gift and manual font email', () => {
       expect(saved.api_key_enc).toMatch(/^v1:/);
       expect(JSON.stringify((await call('GET', '/admin/discord-gifts', adminToken)).body)).not.toContain('acceptedfixture');
 
-      // ซิงก์แล้วยังไม่ขายจนกว่าร้านจะตั้งราคา · Nitro ถูกตัดออก
+      // ซิงก์แล้วได้ราคาปลีกอัตโนมัติทันที · Nitro ถูกตัดออก
       expect((await call('POST', '/admin/discord-gifts/sync', adminToken)).body?.data).toEqual({ updated: 3 });
-      expect(await shop()).toMatchObject({ enabled: true, products: [], total: 0 });
+      const price = async (sku: string) => (await shop()).products.find((p) => p.sku === sku)?.price_satang;
+      expect([await price(cat.skuId), await price(bundle.skuId)]).toEqual([10900, 17400]); // ราคาแนะนำ (กำไร 44 บาท)
+      // ราคาส่งเปลี่ยน → ราคาปลีกตาม · ราคาแนะนำเท่าทุน = ทุน + 15% (อย่างน้อย 39) ลงท้าย 9
+      const wholesale = async (cost: number, retail: number) => {
+        items = [cat, plate, { ...bundle, resellerPriceThb: cost, retailPriceThb: retail }, nitro];
+        await call('POST', '/admin/discord-gifts/sync', adminToken);
+        return price(bundle.skuId);
+      };
+      expect([await wholesale(130, 130), await wholesale(135, 135), await wholesale(320, 320), await wholesale(380, 420)])
+        .toEqual([16900, 17900, 36900, 42000]);
+      await wholesale(130, 174);
+      // ปิดขายระดับนั้น / เปิดกลับเป็นอัตโนมัติ (sale_satang ว่าง)
+      const auto = { scope: 'bundle', reference_satang: 44000, sale_satang: null };
+      await call('PUT', tiers, adminToken, { tiers: [{ ...auto, active: false }] });
+      expect(await price(bundle.skuId)).toBeUndefined();
+      await call('PUT', tiers, adminToken, { tiers: [{ ...auto, active: true }] });
+      expect(await price(bundle.skuId)).toBe(17400);
       const tier = { scope: 'single', reference_satang: 25000, sale_satang: 9900, active: true };
       expect((await call('PUT', tiers, adminToken, { tiers: [{ ...tier, sale_satang: 6400 }] })).status).toBe(400);
       expect((await call('PUT', tiers, adminToken, { tiers: [tier] })).status).toBe(200);
-      expect(await skus()).toEqual([cat.skuId, plate.skuId]);
+      expect(await price(cat.skuId)).toBe(9900);
       expect((await call('PUT', tiers, adminToken, { tiers: [{ scope: 'bundle', reference_satang: 44000, sale_satang: 15000, active: true }] })).status).toBe(200);
 
       // หมวด ธีม ค้นหา เรียงราคา
