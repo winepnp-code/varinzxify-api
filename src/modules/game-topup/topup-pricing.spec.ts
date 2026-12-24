@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  agentPrice,
   costSatang,
   DEFAULT_RULES,
   type PricingRule,
@@ -19,6 +20,14 @@ const rule = (r: Partial<PricingRule>): PricingRule => ({
 });
 
 describe('topup pricing', () => {
+  it('ราคาตัวแทน: ทุน + กำไรตัวแทน ไม่เกินราคาปลีก ไม่ต่ำกว่าทุน · ไม่ตั้ง = null', () => {
+    expect(agentPrice(10200, 9700, rule({}))).toBeNull();
+    expect(agentPrice(10200, 9700, rule({ agent_markup_percent: 1 }))).toBe(9797);
+    expect(agentPrice(10200, 9700, rule({ agent_markup_baht: 1 }))).toBe(9800);
+    expect(agentPrice(10200, 9700, rule({ agent_markup_percent: 0 }))).toBe(9700);
+    expect(agentPrice(10200, 9700, rule({ agent_markup_percent: 50 }))).toBe(10200);
+  });
+
   it('ทุนจริง = ราคาหน้าบัตร − ส่วนลด wePAY (สตางค์ปัดปกติ, ส่วนลดเกินช่วงถูกจำกัด)', () => {
     expect(costSatang(10, 3.5)).toBe(965);
     expect(costSatang(90.02, 0)).toBe(9002);

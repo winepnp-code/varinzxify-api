@@ -6045,6 +6045,45 @@ describe('local supabase', () => {
         pay_to_ref1: '0812345678',
       });
 
+      // ---- ราคาตัวแทน = ทุน 9.70 + 0.10 · ลูกค้าปลีกยังเห็นและจ่าย 9.90 ----
+      const agentRule = (baht: number | null) =>
+        call('PUT', '/admin/game-topup/pricing', adminToken, {
+          type: 'mtopup',
+          company_id: '*',
+          mode: 'cost_plus',
+          markup_percent: 2,
+          agent_markup_baht: baht,
+        });
+      const seenPrice = async (as?: string) =>
+        (
+          (await call('GET', '/game-topup/games/topup-mobile-trmv', as)).body!
+            .data as { packages: { price_satang: number }[] }
+        ).packages[0]!.price_satang;
+      const agentSaved = await agentRule(0.1);
+      expect(agentSaved.status, JSON.stringify(agentSaved.body)).toBe(200);
+      expect(await seenPrice(token)).toBe(990);
+      await database.query(
+        "insert into public.user_roles (user_id, role_code) values ($1, 'reseller')",
+        [signup.user!.id],
+      );
+      expect(await seenPrice(token)).toBe(980);
+      expect(await seenPrice()).toBe(990); // คนทั่วไปไม่เห็นราคาตัวแทน
+      const beforeAgent = await balance();
+      const agentOrder = await buy(tenBaht.variant_id, '0812345678');
+      expect(agentOrder.status, JSON.stringify(agentOrder.body)).toBe(201);
+      expect(await balance()).toBe(beforeAgent - 980);
+      // ล้างกฎตัวแทน → ตัวแทนกลับไปจ่ายราคาปลีก
+      await agentRule(null);
+      expect(await seenPrice(token)).toBe(990);
+      await database.query(
+        "delete from public.user_roles where user_id = $1 and role_code = 'reseller'",
+        [signup.user!.id],
+      );
+      await database.query(
+        'update public.profiles set balance_satang = $2 where id = $1',
+        [signup.user!.id, beforeAgent],
+      );
+
       // บัตร: ไม่ต้องกรอกอะไร · ref1 = 0000000000
       const fifty = (await detail('card-tmn')).packages[0]!;
       const cardOrder = await buy(fifty.variant_id);

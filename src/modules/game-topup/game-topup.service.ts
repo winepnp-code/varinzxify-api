@@ -43,6 +43,7 @@ import {
   wepayVariantCode,
 } from './game-topup.rules';
 import {
+  agentPrice,
   discountFor,
   pricingRules,
   ruleFor,
@@ -101,6 +102,7 @@ type GameRow = {
       id: string;
       name: string;
       sale_price_satang: number;
+      reseller_price_satang: number | null;
       original_price_satang: number | null;
       provider_sku: string | null;
       active: boolean;
@@ -110,7 +112,7 @@ type GameRow = {
 };
 
 const GAME_COLUMNS =
-  'type, company_id, name, servers, uid_pattern, bill, product:products(id, slug, name, status, short_description, images:product_images(storage_path, alt, sort), variants:product_variants(id, name, sale_price_satang, original_price_satang, provider_sku, active, sort))';
+  'type, company_id, name, servers, uid_pattern, bill, product:products(id, slug, name, status, short_description, images:product_images(storage_path, alt, sort), variants:product_variants(id, name, sale_price_satang, reseller_price_satang, original_price_satang, provider_sku, active, sort))';
 
 /** ตัวอย่าง UID ที่แสดงใต้ช่องกรอก (อ่านจากรูปแบบของ wePAY แบบง่าย) */
 function uidHint(game: Pick<GameRow, 'type' | 'servers' | 'uid_pattern'>) {
@@ -141,12 +143,21 @@ async function listedGames(type?: WepayType) {
   );
 }
 
+/** ราคาที่ผู้ชมคนนี้จ่าย: ตัวแทน + ตั้งราคาตัวแทนไว้ = ราคาตัวแทน · ที่เหลือ = ราคาปลีก (ตัดเงินจริงที่ place_order) */
+const viewerPrice = (
+  actor: Actor | null,
+  v: { sale_price_satang: number; reseller_price_satang: number | null },
+) =>
+  actor?.roles.includes('reseller') && v.reseller_price_satang !== null
+    ? Math.min(v.reseller_price_satang, v.sale_price_satang)
+    : v.sale_price_satang;
+
 export const gameTopupService = {
   // -------------------------------------------------------------------
   // หน้าร้าน
   // -------------------------------------------------------------------
   /** GET /game-topup/games?type=game|mobile|card — ค่ายที่เปิดขาย + ราคาเริ่มต้น (ไม่ส่ง = เกม) */
-  async games(kind?: string) {
+  async games(kind?: string, actor: Actor | null = null) {
     const live = await gameTopupLive();
     const type = typeOfKind(kind);
     return {
@@ -155,7 +166,7 @@ export const gameTopupService = {
       items: (await listedGames(type)).map((g) => {
         const prices = g
           .product!.variants.filter((v) => v.active)
-          .map((v) => v.sale_price_satang);
+          .map((v) => viewerPrice(actor, v));
         return {
           company_id: g.company_id,
           slug: g.product!.slug,
@@ -169,7 +180,7 @@ export const gameTopupService = {
   },
 
   /** GET /game-topup/games/:slug — แพ็กเกจ + เซิร์ฟเวอร์ + คำแนะนำการกรอก UID */
-  async game(slug: string) {
+  async game(slug: string, actor: Actor | null = null) {
     const game = (await listedGames()).find((g) => g.product!.slug === slug);
     if (!game) throw errors.notFound('เกม');
     const p = game.product!;
@@ -204,7 +215,7 @@ export const gameTopupService = {
           variant_id: v.id,
           face_satang: Math.round(Number(parseWepaySku(v.provider_sku)?.amount) * 100),
           name: v.name,
-          price_satang: v.sale_price_satang,
+          price_satang: viewerPrice(actor, v),
           original_price_satang: v.original_price_satang,
         })),
     };
@@ -559,6 +570,8 @@ export const gameTopupService = {
         name: p.label.slice(0, 80),
         sale_price_satang: sell,
         cost_price_satang: price.cost_satang,
+        reseller_price_satang:
+          type === 'billpay' ? null : agentPrice(sell, price.cost_satang, rule),
         delivery_mode: 'provider' as const,
         provider_sku: wepaySku(game.company_id, p.price, type),
         provider_requires_server: server,

@@ -22,6 +22,9 @@ export const pricingRule = z.object({
   markup_baht: z.number().min(0).max(10_000).default(0),
   round: z.enum(['none', 'baht', 'five']).default('none'),
   cap_at_face: z.boolean().default(false),
+  // กำไรจากตัวแทน (บวกจากทุนจริง) · ว่างทั้งคู่ = ไม่มีราคาตัวแทน
+  agent_markup_percent: z.number().min(0).max(300).nullable().optional(),
+  agent_markup_baht: z.number().min(0).max(10_000).nullable().optional(),
 });
 export type PricingRule = z.infer<typeof pricingRule>;
 
@@ -88,6 +91,25 @@ export function salePrice(
   return { sale_satang: price, cost_satang: cost, profit_satang: price - cost };
 }
 
+/**
+ * ราคาตัวแทน (สตางค์) = ทุนจริง + กำไรตัวแทน · ไม่เกินราคาปลีก ไม่ต่ำกว่าทุน · null = ไม่ได้ตั้ง
+ * → เก็บใน product_variants.reseller_price_satang แล้ว place_order ใช้ตัดเงินตัวแทน (topup_agent_price)
+ */
+export function agentPrice(
+  saleSatang: number,
+  cost: number,
+  rule: PricingRule,
+): number | null {
+  if (rule.agent_markup_percent == null && rule.agent_markup_baht == null)
+    return null;
+  const price = Math.ceil(
+    cost +
+      (cost * (rule.agent_markup_percent ?? 0)) / 100 +
+      (rule.agent_markup_baht ?? 0) * 100,
+  );
+  return Math.max(Math.min(price, saleSatang), cost, 1);
+}
+
 // ---------------------------------------------------------------------
 // อ่านจากฐานข้อมูล
 // ---------------------------------------------------------------------
@@ -97,13 +119,17 @@ export async function pricingRules() {
   const { data, error } = await db()
     .from('topup_pricing')
     .select(
-      'type, company_id, mode, markup_percent, markup_baht, round, cap_at_face',
+      'type, company_id, mode, markup_percent, markup_baht, round, cap_at_face, agent_markup_percent, agent_markup_baht',
     );
   if (error) throw error;
   return ((data ?? []) as RuleRow[]).map((r) => ({
     ...r,
     markup_percent: Number(r.markup_percent),
     markup_baht: Number(r.markup_baht),
+    agent_markup_percent:
+      r.agent_markup_percent == null ? null : Number(r.agent_markup_percent),
+    agent_markup_baht:
+      r.agent_markup_baht == null ? null : Number(r.agent_markup_baht),
   }));
 }
 
@@ -123,6 +149,8 @@ export function ruleFor(
         markup_baht: r.markup_baht,
         round: r.round,
         cap_at_face: r.cap_at_face,
+        agent_markup_percent: r.agent_markup_percent,
+        agent_markup_baht: r.agent_markup_baht,
       }
     : DEFAULT_RULES[type];
 }

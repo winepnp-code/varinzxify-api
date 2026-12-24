@@ -15,6 +15,7 @@ import { db } from '../../database/supabase.service';
 
 import { billPackagePrice, parseWepaySku } from './game-topup.rules';
 import {
+  agentPrice,
   discountFor,
   learnRate,
   pricingRules,
@@ -42,6 +43,7 @@ type VariantRow = {
   provider_sku: string | null;
   sale_price_satang: number;
   cost_price_satang: number | null;
+  reseller_price_satang: number | null;
   active: boolean;
 };
 
@@ -120,7 +122,7 @@ export async function runWepaySync(opts: { ratesLimit?: number } = {}) {
     const { data: vs } = await db()
       .from('product_variants')
       .select(
-        'id, code, provider_sku, sale_price_satang, cost_price_satang, active, wepay_synced_satang',
+        'id, code, provider_sku, sale_price_satang, cost_price_satang, reseller_price_satang, active, wepay_synced_satang',
       )
       .eq('product_id', row.product_id);
     for (const v of (vs ?? []) as VariantRow[]) {
@@ -167,6 +169,13 @@ export async function runWepaySync(opts: { ratesLimit?: number } = {}) {
       }
       if (price.cost_satang !== (v.cost_price_satang ?? -1))
         patch.cost_price_satang = price.cost_satang;
+      // ราคาตัวแทนคิดจากกฎกำไรเสมอ (แก้ที่กฎ ไม่ใช่ทีละแพ็กเกจ) · จ่ายบิลไม่มีราคาตัวแทน
+      const agent =
+        row.type === 'billpay'
+          ? null
+          : agentPrice(price.sale_satang, price.cost_satang, rule);
+      if (agent !== v.reseller_price_satang)
+        patch.reseller_price_satang = agent;
       let reenable = false;
       if(price.sale_satang<price.cost_satang){
         if(v.active)patch.active=false;
@@ -198,7 +207,8 @@ export async function runWepaySync(opts: { ratesLimit?: number } = {}) {
       if (reenable) result.enabled++;
       if (
         patch.sale_price_satang !== undefined ||
-        patch.cost_price_satang !== undefined
+        patch.cost_price_satang !== undefined ||
+        patch.reseller_price_satang !== undefined
       )
         result.updated++;
     }

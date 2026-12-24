@@ -38,6 +38,12 @@
 | `game-topup.service.ts` / `game-topup.controller.ts` | API ช่องทางเติมเกม + หลังบ้าน |
 | `supabase/migrations/20261216000000_game_topup.sql` | ตาราง `game_topup_games`, `provider_callbacks`, ฟังก์ชัน `settle_game_delivery`, `claim_game_delivery(p_live)` |
 
+## ราคาตัวแทน (ลูกค้าบทบาท reseller)
+- ตั้งที่กฎกำไร ช่อง "กำไรจากตัวแทน" (`agent_markup_percent` / `agent_markup_baht`) · ว่างทั้งคู่ = ตัวแทนจ่ายราคาปลีก
+- ราคาตัวแทน = ทุนจริง + กำไรตัวแทน ไม่เกินราคาปลีก ไม่ต่ำกว่าทุน → `agentPrice()` เก็บใน `product_variants.reseller_price_satang` (นำเข้า/ซิงก์เขียนทับเสมอ)
+- ตัดเงินที่ `place_order` → `topup_agent_price()` · ไม่ลด VIP/คูปองซ้ำ · จ่ายบิลไม่มีราคาตัวแทน
+- รันไมเกรชัน `20270119000000_topup_agent_price.sql` ก่อนขึ้นโค้ด ไม่งั้นกฎกำไรอ่านไม่ได้
+
 ## API (ใต้ `/api/v1`)
 | เมธอด | เส้นทาง | สิทธิ์ | หมายเหตุ |
 | --- | --- | --- | --- |

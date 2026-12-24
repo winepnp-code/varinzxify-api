@@ -28,8 +28,12 @@ import { gameTopupService } from './game-topup.service';
  */
 const r = routes('');
 
-r.get('/game-topup/games', (c) => gameTopupService.games(c.query.type));
-r.get('/game-topup/games/:slug', (c) => gameTopupService.game(c.param('slug')));
+r.get('/game-topup/games', async (c) =>
+  gameTopupService.games(c.query.type, await c.actor()),
+);
+r.get('/game-topup/games/:slug', async (c) =>
+  gameTopupService.game(c.param('slug'), await c.actor()),
+);
 r.post(
   '/game-topup/orders',
   async (c) => gameTopupService.order(await c.actor(), await c.body(), c.ip),
