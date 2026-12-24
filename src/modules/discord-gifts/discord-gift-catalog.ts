@@ -132,6 +132,8 @@ const SORTS = { new: ['position', true], 'price-asc': ['price_satang', true], 'p
 const listQuery = z.object({
   kind: z.enum(DISCORD_KINDS).optional().catch(undefined),
   category: z.string().regex(/^\d{1,24}$/).optional().catch(undefined),
+  // เจาะจงชิ้น คั่นด้วย , ไม่เกิน 5 (ลิงก์แชร์ชุดของห้องลองสวม) · รูปแบบผิด = 400 ไม่ใช่ได้สินค้าทั้งร้าน
+  skus: z.string().regex(/^\d{1,24}(,\d{1,24}){0,4}$/).transform((value) => value.split(',')).optional(),
   q: z.string().trim().max(100).catch('').default(''),
   sort: z.enum(['new', 'price-asc', 'price-desc', 'name']).catch('new').default('new'),
   page: z.coerce.number().int().min(1).max(999).catch(1).default(1),
@@ -165,6 +167,7 @@ export async function listDiscordGifts(actor: Actor | null, input: unknown) {
     .not(priceColumn, 'is', null);
   if (query.kind) rows = rows.eq('kind', query.kind);
   if (query.category) rows = rows.eq('category_id', query.category);
+  if (query.skus) rows = rows.in('sku', query.skus);
   const filter = searchFilter(query.q);
   if (filter) rows = rows.or(filter);
   const from = (query.page - 1) * PAGE_SIZE;

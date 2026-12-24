@@ -50,10 +50,14 @@
 
 ## API
 
-- `GET /discord-gifts?kind=&category=&q=&sort=new|price-asc|price-desc|name&page=` หน้าละ 24 ชิ้น (`kind`: bundle, decoration, effect, nameplate, frame)
+- `GET /discord-gifts?kind=&category=&q=&sort=new|price-asc|price-desc|name&page=&skus=` หน้าละ 24 ชิ้น (`kind`: bundle, decoration, effect, nameplate, frame · `skus`: เจาะจงไม่เกิน 5 ชิ้น คั่นด้วย `,`)
 - `POST /discord-gifts/orders` `{ sku, expected_satang, request_id }` · `GET /discord-gifts/orders/:id`
 - `GET /admin/discord-gifts?q=&kind=&page=` · `PUT .../connection` (ผู้ดูแลสูงสุด) · `PUT .../tiers` · `PUT .../products` `{ sku, mode: tier|own|hidden, sale_satang? }`
 - `POST .../sync` · `POST .../orders/:id/recheck` · `POST .../orders/:id/refund`
 - cron: `discord-gift-catalog`, `discord-gift-delivery` ทุก 5 นาที (`.github/workflows/cron.yml`)
 
-ห้องลองสวมทำงานในเบราว์เซอร์ทั้งหมด รูปที่ลูกค้าเลือกไม่ถูกอัปโหลด
+## ห้องลองสวม
+
+- รูป ชื่อ และข้อความที่ลูกค้าใส่อยู่ในเบราว์เซอร์เท่านั้น ไม่ถูกอัปโหลดและไม่ติดไปกับลิงก์แชร์
+- ลิงก์แชร์ `/discord-gifts?try=<sku>,<sku>` เปิดชุดเดิม ชิ้นที่เลิกขายแล้วจะไม่ถูกใส่
+- ซื้อทั้งชุด = ยืนยันครั้งเดียว แล้วหน้าเว็บสั่ง `POST /discord-gifts/orders` ทีละชิ้น (1 ชิ้น = 1 ออเดอร์ = 1 ลิงก์ของขวัญ) ชิ้นไหนไม่ผ่านจะหยุด ไม่สั่งชิ้นที่เหลือ

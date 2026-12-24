@@ -273,6 +273,9 @@ describe('Discord Gift and manual font email', () => {
       expect(await skus(`?q=${encodeURIComponent('หูแมว (สีม่วง)')}`)).toEqual([cat.skuId]);
       expect(await skus(`?q=${encodeURIComponent('หูแมว')}`)).toEqual([cat.skuId]);
       expect(await skus('?page=9')).toEqual([]);
+      // ลิงก์แชร์ชุดของห้องลองสวม: เฉพาะชิ้นที่ระบุ ชิ้นที่ไม่มีขายไม่โผล่ · รูปแบบผิดไม่ได้ทั้งร้าน
+      expect((await skus(`?skus=${plate.skuId},${cat.skuId},999`)).sort()).toEqual([cat.skuId, plate.skuId].sort());
+      expect((await call('GET', '/discord-gifts?skus=1,2,3,4,5,6')).status).toBe(400);
       expect((await shop()).categories).toEqual([{ id: '71', name: 'ธีม 71', items: 2 }, { id: '72', name: 'ธีม 72', items: 1 }]);
 
       // ราคาเฉพาะชิ้น / ซ่อน / กลับไปใช้ราคาระดับ
