@@ -1,4 +1,4 @@
-import { receiveDiscordGift } from '../../../../modules/discord-gifts/discord-gifts';
+import { receiveDiscordGift } from '../../../../modules/discord-gifts/discord-gift-delivery';
 
 export async function POST(request: Request) {
   try {

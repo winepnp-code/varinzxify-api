@@ -45,7 +45,7 @@ export const settingsService = {
         rows.filter((r) => r.value != null).map((r) => [r.key, r.value]),
       ) as Partial<StoreSettings>;
     }),
-    discord_gift_available: discordGiftEnabled(),
+    discord_gift_available: await discordGiftEnabled(),
   }),
 
   /** ไทม์ไลน์ร้าน: ซื้อ (ชื่อปิดบางส่วน) สินค้าใหม่ ปรับราคา เติมสต๊อก — แคชสั้น ใกล้เคียงเรียลไทม์ */

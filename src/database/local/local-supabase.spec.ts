@@ -95,7 +95,7 @@ describe('Discord Gift and manual font email', () => {
     const sku = '991000000000000001';
     const gift = 'https://discord.gift/FixtureGift2026';
     const secret = 'fixture-discord-webhook-key';
-    const { receiveDiscordGift, workDiscordGifts } = await import('../../modules/discord-gifts/discord-gifts');
+    const { receiveDiscordGift, workDiscordGifts } = await import('../../modules/discord-gifts/discord-gift-delivery');
     await db.query('update public.profiles set balance_satang = 20000 where id = $1', [user]);
     vi.stubEnv('DISCORD_GIFT_API_KEY', 'fixture-partner-key');
     vi.stubEnv('DISCORD_GIFT_WEBHOOK_SECRET', secret);
@@ -105,6 +105,7 @@ describe('Discord Gift and manual font email', () => {
       const path = new URL(String(input)).pathname;
       if (path === '/partner/products') return Response.json({ ok: true, items: [{ skuId: sku, productType: 0,
         nameTh: 'ของตกแต่งทดสอบ', resellerPriceThb: 55, discordPriceThb: 209 }] });
+      if (path === '/partner/balance') return Response.json({ ok: true, balance: 500, workerOnline: true });
       expect(path).toBe('/partner/order');
       const data = JSON.parse(String(init?.body));
       expect(data).toMatchObject({ sku_id: sku, qty: 1, allow_manual: false });
@@ -113,9 +114,9 @@ describe('Discord Gift and manual font email', () => {
     });
     try {
       expect((await call('POST','/admin/discord-gifts/sync', adminToken)).body?.data).toEqual({ updated: 1 });
-      expect((await call('PUT','/admin/discord-gifts/products', adminToken, { sku, sale_satang: 5400, active: true })).status).toBe(400);
-      expect((await call('PUT','/admin/discord-gifts/products', adminToken, { sku, sale_satang: 6500, active: true })).status).toBe(200);
-      const request = { sku, price_satang: 6500, request_id: crypto.randomUUID() };
+      expect((await call('PUT','/admin/discord-gifts/products', adminToken, { sku, mode: 'own', sale_satang: 5400 })).status).toBe(400);
+      expect((await call('PUT','/admin/discord-gifts/products', adminToken, { sku, mode: 'own', sale_satang: 6500 })).status).toBe(200);
+      const request = { sku, expected_satang: 6500, request_id: crypto.randomUUID() };
       const first = await call('POST','/discord-gifts/orders', token, request);
       expect(first.status, JSON.stringify(first.body)).toBe(201);
       expect((await call('POST','/discord-gifts/orders', token, request)).body?.data).toEqual(first.body?.data);
@@ -134,7 +135,7 @@ describe('Discord Gift and manual font email', () => {
       expect((await call('GET',order,token)).body?.data).toMatchObject({ status: 'succeeded', gift_url: gift });
       expect((await call('GET','/me/profile',token)).body?.data).toMatchObject({ balance_satang: 13500 });
       expect((await db.query(`select count(*)::int as count from public.inventory where reserved_order_id = $1`,[id])).rows).toEqual([{ count: 1 }]);
-      expect((await call('POST','/discord-gifts/orders', token, { ...request, request_id: crypto.randomUUID(), price_satang: 5500 })).status).toBe(409);
+      expect((await call('POST','/discord-gifts/orders', token, { ...request, request_id: crypto.randomUUID(), expected_satang: 5500 })).status).toBe(409);
       const second = await call('POST','/discord-gifts/orders', token, { ...request, request_id: crypto.randomUUID() });
       expect(second.status).toBe(201);
       const secondId = (second.body?.data as { order_id: string }).order_id;
@@ -150,6 +151,140 @@ describe('Discord Gift and manual font email', () => {
     } finally {
       service.mockRestore();
       vi.unstubAllEnvs();
+    }
+  });
+
+  // ร้านของตกแต่ง Discord: ราคาตามระดับ ค้นหา/หมวด และเส้นทางเงินเมื่อผู้ให้บริการส่งไม่ได้ (modules/discord-gifts)
+  it('sells Discord items by price tier and never keeps money the partner did not charge', async () => {
+    const db = await localDb();
+    const account = await browser().auth.signUp({ email: 'discord-tier-buyer@test.local', password: 'discord-tier-fixture' });
+    const user = account.data.user!.id;
+    const token = account.data.session!.access_token;
+    await db.query('update public.profiles set balance_satang = 50000 where id = $1', [user]);
+    const wallet = async () => ((await call('GET', '/me/profile', token)).body!.data as { balance_satang: number }).balance_satang;
+    const { workDiscordGifts } = await import('../../modules/discord-gifts/discord-gift-delivery');
+    const item = (id: string, productType: number, nameTh: string, reference: number, cost: number, theme: string) => ({ skuId: id, productType, nameTh,
+      nameEn: `EN ${id}`, categorySkuId: theme, categoryNameTh: `ธีม ${theme}`, discordPriceThb: reference, retailPriceThb: cost + 44, resellerPriceThb: cost });
+    const cat = item('992000000000000001', 0, 'หูแมว (สีม่วง)', 250, 65, '71');
+    const plate = item('992000000000000002', 2, 'ป้ายดวงดาว', 250, 65, '72');
+    const bundle = item('992000000000000003', 1000, 'บันเดิลแมว', 440, 130, '71');
+    const nitro = item('992000000000000004', 9999, 'Nitro', 250, 65, '71');
+    let items = [cat, plate, bundle, nitro];
+    let balance: unknown = { ok: true, balance: 500, workerOnline: true };
+    let order: () => Response = () => { throw new Error('connection reset'); };
+    let status: () => Response = () => Response.json({ ok: false, code: 'ORDER_NOT_FOUND' }, { status: 404 });
+    let orders = 0;
+    const service = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/partner/products') return Response.json({ ok: true, items, total: items.length });
+      if (path === '/partner/balance') {
+        const key = new Headers(init?.headers).get('X-API-Key');
+        return key === 'dg_live_rejectedfixture00' ? Response.json({ ok: false, code: 'INVALID_API_KEY' }, { status: 401 }) : Response.json(balance);
+      }
+      if (path === '/partner/order_status') return status();
+      expect(path).toBe('/partner/order');
+      orders++;
+      return order();
+    });
+    type Shop = { enabled: boolean; products: { sku: string; price_satang: number }[]; categories: { id: string; items: number }[]; total: number };
+    const shop = async (query = '') => (await call('GET', `/discord-gifts${query}`)).body!.data as Shop;
+    const skus = async (query?: string) => (await shop(query)).products.map((p) => p.sku);
+    const connection = '/admin/discord-gifts/connection';
+    const tiers = '/admin/discord-gifts/tiers';
+    const buy = (sku: string, price_satang: number) => call('POST', '/discord-gifts/orders', token, { sku, expected_satang: price_satang, request_id: crypto.randomUUID() });
+    const idOf = (res: Awaited<ReturnType<typeof buy>>) => (res.body!.data as { order_id: string }).order_id;
+    try {
+      // คีย์: ลองกับผู้ให้บริการก่อนบันทึก เก็บแบบเข้ารหัส ลูกค้าแก้ไม่ได้
+      expect((await call('PUT', connection, token, { enabled: true })).status).toBe(403);
+      expect((await call('PUT', connection, adminToken, { enabled: true })).status).toBe(409);
+      expect((await call('PUT', connection, adminToken, { api_key: 'dg_live_rejectedfixture00' })).body?.error?.code).toBe('discord_gift_key_rejected');
+      expect((await call('PUT', connection, adminToken, { api_key: 'dg_live_acceptedfixture00', enabled: true })).body?.data).toEqual({ enabled: true });
+      const saved = (await db.query<{ api_key_enc: string }>('select api_key_enc from public.discord_gift_connection')).rows[0]!;
+      expect(saved.api_key_enc).toMatch(/^v1:/);
+      expect(JSON.stringify((await call('GET', '/admin/discord-gifts', adminToken)).body)).not.toContain('acceptedfixture');
+
+      // ซิงก์แล้วยังไม่ขายจนกว่าร้านจะตั้งราคา · Nitro ถูกตัดออก
+      expect((await call('POST', '/admin/discord-gifts/sync', adminToken)).body?.data).toEqual({ updated: 3 });
+      expect(await shop()).toMatchObject({ enabled: true, products: [], total: 0 });
+      const tier = { scope: 'single', reference_satang: 25000, sale_satang: 9900, active: true };
+      expect((await call('PUT', tiers, adminToken, { tiers: [{ ...tier, sale_satang: 6400 }] })).status).toBe(400);
+      expect((await call('PUT', tiers, adminToken, { tiers: [tier] })).status).toBe(200);
+      expect(await skus()).toEqual([cat.skuId, plate.skuId]);
+      expect((await call('PUT', tiers, adminToken, { tiers: [{ scope: 'bundle', reference_satang: 44000, sale_satang: 15000, active: true }] })).status).toBe(200);
+
+      // หมวด ธีม ค้นหา เรียงราคา
+      expect(await skus('?kind=nameplate')).toEqual([plate.skuId]);
+      expect(await skus('?category=71')).toEqual([cat.skuId, bundle.skuId]);
+      expect(await skus('?sort=price-desc')).toEqual([bundle.skuId, cat.skuId, plate.skuId]);
+      expect(await skus(`?q=${encodeURIComponent('หูแมว (สีม่วง)')}`)).toEqual([cat.skuId]);
+      expect(await skus(`?q=${encodeURIComponent('หูแมว')}`)).toEqual([cat.skuId]);
+      expect(await skus('?page=9')).toEqual([]);
+      expect((await shop()).categories).toEqual([{ id: '71', name: 'ธีม 71', items: 2 }, { id: '72', name: 'ธีม 72', items: 1 }]);
+
+      // ราคาเฉพาะชิ้น / ซ่อน / กลับไปใช้ราคาระดับ
+      const product = '/admin/discord-gifts/products';
+      await call('PUT', product, adminToken, { sku: plate.skuId, mode: 'own', sale_satang: 8000 });
+      expect((await shop('?kind=nameplate')).products[0]).toMatchObject({ price_satang: 8000 });
+      await call('PUT', product, adminToken, { sku: plate.skuId, mode: 'hidden' });
+      expect(await skus('?kind=nameplate')).toEqual([]);
+      await call('PUT', product, adminToken, { sku: plate.skuId, mode: 'tier' });
+      expect((await shop('?kind=nameplate')).products[0]).toMatchObject({ price_satang: 9900 });
+
+      // บอทปิด / เครดิตตัวแทนไม่พอ → ไม่หักเงิน ไม่สั่ง
+      balance = { ok: true, balance: 500, workerOnline: false };
+      expect((await buy(cat.skuId, 9900)).body?.error?.code).toBe('discord_gift_unavailable');
+      balance = { ok: true, balance: 64.99, workerOnline: true };
+      expect((await buy(cat.skuId, 9900)).body?.error?.code).toBe('discord_gift_unavailable');
+      balance = { ok: true, balance: 500, workerOnline: true };
+      expect((await buy(cat.skuId, 9800)).body?.error?.code).toBe('discord_gift_price_changed');
+      expect([await wallet(), orders]).toEqual([50000, 0]);
+
+      // ผู้ให้บริการปฏิเสธคำสั่งแรก = ไม่ตัดเครดิต → คืนเงินทันที ครั้งเดียว
+      order = () => Response.json({ ok: false, code: 'INSUFFICIENT_BALANCE' }, { status: 402 });
+      const rejected = idOf(await buy(cat.skuId, 9900));
+      expect(await wallet()).toBe(40100);
+      expect(await workDiscordGifts(rejected)).toBe(1);
+      expect(await workDiscordGifts(rejected)).toBe(0);
+      expect((await call('GET', `/discord-gifts/orders/${rejected}`, token)).body?.data).toMatchObject({ status: 'refunded', gift_url: null });
+      expect(await wallet()).toBe(50000);
+
+      // เน็ตหลุด = ไม่รู้ผล → ห้ามคืนเงิน แม้รอบถัดไปจะถูกปฏิเสธ
+      order = () => { throw new Error('connection reset'); };
+      const unknown = idOf(await buy(cat.skuId, 9900));
+      const due = () => db.query('update public.discord_gift_jobs set available_at = now() where order_id = $1', [unknown]);
+      const state = async () => ((await call('GET', `/discord-gifts/orders/${unknown}`, token)).body!.data as { status: string }).status;
+      await workDiscordGifts(unknown);
+      order = () => Response.json({ ok: false, code: 'WORKER_OFFLINE' }, { status: 503 });
+      await due();
+      await workDiscordGifts(unknown);
+      expect([await state(), await wallet()]).toEqual(['processing', 40100]);
+
+      // ค้างเกิน 30 นาที → รอตรวจสอบ และไม่สั่งซ้ำอีก
+      await db.query("update public.discord_gift_jobs set created_at = now() - interval '31 minutes', available_at = now() where order_id = $1", [unknown]);
+      await workDiscordGifts(unknown);
+      expect(await state()).toBe('review');
+      const before = orders;
+      await due();
+      expect(await workDiscordGifts(unknown)).toBe(1);
+      expect([await state(), orders]).toEqual(['review', before]);
+
+      // แอดมินคืนเงินได้เฉพาะเมื่อผู้ให้บริการยืนยันว่าไม่มีบิล
+      const refund = `/admin/discord-gifts/orders/${unknown}/refund`;
+      status = () => Response.json({ ok: true, orderNo: 'DG-LATE', partnerRef: `VZX-DG-${unknown}`, status: 'processing' });
+      expect((await call('POST', refund, adminToken)).body?.error?.code).toBe('discord_gift_exists');
+      expect(await wallet()).toBe(40100);
+      status = () => Response.json({ ok: true, orderNo: 'DG-LATE', partnerRef: `VZX-DG-${unknown}`, status: 'refunded' });
+      expect((await call('POST', refund, adminToken)).body?.data).toEqual({ refunded: true });
+      expect((await call('POST', refund, adminToken)).status).toBe(409);
+      expect(await wallet()).toBe(50000);
+
+      // ผู้ให้บริการเลิกขาย → หายจากหน้าร้านหลังซิงก์
+      items = [cat, bundle];
+      await call('POST', '/admin/discord-gifts/sync', adminToken);
+      expect(await skus()).toEqual([cat.skuId, bundle.skuId]);
+    } finally {
+      service.mockRestore();
+      await db.query('delete from public.discord_gift_connection');
     }
   });
 

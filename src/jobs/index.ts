@@ -3,7 +3,8 @@ import { logger } from '../common/logger/logger';
 import { env } from '../config/env.validation';
 import { db } from '../database/supabase.service';
 import { checkSlip } from '../modules/payments/slip-check';
-import { syncDiscordGiftCatalog, workDiscordGifts } from '../modules/discord-gifts/discord-gifts';
+import { syncDiscordGiftCatalog } from '../modules/discord-gifts/discord-gift-catalog';
+import { workDiscordGifts } from '../modules/discord-gifts/discord-gift-delivery';
 import { runWepayBalance } from '../modules/game-topup/wepay-balance';
 import { runWepaySync } from '../modules/game-topup/wepay-sync';
 import { runGameDelivery } from '../modules/orders/game-delivery';
@@ -29,8 +30,8 @@ import { scanRestockedVariants } from '../modules/site-updates';
  */
 export const jobs = {
   'rental-cycle': rentalCycle,
-  'discord-gift-catalog': syncDiscordGiftCatalog,
-  'discord-gift-delivery': workDiscordGifts,
+  'discord-gift-catalog': () => syncDiscordGiftCatalog(),
+  'discord-gift-delivery': () => workDiscordGifts(),
   'wallet-credit': runCreditWorker,
   'deliver-game': runGameDelivery,
   'line-sticker-rates': async () => {
