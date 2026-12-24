@@ -10,6 +10,12 @@ alter table public.topup_pricing
   add column agent_markup_percent numeric(6, 2) check (agent_markup_percent between 0 and 300),
   add column agent_markup_baht numeric(10, 2) check (agent_markup_baht between 0 and 10000);
 
+-- ราคาที่เจ้าของเลือก (2026-12-25) เติมเงินมือถือ: ปลีก = หน้าบัตร + 2 บาท · ตัวแทน = ทุนจริง + 1 บาท (แก้ได้ที่กฎกำไรในหลังบ้าน)
+update public.topup_pricing
+   set mode = 'face_plus', markup_percent = 0, markup_baht = 2, round = 'none', cap_at_face = false,
+       agent_markup_percent = null, agent_markup_baht = 1, updated_at = now()
+ where type = 'mtopup' and company_id = '*';
+
 -- ราคาตัวแทนของผู้ซื้อคนนี้ · null = ไม่ใช่ตัวแทน / ไม่ได้ตั้ง / ไม่ใช่สินค้า wePAY / จ่ายบิล
 create function public.topup_agent_price(p_user uuid, p_variant uuid) returns bigint
 language sql stable security definer set search_path = '' as $$
@@ -22,7 +28,8 @@ $$;
 revoke all on function public.topup_agent_price(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.topup_agent_price(uuid, uuid) to service_role;
 
--- เหมือนเดิมทุกอย่าง (20270112000000_font_deals.sql) เพิ่มแค่ราคาตัวแทน และไม่ลด VIP/คูปองซ้ำบนราคาตัวแทน
+-- เหมือนเดิมทุกอย่าง (20270112000000_font_deals.sql) เพิ่มแค่ราคาตัวแทน (ไม่ลด VIP/คูปองซ้ำ)
+-- และงดส่วนลด VIP กับเติมเงินมือถือ (กำไรต่อรายการน้อยกว่าส่วนลด VIP ร้านจะขาดทุน) · คูปองยังใช้ได้
 create or replace function public.place_order(
   p_user uuid, p_email text, p_items jsonb, p_payment_method public.payment_method,
   p_coupon_code text default null, p_idempotency_key text default null, p_hold_minutes integer default 15
@@ -33,7 +40,7 @@ declare
   v_coupon uuid; v_coupon_discount bigint := 0;
   v_bill bigint; v_bill_total bigint := 0; v_bill_meta jsonb;
   v_deal bigint := 0;
-  v_agent bigint; v_agent_total bigint := 0;
+  v_agent bigint; v_agent_total bigint := 0; v_no_vip bigint := 0;
 begin
   if p_idempotency_key is not null and p_user is not null then
     select id into v_order from public.orders where user_id = p_user and idempotency_key = p_idempotency_key;
@@ -104,6 +111,11 @@ begin
       -- เติมเงิน wePAY: ตัวแทนจ่ายราคาตัวแทน · คนอื่น/สินค้าอื่น = ราคาปลีกเดิม
       v_agent := public.topup_agent_price(p_user, v_var.id);
       v_agent_total := v_agent_total + coalesce(v_agent, 0) * v_qty;
+      if v_agent is not null then
+        v_no_vip := v_no_vip + v_agent * v_qty;
+      elsif v_var.provider_sku like 'wepay.mtopup.%' then
+        v_no_vip := v_no_vip + public.store_unit_price(v_var.id) * v_qty;
+      end if;
       v_subtotal := v_subtotal + coalesce(v_agent, public.store_unit_price(v_var.id)) * v_qty;
     end if;
     v_cost := v_cost + coalesce(v_var.cost_price_satang, 0) * v_qty;
@@ -114,7 +126,7 @@ begin
   v_discount := v_deal;
   if p_user is not null then
     v_vip := public.current_vip_discount(p_user);
-    v_discount := v_deal + floor((v_subtotal - v_bill_total - v_agent_total - v_deal) * v_vip / 100.0)::bigint;
+    v_discount := v_deal + floor((v_subtotal - v_bill_total - v_no_vip - v_deal) * v_vip / 100.0)::bigint;
   end if;
   if p_coupon_code is not null and length(trim(p_coupon_code)) > 0 then
     select e.coupon_id, e.discount_satang into v_coupon, v_coupon_discount

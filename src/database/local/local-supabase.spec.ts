@@ -5883,7 +5883,7 @@ describe('local supabase', () => {
       expect(mobileCat).toHaveLength(1);
       expect(mobileCat[0]).toMatchObject({ company_id: 'TRMV', packages: 35 });
       expect(mobileCat[0]!.amounts).toHaveLength(35);
-      expect(mobileCat[0]!.example_100.sale_satang).toBe(10000); // ค่าเริ่มต้นมือถือ = ราคาหน้าบัตร
+      expect(mobileCat[0]!.example_100.sale_satang).toBe(10200); // ค่าเริ่มต้นมือถือ = ราคาหน้าบัตร + 2 บาท
 
       const mobile = await call(
         'POST',
@@ -5925,10 +5925,10 @@ describe('local supabase', () => {
 
       const trmv = await detail('topup-mobile-trmv');
       expect(trmv).toMatchObject({ type: 'mtopup', input: 'phone' });
-      expect(trmv.packages[0]).toMatchObject({ price_satang: 1000 });
+      expect(trmv.packages[0]).toMatchObject({ price_satang: 1200 });
       expect((await detail('card-tmn')).input).toBe('none');
 
-      // ---- ซิงก์ราคา: เรียนส่วนลดจาก wePAY → ทุนจริงลดลง ราคาขายคงที่ (ขายหน้าบัตร) ----
+      // ---- ซิงก์ราคา: เรียนส่วนลดจาก wePAY → ทุนจริงลดลง ราคาขายคงที่ (คิดจากหน้าบัตร) ----
       const sync = await call('POST', '/admin/game-topup/sync', adminToken);
       expect(sync.status, JSON.stringify(sync.body)).toBe(200);
       expect(
@@ -5941,7 +5941,7 @@ describe('local supabase', () => {
             [code],
           )
         ).rows[0]!;
-      expect(await cost('wpm_trmv_1000')).toEqual({ sale: 1000, cost: 970 });
+      expect(await cost('wpm_trmv_1000')).toEqual({ sale: 1200, cost: 970 });
       expect(await cost('wpc_tmn_5000')).toEqual({ sale: 5000, cost: 4900 });
       expect(
         (await call('POST', '/admin/game-topup/sync', stranger)).status,
@@ -6044,6 +6044,29 @@ describe('local supabase', () => {
         pay_to_amount: '10',
         pay_to_ref1: '0812345678',
       });
+
+      // ---- VIP: เติมมือถือจ่ายเต็ม · บัตรยังได้ส่วนลด VIP ตามเดิม ----
+      await database.query(
+        `insert into public.user_memberships (user_id, plan_id, expires_at)
+         select $1, id, now() + interval '30 days' from public.membership_plans
+          where discount_percent > 0 order by discount_percent desc limit 1`,
+        [signup.user!.id],
+      );
+      const beforeVip = await balance();
+      expect((await buy(tenBaht.variant_id, '0812345678')).status).toBe(201);
+      expect(await balance()).toBe(beforeVip - 990);
+      const vipCard = (await detail('card-tmn')).packages[0]!;
+      const afterMobile = await balance();
+      expect((await buy(vipCard.variant_id)).status).toBe(201);
+      expect(afterMobile - (await balance())).toBeLessThan(vipCard.price_satang);
+      await database.query(
+        'delete from public.user_memberships where user_id = $1',
+        [signup.user!.id],
+      );
+      await database.query(
+        'update public.profiles set balance_satang = $2 where id = $1',
+        [signup.user!.id, beforeVip],
+      );
 
       // ---- ราคาตัวแทน = ทุน 9.70 + 0.10 · ลูกค้าปลีกยังเห็นและจ่าย 9.90 ----
       const agentRule = (baht: number | null) =>

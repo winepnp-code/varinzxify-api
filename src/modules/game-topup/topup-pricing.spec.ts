@@ -20,6 +20,13 @@ const rule = (r: Partial<PricingRule>): PricingRule => ({
 });
 
 describe('topup pricing', () => {
+  it('มือถือค่าเริ่มต้น: ปลีก = หน้าบัตร + 2 บาท · ตัวแทน = ทุน + 1 บาท', () => {
+    const r = DEFAULT_RULES.mtopup;
+    const p = salePrice(100, 3, r);
+    expect(p).toEqual({ sale_satang: 10200, cost_satang: 9700, profit_satang: 500 });
+    expect(agentPrice(p.sale_satang, p.cost_satang, r)).toBe(9800);
+  });
+
   it('ราคาตัวแทน: ทุน + กำไรตัวแทน ไม่เกินราคาปลีก ไม่ต่ำกว่าทุน · ไม่ตั้ง = null', () => {
     expect(agentPrice(10200, 9700, rule({}))).toBeNull();
     expect(agentPrice(10200, 9700, rule({ agent_markup_percent: 1 }))).toBe(9797);
@@ -54,7 +61,7 @@ describe('topup pricing', () => {
   });
 
   it('face_plus: ขายราคาหน้าบัตร ร้านได้ส่วนลด wePAY เป็นกำไร · cap_at_face ไม่ให้เกินหน้าบัตร', () => {
-    expect(salePrice(100, 3, DEFAULT_RULES.mtopup)).toEqual({
+    expect(salePrice(100, 3, DEFAULT_RULES.cashcard)).toEqual({
       sale_satang: 10000,
       cost_satang: 9700,
       profit_satang: 300,

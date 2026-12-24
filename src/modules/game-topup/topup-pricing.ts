@@ -37,12 +37,14 @@ export const DEFAULT_RULES: Record<WepayType, PricingRule> = {
     round: 'none',
     cap_at_face: false,
   },
+  // เติมเงินมือถือ: ปลีก = หน้าบัตร + 2 บาท · ตัวแทน = ทุน + 1 บาท (ตรงกับ migration 20270119000000)
   mtopup: {
     mode: 'face_plus',
     markup_percent: 0,
-    markup_baht: 0,
+    markup_baht: 2,
     round: 'none',
-    cap_at_face: true,
+    cap_at_face: false,
+    agent_markup_baht: 1,
   },
   cashcard: {
     mode: 'face_plus',
