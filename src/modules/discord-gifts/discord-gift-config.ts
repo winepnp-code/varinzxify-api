@@ -10,11 +10,16 @@ import { decryptSecret } from '../../shared/security/services/crypto.service';
  */
 export const DISCORD_ENABLED_CACHE = 'cms:v1:discord-gift-enabled';
 
+const NO_TABLE = new Set(['PGRST205', '42P01']);
+
 type Row = { api_key_enc: string | null; webhook_secret_enc: string | null; enabled: boolean };
 
 export async function discordGiftConfig() {
-  const [row] = unwrap<Row[]>(await db().from('discord_gift_connection')
-    .select('api_key_enc,webhook_secret_enc,enabled').eq('id', true).limit(1));
+  const result = await db().from('discord_gift_connection')
+    .select('api_key_enc,webhook_secret_enc,enabled').eq('id', true).limit(1);
+  // ฐานข้อมูลยังไม่ได้รัน migration ของร้านนี้ (ไม่มีตาราง) = ร้านปิด · งานตั้งเวลาข้ามเงียบ ๆ ไม่ error
+  if (result.error && NO_TABLE.has(result.error.code)) return { apiKey: null, webhookSecret: null, enabled: false };
+  const [row] = unwrap<Row[]>(result);
   const read = (value: string | null | undefined) => value ? decryptSecret(value, requireEnv('INVENTORY_ENCRYPTION_KEY')) : null;
   return {
     apiKey: read(row?.api_key_enc) ?? (process.env.DISCORD_GIFT_API_KEY || null),

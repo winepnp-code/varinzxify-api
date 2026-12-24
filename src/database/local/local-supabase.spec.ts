@@ -154,6 +154,22 @@ describe('Discord Gift and manual font email', () => {
     }
   });
 
+  it('keeps the shop working when the Discord migration has not been applied yet', async () => {
+    const db = await localDb();
+    vi.stubEnv('DISCORD_GIFT_ENABLED', 'true');
+    vi.stubEnv('DISCORD_GIFT_API_KEY', 'dg_live_fixture');
+    await db.exec('alter table public.discord_gift_connection rename to discord_gift_connection_off');
+    try {
+      const { runJob } = await import('../../jobs');
+      expect([await runJob('discord-gift-catalog'), await runJob('discord-gift-delivery')].every((result) => result !== null)).toBe(true);
+      expect((await call('GET', '/storefront/settings')).status).toBe(200);
+      expect((await call('GET', '/discord-gifts')).body?.data).toMatchObject({ enabled: false, products: [] });
+    } finally {
+      await db.exec('alter table public.discord_gift_connection_off rename to discord_gift_connection');
+      vi.unstubAllEnvs();
+    }
+  });
+
   // ร้านของตกแต่ง Discord: ราคาตามระดับ ค้นหา/หมวด และเส้นทางเงินเมื่อผู้ให้บริการส่งไม่ได้ (modules/discord-gifts)
   it('sells Discord items by price tier and never keeps money the partner did not charge', async () => {
     const db = await localDb();
