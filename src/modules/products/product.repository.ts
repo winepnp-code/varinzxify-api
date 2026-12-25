@@ -1,4 +1,4 @@
-import { rangeOf, unwrap } from '../../common/http/http';
+import { errors, rangeOf, unwrap } from '../../common/http/http';
 import type { ProductVariant, SaleType } from '../../database';
 import { db } from '../../database/supabase.service';
 import { disabledFontTiers } from '../fonts/font-availability';
@@ -92,6 +92,7 @@ const ORDER: Record<
   ProductListQuery['sort'],
   { column: string; ascending: boolean }
 > = {
+  manual: { column: 'sort', ascending: true },
   popular: { column: 'sold_count', ascending: false },
   newest: { column: 'created_at', ascending: false },
   rating: { column: 'rating_avg', ascending: false },
@@ -99,6 +100,31 @@ const ORDER: Record<
   price_asc: { column: 'sort', ascending: true },
   price_desc: { column: 'sort', ascending: true },
 };
+
+/**
+ * ลำดับสินค้าแนะนำหน้าแรก = รายการ id ใน store_settings key นี้ (ไม่เปิดให้หน้าร้านอ่านตรง)
+ *   แยกจากลำดับในหมวด (products.sort) → เรียงกลุ่มหนึ่งไม่กระทบอีกกลุ่ม
+ */
+const FEATURED_ORDER_KEY = 'featured_order';
+/** กลุ่มที่จัดลำดับได้มีสินค้าได้ไม่เกินเท่านี้ (ตรงกับ dtos/product.dto.ts productReorder) */
+const MAX_ORDER = 500;
+
+/** อ่านลำดับสินค้าแนะนำ · ยังไม่เคยจัดหรืออ่านไม่ได้ = ว่าง → หน้าร้านเรียงตามยอดขาย */
+async function featuredOrder(): Promise<string[]> {
+  const { data } = await db()
+    .from('store_settings')
+    .select('value')
+    .eq('key', FEATURED_ORDER_KEY)
+    .maybeSingle();
+  const ids = (data as { value?: { ids?: unknown } } | null)?.value?.ids;
+  return Array.isArray(ids) ? (ids as string[]) : [];
+}
+
+/** เรียงตามลำดับที่จัดไว้ · ตัวที่ยังไม่เคยจัด (เพิ่งติดดาว) อยู่หน้าสุด เหมือนสินค้าใหม่ในหมวด */
+function byFeaturedOrder<T extends { id: string }>(items: T[], ids: string[]): T[] {
+  const rank = new Map(ids.map((id, i) => [id, i]));
+  return [...items].sort((a, b) => (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1));
+}
 
 export const productRepository = {
   /**
@@ -158,7 +184,10 @@ export const productRepository = {
   async list(
     query: ProductListQuery,
   ): Promise<{ items: ProductListItem[]; total: number }> {
-    const order = ORDER[query.sort];
+    // สินค้าแนะนำที่จัดเอง: ลำดับอยู่นอกตาราง → ดึงทั้งกลุ่มมาเรียงก่อน แล้วค่อยตัดหน้า (ท้ายฟังก์ชัน)
+    const featured =
+      query.sort === 'manual' && query.featured ? await featuredOrder() : null;
+    const order = ORDER[featured ? 'popular' : query.sort];
     let req = db()
       .from('products')
       // หมวดที่ถูกซ่อน (categories.active = false) ไม่แสดงสินค้าในหมวดนั้นหน้าร้าน
@@ -170,8 +199,10 @@ export const productRepository = {
       // สินค้าหมด (out_of_stock) ไว้ท้ายทุกหน้า: active < out_of_stock ตามตัวอักษร
       .order('status', { ascending: true })
       .order(order.column, { ascending: order.ascending })
-      .order('sort', { ascending: true })
-      .range(...rangeOf(query));
+      .order(query.sort === 'manual' ? 'sold_count' : 'sort', {
+        ascending: query.sort !== 'manual',
+      })
+      .range(...(featured ? rangeOf({ page: 1, pageSize: MAX_ORDER }) : rangeOf(query)));
     // หมวดรวม (มีหมวดย่อย) = สินค้าในหมวดย่อยทุกชั้น ← categories/category.service.ts slugsWithin
     if (query.category)
       req = req.in('cat.slug', await categoryService.slugsWithin(query.category));
@@ -212,9 +243,14 @@ export const productRepository = {
       items.sort(
         (a, b) => (b.from_price_satang ?? 0) - (a.from_price_satang ?? 0),
       );
+    if (featured) items = byFeaturedOrder(items, featured);
     // สต๊อกนับได้แล้วเหลือ 0 ก็ถือว่าหมด ไปไว้ท้ายหน้านี้ (ลำดับอื่นคงเดิม)
     const out = (i: ProductListItem) => i.status === 'out_of_stock' || i.stock_total === 0;
     items = [...items.filter((i) => !out(i)), ...items.filter(out)];
+    if (featured) {
+      const [from, to] = rangeOf(query);
+      items = items.slice(from, to + 1);
+    }
     return { items, total: count ?? items.length };
   },
 
@@ -332,6 +368,75 @@ export const productRepository = {
         .select('id'),
     );
     return saved.id;
+  },
+
+  /** สินค้าในกลุ่มที่จะจัดลำดับ เรียงแบบเดียวกับที่หน้าร้านแสดง (categoryId = null → สินค้าแนะนำ) */
+  async orderList(categoryId: string | null) {
+    const q = db()
+      .from('products')
+      .select('id, name, status, images:product_images(storage_path, sort)')
+      .neq('status', 'archived');
+    const rows = unwrap(
+      await (categoryId ? q.eq('category_id', categoryId) : q.eq('is_featured', true))
+        .order(categoryId ? 'sort' : 'sold_count', { ascending: Boolean(categoryId) })
+        .order('sold_count', { ascending: false })
+        .order('name')
+        .limit(MAX_ORDER),
+    ) as unknown as {
+      id: string;
+      name: string;
+      status: string;
+      images: { storage_path: string; sort: number }[];
+    }[];
+    const sorted = categoryId ? rows : byFeaturedOrder(rows, await featuredOrder());
+    return sorted.map(({ images, ...r }) => ({
+      ...r,
+      image_path: [...images].sort((a, b) => a.sort - b.sort)[0]?.storage_path ?? null,
+    }));
+  },
+
+  /** บันทึกลำดับทั้งกลุ่ม: หมวด → products.sort · สินค้าแนะนำ → store_settings (featured_order) */
+  async reorder(ids: string[], categoryId: string | null, userId: string) {
+    // ทุกตัวต้องอยู่ในกลุ่มนี้จริง ไม่งั้นไม่บันทึกเลย (แบ่งถามทีละ 100 กัน URL ยาวเกิน)
+    const current: { id: string; sort: number }[] = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const q = db().from('products').select('id, sort').in('id', ids.slice(i, i + 100));
+      current.push(
+        ...(unwrap(
+          await (categoryId ? q.eq('category_id', categoryId) : q.eq('is_featured', true)),
+        ) as { id: string; sort: number }[]),
+      );
+    }
+    const before = new Map(current.map((p) => [p.id, p.sort]));
+    if (new Set(ids).size !== ids.length || before.size !== ids.length)
+      throw errors.conflict(
+        'product_mixed_groups',
+        'รายการสินค้าเปลี่ยนไปแล้ว ปิดแล้วเปิดหน้าต่างจัดลำดับใหม่',
+      );
+
+    if (!categoryId) {
+      unwrap(
+        await db()
+          .from('store_settings')
+          .upsert({ key: FEATURED_ORDER_KEY, value: { ids }, is_public: false, updated_by: userId })
+          .select('key')
+          .single(),
+      );
+      return;
+    }
+    // แก้เฉพาะตัวที่ลำดับเปลี่ยน ทีละ 20 ตัว · เน็ตหลุดกลางทาง = กดบันทึกซ้ำได้ ผลเหมือนเดิม
+    const changed = ids
+      .map((id, i) => ({ id, sort: i + 1 }))
+      .filter((p) => before.get(p.id) !== p.sort);
+    for (let i = 0; i < changed.length; i += 20) {
+      const results = await Promise.all(
+        changed
+          .slice(i, i + 20)
+          .map((p) => db().from('products').update({ sort: p.sort }).eq('id', p.id)),
+      );
+      const failed = results.find((r) => r.error);
+      if (failed) throw failed.error;
+    }
   },
 
   async archive(id: string) {

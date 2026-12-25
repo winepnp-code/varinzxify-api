@@ -262,6 +262,13 @@ r.post(
   async (c) => productService.upsert(await c.actor(), await c.body()),
   { status: 201 },
 );
+// จัดลำดับสินค้า (ต้องอยู่ก่อน /products/:id)
+r.get('/products/order', async (c) =>
+  productService.orderList(await c.actor(), str(c.query.category) || undefined),
+);
+r.post('/products/reorder', async (c) =>
+  productService.reorder(await c.actor(), await c.body()),
+);
 r.get('/products/:id', async (c) =>
   opsService.productDetail(await c.actor(), c.param('id')),
 );

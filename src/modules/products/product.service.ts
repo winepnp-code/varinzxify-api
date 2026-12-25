@@ -6,8 +6,11 @@ import {
   type ProductListQuery,
   productListQuery,
   type ProductUpsert,
+  productReorder,
   productUpsert,
 } from './dtos/product.dto';
+import { z } from 'zod';
+
 import { storefrontClearance } from './clearance';
 import { productPermissions } from './product.permissions';
 import { productRepository } from './product.repository';
@@ -70,7 +73,7 @@ export const productService = {
       const [featured, bestSellers, newArrivals, onSale, clearance, flashSaleEndsAt] =
         await Promise.all([
           productRepository.list(
-            productListQuery.parse({ featured: true, pageSize: 8 }),
+            productListQuery.parse({ featured: true, sort: 'manual', pageSize: 8 }),
           ),
           productRepository.list(
             productListQuery.parse({ sort: 'popular', pageSize: 8 }),
@@ -104,6 +107,23 @@ export const productService = {
     const savedId = await productRepository.upsert(data, id, syncPrices);
     await invalidate('catalog:v1:*'); // หน้าร้านเห็นข้อมูลใหม่โดยไม่ต้อง deploy
     return { id: savedId };
+  },
+
+  /** รายการสำหรับหน้าต่างจัดลำดับ · ไม่ส่งหมวด = สินค้าแนะนำหน้าแรก */
+  async orderList(actor: Actor | null, category?: string) {
+    productPermissions.manage(actor);
+    return productRepository.orderList(category ? z.uuid().parse(category) : null);
+  },
+
+  async reorder(actor: Actor | null, input: unknown) {
+    const { userId } = productPermissions.manage(actor);
+    const { ids, category_id } = productReorder.parse(input);
+    try {
+      await productRepository.reorder(ids, category_id, userId);
+    } finally {
+      await invalidate('catalog:v1:*'); // บันทึกได้บางส่วนก็ต้องล้างแคช หน้าร้านจะได้ตรงกับฐานข้อมูล
+    }
+    return { ok: true };
   },
 
   async archive(actor: Actor | null, id: string) {

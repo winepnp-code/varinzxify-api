@@ -97,6 +97,7 @@ type GameRow = {
     name: string;
     status: string;
     short_description: string | null;
+    sort: number;
     images: { storage_path: string; alt: string | null; sort: number }[];
     variants: {
       id: string;
@@ -112,7 +113,7 @@ type GameRow = {
 };
 
 const GAME_COLUMNS =
-  'type, company_id, name, servers, uid_pattern, bill, product:products(id, slug, name, status, short_description, images:product_images(storage_path, alt, sort), variants:product_variants(id, name, sale_price_satang, reseller_price_satang, original_price_satang, provider_sku, active, sort))';
+  'type, company_id, name, servers, uid_pattern, bill, product:products(id, slug, name, status, short_description, sort, images:product_images(storage_path, alt, sort), variants:product_variants(id, name, sale_price_satang, reseller_price_satang, original_price_satang, provider_sku, active, sort))';
 
 /** ตัวอย่าง UID ที่แสดงใต้ช่องกรอก (อ่านจากรูปแบบของ wePAY แบบง่าย) */
 function uidHint(game: Pick<GameRow, 'type' | 'servers' | 'uid_pattern'>) {
@@ -138,9 +139,10 @@ async function listedGames(type?: WepayType) {
   let q = db().from('game_topup_games').select(GAME_COLUMNS);
   if (type) q = q.eq('type', type);
   const rows = unwrap(await q.order('name')) as unknown as GameRow[];
-  return rows.filter(
-    (g) => g.product && ['active', 'out_of_stock'].includes(g.product.status),
-  );
+  return rows
+    .filter((g) => g.product && ['active', 'out_of_stock'].includes(g.product.status))
+    // ลำดับที่แอดมินจัดเอง (products.sort) · เท่ากัน = ตามชื่อเหมือนเดิม
+    .sort((a, b) => a.product!.sort - b.product!.sort);
 }
 
 /** ราคาที่ผู้ชมคนนี้จ่าย: ตัวแทน + ตั้งราคาตัวแทนไว้ = ราคาตัวแทน · ที่เหลือ = ราคาปลีก (ตัดเงินจริงที่ place_order) */
@@ -171,6 +173,7 @@ export const gameTopupService = {
           company_id: g.company_id,
           slug: g.product!.slug,
           name: g.product!.name,
+          sort: g.product!.sort,
           image: cover(g.product!.images),
           from_satang: prices.length ? Math.min(...prices) : null,
           packages: prices.length,

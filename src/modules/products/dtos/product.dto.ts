@@ -15,7 +15,8 @@ export const productListQuery = z.object({
   // กรองตามชนิดสินค้า → ใช้แยกช่องทางขาย (เติมเกม /games = game, ขายฟอนต์ /fonts = font)
   kind: z.enum(PRODUCT_KINDS).optional(),
   sort: z
-    .enum(['popular', 'newest', 'price_asc', 'price_desc', 'rating'])
+    // manual = ลำดับที่แอดมินจัดเอง (ยังไม่เคยจัด = ตามยอดขาย)
+    .enum(['manual', 'popular', 'newest', 'price_asc', 'price_desc', 'rating'])
     .default('popular'),
   featured: z.coerce.boolean().optional(),
   onSale: z.coerce.boolean().optional(),
@@ -118,3 +119,9 @@ export const productUpsert = z.object({
   variants: z.array(variantInput).min(1).max(1000),
 });
 export type ProductUpsert = z.infer<typeof productUpsert>;
+
+/** กลุ่มที่จัดลำดับ: หมวดหนึ่ง หรือสินค้าแนะนำหน้าแรก (category_id = null) */
+export const productReorder = z.object({
+  category_id: z.uuid().nullable(),
+  ids: z.array(z.uuid()).min(1).max(500),
+});

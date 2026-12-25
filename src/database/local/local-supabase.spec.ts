@@ -2943,6 +2943,56 @@ describe('local supabase', () => {
     await (await localDb()).query(`update public.products set status = 'archived' where slug like 'split-fixture-%'`);
   });
 
+  it('จัดลำดับสินค้า: ในหมวดและสินค้าแนะนำแยกกัน มีผลกับหน้าร้าน', async () => {
+    const cat = async (slug: string) =>
+      ((await call('POST', '/admin/categories', adminToken, { name: slug, slug, parent_id: null })).body!.data as { id: string }).id;
+    const category_id = await cat('order-fixture');
+    const other = await cat('order-fixture-2');
+    const make = async (slug: string, category = category_id) =>
+      ((await call('POST', '/admin/products', adminToken, {
+        category_id: category, slug: `order-${slug}`, name: `Order ${slug}`, status: 'active', is_featured: true, variants: [VARIANT],
+      })).body!.data as { id: string }).id;
+    const [a, b, c] = [await make('a'), await make('b'), await make('c')];
+    const x = await make('x', other);
+    // ยอดขาย c มากสุด → ยังไม่จัด = ตามยอดขาย
+    await (await localDb()).query('update public.products set sold_count = 5 where id = $1', [c]);
+    const shop = async (query: string) => {
+      const res = await call('GET', `/products?${query}`);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return (res.body!.data as { id: string }[]).map((p) => p.id);
+    };
+    const manual = 'category=order-fixture&sort=manual';
+    expect((await shop(manual))[0]).toBe(c);
+    const save = (ids: string[], category: string | null) =>
+      call('POST', '/admin/products/reorder', adminToken, { ids, category_id: category });
+
+    expect((await save([b, a, c], category_id)).status).toBe(200);
+    expect(await shop(manual)).toEqual([b, a, c]);
+    expect((await shop('category=order-fixture&sort=popular'))[0]).toBe(c);
+    const listed = (await call('GET', `/admin/products/order?category=${category_id}`, adminToken)).body!.data as { id: string }[];
+    expect(listed.map((p) => p.id)).toEqual([b, a, c]);
+
+    // สินค้าแนะนำข้ามหมวดได้ และไม่กระทบลำดับในหมวด
+    expect((await save([x, c, a, b], null)).status).toBe(200);
+    const mine = new Set([a, b, c, x]);
+    expect((await shop('featured=1&sort=manual&pageSize=60')).filter((id) => mine.has(id))).toEqual([x, c, a, b]);
+    expect(await shop(manual)).toEqual([b, a, c]);
+    // แบ่งหน้าแล้วต่อกันได้ครบ ไม่ซ้ำไม่ตกหล่น · ลำดับไม่หลุดไปในค่าตั้งสาธารณะ
+    const all = await shop('featured=1&sort=manual&pageSize=60');
+    const pages = [await shop('featured=1&sort=manual&pageSize=2&page=1'), await shop('featured=1&sort=manual&pageSize=2&page=2')];
+    expect(pages.flat()).toEqual(all.slice(0, 4));
+    expect((await (await localDb()).query("select is_public from public.store_settings where key = 'featured_order'")).rows)
+      .toEqual([{ is_public: false }]);
+    const adminOrder = (await call('GET', '/admin/products/order', adminToken)).body!.data as { id: string }[];
+    expect(adminOrder.map((p) => p.id).filter((id) => mine.has(id))).toEqual([x, c, a, b]);
+
+    // ปนสินค้านอกหมวด = ไม่บันทึกเลย · คนทั่วไปเรียกไม่ได้
+    expect((await save([c, x], category_id)).body?.error?.code).toBe('product_mixed_groups');
+    expect(await shop(manual)).toEqual([b, a, c]);
+    expect((await call('POST', '/admin/products/reorder', undefined, { ids: [a], category_id })).status).toBe(401);
+    await (await localDb()).query("update public.products set status = 'archived', is_featured = false where slug like 'order-_'");
+  });
+
   it('members: admin edits info and password, bans and unbans', async () => {
     const b = browser();
     const su = await b.auth.signUp({
@@ -5773,6 +5823,13 @@ describe('local supabase', () => {
         packages: { variant_id: string }[];
       };
       expect(genshin.servers).toEqual([{ value: 'AS', name: 'Asia' }]);
+      // นำเข้าซ้ำ: ลำดับและดาวแนะนำที่แอดมินตั้งต้องไม่หาย
+      await database.query("update public.products set sort = 7, is_featured = true where slug = 'topup-genshin'");
+      expect((await call('POST', '/admin/game-topup/import', adminToken, {
+        company_id: 'GENSHIN', category_id: categories[0]!.id, status: 'active',
+      })).status).toBeLessThan(300);
+      expect((await database.query("select sort, is_featured from public.products where slug = 'topup-genshin'")).rows)
+        .toEqual([{ sort: 7, is_featured: true }]);
       const g = (server?: string) =>
         call('POST', '/game-topup/orders', token, {
           variant_id: genshin.packages[0]!.variant_id,
