@@ -2902,6 +2902,47 @@ describe('local supabase', () => {
     ).toBe(204);
   });
 
+  it('admin products: แยกหน้าแอปพรีเมียม / wePAY และกรองตามสต๊อก', async () => {
+    const category_id = ((await call('GET', '/categories')).body!.data as { id: string }[])[0]!.id;
+    const make = async (slug: string, extra: Record<string, unknown>, variant: Record<string, unknown>) => {
+      const res = await call('POST', '/admin/products', adminToken, {
+        category_id, slug: `split-fixture-${slug}`, name: `Split ${slug}`, status: 'active', ...extra,
+        variants: [{ ...VARIANT, ...variant }],
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      return (res.body!.data as { id: string }).id;
+    };
+    await make('app', {}, {});
+    const empty = await make('app-empty', {}, { delivery_mode: 'inventory' });
+    await make('wepay', { kind: 'mobile' }, { delivery_mode: 'provider', provider_sku: 'wepay.mtopup.12CALL.50' });
+    // เกมที่แอดมินส่งเอง ไม่ใช่ของ wePAY → อยู่แค่หน้ารวม
+    await make('game-manual', { kind: 'game' }, {});
+
+    type Row = { slug: string; in_stock: boolean; variants: { name: string; sale_price_satang: number; available: number | null }[] };
+    const list = async (query: string) => {
+      const res = await call('GET', `/admin/products?q=split-fixture&${query}`, adminToken);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return res.body!.data as Row[];
+    };
+    const slugs = async (query: string) => (await list(query)).map((r) => r.slug.replace('split-fixture-', '')).sort();
+    expect(await slugs('')).toEqual(['app', 'app-empty', 'game-manual', 'wepay']);
+    expect(await slugs('group=app')).toEqual(['app', 'app-empty']);
+    expect(await slugs('group=wepay')).toEqual(['wepay']);
+    expect(await slugs('group=wepay&kind=game')).toEqual([]);
+    expect(await slugs('group=app&stock=out')).toEqual(['app-empty']);
+    expect(await slugs('group=app&stock=in')).toEqual(['app']);
+    expect(await slugs(`group=app&category=${category_id}`)).toEqual(['app', 'app-empty']);
+    expect((await list('group=app&stock=out'))[0]).toMatchObject({
+      in_stock: false, variants: [{ sale_price_satang: 9900, available: 0 }],
+    });
+
+    // เก็บถาวรแล้วหายจากหน้าแยก เห็นเมื่อเลือกสถานะเอง
+    expect((await call('DELETE', `/admin/products/${empty}`, adminToken)).status).toBe(204);
+    expect(await slugs('group=app')).toEqual(['app']);
+    expect(await slugs('group=app&status=archived')).toEqual(['app-empty']);
+    await (await localDb()).query(`update public.products set status = 'archived' where slug like 'split-fixture-%'`);
+  });
+
   it('members: admin edits info and password, bans and unbans', async () => {
     const b = browser();
     const su = await b.auth.signUp({

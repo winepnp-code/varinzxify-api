@@ -34,32 +34,135 @@ const IMAGE_EXT: Record<string, string> = {
 };
 const dateRange = z.object({ from: z.iso.date(), to: z.iso.date() });
 
+/** ตัวกรองรายการสินค้าหลังบ้าน (productsList) · ค่าที่ไม่รู้จัก = ไม่กรอง */
+const productFilter = z.object({
+  group: z.enum(['app', 'wepay']).optional().catch(undefined),
+  kind: z.enum(['app', 'game', 'mobile', 'card', 'bill']).optional().catch(undefined),
+  status: z.enum(['active', 'draft', 'out_of_stock', 'archived']).optional().catch(undefined),
+  category: z.uuid().optional().catch(undefined),
+  stock: z.enum(['in', 'out']).optional().catch(undefined),
+});
+type ProductListRow = {
+  id: string;
+  slug: string;
+  name: string;
+  kind: string;
+  status: string;
+  is_featured: boolean;
+  sold_count: number;
+  rating_avg: number | null;
+  updated_at: string;
+  category: { name: string } | null;
+  images: { storage_path: string; sort: number }[];
+  variants: {
+    id: string;
+    name: string;
+    sale_price_satang: number;
+    active: boolean;
+    sort: number;
+    delivery_mode: string;
+    form_template_id: string | null;
+  }[];
+};
+
+/** จำนวนพร้อมขายของแต่ละตัวเลือก ← view variant_stock · ข้ามสินค้าที่ส่งผ่าน wePAY ล้วน (ไม่มีสต๊อกให้นับ) */
+async function stockByVariant(rows: ProductListRow[]) {
+  const ids = rows
+    .filter((r) => r.variants.some((v) => v.delivery_mode !== 'provider'))
+    .map((r) => r.id);
+  const out = new Map<string, number | null>();
+  // แบ่งทีละ 50 สินค้า กัน URL ยาวเกินและผลลัพธ์เกินเพดานต่อครั้ง
+  for (let i = 0; i < ids.length; i += 50) {
+    const part = unwrap(
+      await db()
+        .from('variant_stock')
+        .select('variant_id, available')
+        .in('product_id', ids.slice(i, i + 50)),
+    ) as { variant_id: string; available: number | null }[];
+    for (const s of part) out.set(s.variant_id, s.available);
+  }
+  return out;
+}
+
 /**
  * งานหลังบ้านเฉพาะทาง (นอกเหนือ CRUD ทั่วไป) — ทุกฟังก์ชันตรวจสิทธิ์ก่อน
  */
 export const opsService = {
   /* ------------------------------ สินค้า */
+  /**
+   * รายการสินค้าหลังบ้าน (ไม่รวมฟอนต์ ซึ่งจัดการที่ /admin/fonts)
+   *   group=app   → หน้า /admin/products/apps  (แอปพรีเมียม = products.kind 'app')
+   *   group=wepay → หน้า /admin/products/wepay (มีตัวเลือกที่ผูกรหัส wepay.*) กรองย่อยด้วย kind
+   *   ไม่ใส่ group → หน้า /admin/products (ทั้งหมด)
+   * ตัวกรองอื่น: status · category (id หมวด) · stock=in|out · q
+   */
   async productsList(actor: Actor | null, params: Record<string, unknown>) {
     requirePermission(actor, 'products.manage');
     const page = paginationSchema.parse({ pageSize: 25, ...params });
+    const f = productFilter.parse(params);
+    const wepay = f.group === 'wepay';
     let q = db()
       .from('products')
       .select(
-        'id, slug, name, status, is_featured, sold_count, rating_avg, sort, category:categories(name), variants:product_variants(id)',
+        `id, slug, name, kind, status, is_featured, sold_count, rating_avg, sort, updated_at,
+        category:categories(name),
+        images:product_images(storage_path, sort),
+        variants:product_variants(id, name, sale_price_satang, active, sort, delivery_mode, form_template_id)
+        ${wepay ? ', wepay:product_variants!inner(id)' : ''}`,
         { count: 'exact' },
       )
-      // ฟอนต์จัดการที่หน้า /admin/fonts แยก (fonts/font.admin.ts) ไม่ปนกับสินค้าทั่วไป
       .neq('kind', 'font')
       .order('sort')
       .order('name')
-      .range(...rangeOf(page));
-    if (typeof params.status === 'string' && params.status)
-      q = q.eq('status', params.status);
+      .order('id');
+    if (f.group === 'app') q = q.eq('kind', 'app');
+    if (wepay) q = q.like('wepay.provider_sku', 'wepay.%');
+    if (f.kind) q = q.eq('kind', f.kind);
+    if (f.category) q = q.eq('category_id', f.category);
+    if (f.status) q = q.eq('status', f.status);
+    // หน้าแยกหมวด: ของที่เก็บถาวรแล้วไม่โชว์ ต้องเลือกสถานะ «เก็บถาวร» เอง
+    else if (f.group) q = q.neq('status', 'archived');
     const t = term(params.q);
     if (t) q = q.or(`name.ilike.%${t}%,slug.ilike.%${t}%`);
-    const { data, error, count } = await q;
+    // กรองตามสต๊อกต้องนับสต๊อกก่อนแล้วค่อยแบ่งหน้า (สต๊อกอยู่ใน view variant_stock)
+    const [from, to] = f.stock ? [0, 999] : rangeOf(page);
+    const { data, error, count } = await q.range(from, to);
     if (error) throw error;
-    return { items: data ?? [], meta: pageMeta(page, count ?? 0) };
+
+    const rows = (data ?? []) as unknown as ProductListRow[];
+    const stock = await stockByVariant(rows);
+    const items = rows.map(({ images, variants, ...r }) => {
+      const list = [...variants]
+        .sort((a, b) => a.sort - b.sort)
+        // available: null = ไม่นับสต๊อก (ส่งเอง/wePAY)
+        .map((v) => ({ ...v, available: stock.get(v.id) ?? null }));
+      return {
+        id: r.id,
+        slug: r.slug,
+        name: r.name,
+        kind: r.kind,
+        status: r.status,
+        is_featured: r.is_featured,
+        sold_count: r.sold_count,
+        rating_avg: r.rating_avg,
+        updated_at: r.updated_at,
+        category: r.category,
+        image_path:
+          [...images].sort((a, b) => a.sort - b.sort)[0]?.storage_path ?? null,
+        variants: list,
+        // มีของ = มีตัวเลือกที่เปิดขายและยังไม่หมด อย่างน้อย 1 ตัว
+        in_stock:
+          r.status !== 'out_of_stock' &&
+          list.some((v) => v.active && (v.available === null || v.available > 0)),
+      };
+    });
+    if (!f.stock) return { items, meta: pageMeta(page, count ?? 0) };
+    const matched = items.filter((i) => i.in_stock === (f.stock === 'in'));
+    const [start, end] = rangeOf(page);
+    return {
+      items: matched.slice(start, end + 1),
+      meta: pageMeta(page, matched.length),
+    };
   },
 
   async productDetail(actor: Actor | null, id: string) {
