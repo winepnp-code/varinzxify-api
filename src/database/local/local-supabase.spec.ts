@@ -3471,6 +3471,21 @@ describe('local supabase', () => {
       call('POST', `/admin/customers/${id}/balance`, token, { set_satang: set, expected_satang: expected });
     expect((await setBalance(boss.id, 9900, 0, boss.token)).body!.error!.code).toBe('self_balance');
     expect((await setBalance(boss.id, 9900, 0)).status).toBe(200);
+    // ประวัติเงินบอกว่าใครปรับ · manual=1 = เฉพาะที่ทีมงานปรับเอง · ลูกค้าไม่เห็นชื่อทีมงาน
+    await db.query("update public.wallet_transactions set created_at = created_at - interval '1 minute' where user_id = $1", [boss.id]);
+    expect((await setBalance(boss.id, 9000, 9900)).status).toBe(200);
+    await db.query(
+      "insert into public.wallet_transactions (user_id, delta_satang, balance_after, reason, ref_id) values ($1, -100, 8900, 'purchase', gen_random_uuid()), ($1, 100, 9000, 'refund', gen_random_uuid())",
+      [boss.id],
+    );
+    type Entry = { delta_satang: number; actor: { display_name: string; customer_code: string } | null };
+    const wallet = async (query = '') =>
+      (await call('GET', `/admin/customers/${boss.id}/wallet${query}`, adminToken)).body!.data as Entry[];
+    expect(await wallet()).toHaveLength(4);
+    const manual = await wallet('?manual=1');
+    expect(manual.map((t) => t.delta_satang)).toEqual([-900, 9900]);
+    expect(manual.every((t) => t.actor?.display_name === 'Admin' && /^VZX-/.test(t.actor.customer_code))).toBe(true);
+    expect(JSON.stringify((await call('GET', '/wallet', boss.token)).body)).not.toContain('actor');
     const owner = (
       await db.query<{ id: string; balance: number }>(
         "select id, balance_satang::int as balance from public.profiles where email = 'admin@test.local'",

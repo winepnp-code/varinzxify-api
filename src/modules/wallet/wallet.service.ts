@@ -418,6 +418,10 @@ export const walletService = {
     };
   },
 
+  /**
+   * GET /admin/customers/:id/wallet — ประวัติเงิน + ใครเป็นคนทำ (actor)
+   *   ?manual=1 = เฉพาะที่ทีมงานเพิ่ม/หัก/คืนเครดิตเอง (ไม่มีออเดอร์หรือรายการเติมเงินต้นทาง)
+   */
   async history(
     actor: Actor | null,
     userId: string,
@@ -425,15 +429,29 @@ export const walletService = {
   ) {
     requirePermission(actor, 'customers.read');
     const page = paginationSchema.parse({ pageSize: 20, ...params });
-    const { data, error, count } = await db()
+    let query = db()
       .from('wallet_transactions')
-      .select('id, delta_satang, balance_after, reason, note, created_at', {
-        count: 'exact',
-      })
-      .eq('user_id', userId)
+      .select(
+        'id, delta_satang, balance_after, reason, note, created_at, ref_id, actor:profiles!wallet_transactions_actor_id_fkey(display_name, username, customer_code)',
+        { count: 'exact' },
+      )
+      .eq('user_id', userId);
+    if (params.manual === '1')
+      query = query.in('reason', ['adjust', 'refund']).is('ref_id', null);
+    const { data, error, count } = await query
       .order('created_at', { ascending: false })
       .range(...rangeOf(page));
     if (error) throw error;
-    return { items: data ?? [], meta: pageMeta(page, count ?? 0) };
+    const items = (data ?? []) as unknown as {
+      id: string;
+      delta_satang: number;
+      balance_after: number;
+      reason: string;
+      note: string | null;
+      created_at: string;
+      ref_id: string | null;
+      actor: { display_name: string | null; username: string | null; customer_code: string } | null;
+    }[];
+    return { items, meta: pageMeta(page, count ?? 0) };
   },
 };
