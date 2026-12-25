@@ -2625,17 +2625,21 @@ describe('local supabase', () => {
           })
         ).status,
       ).toBe(404);
-      const balance = await call(
-        'POST',
-        `/admin/customers/${userId}/balance`,
-        token,
-        {
+      // เลขาปรับยอดลูกค้าได้ แต่ปรับยอดตัวเองไม่ได้
+      const customer = await browser().auth.signUp({
+        email: 'secretary-balance@test.local',
+        password: 'secretary-customer-1',
+      });
+      expect(customer.error).toBeNull();
+      const setBalance = (id: string) =>
+        call('POST', `/admin/customers/${id}/balance`, token, {
           set_satang: 200,
           expected_satang: 0,
           credit: false,
           note: 'fixture secretary wallet permission',
-        },
-      );
+        });
+      expect((await setBalance(userId)).body!.error!.code).toBe('self_balance');
+      const balance = await setBalance(customer.data.user!.id);
       expect(balance.status, JSON.stringify(balance.body)).toBe(200);
       expect(balance.body?.data).toEqual({ balance_satang: 200 });
     } finally {
@@ -3459,6 +3463,19 @@ describe('local supabase', () => {
     // ตัวเองเปลี่ยนตำแหน่ง/ลบตัวเองไม่ได้
     expect((await setRole(boss.id, 'customer', boss.token)).status).toBe(422);
     expect((await call('DELETE', `/admin/customers/${boss.id}`, boss.token)).status).toBe(422);
+
+    // ปรับยอดตัวเอง: แอดมินธรรมดาไม่ได้ · เจ้าของร้านได้ และปรับให้แอดมินได้ด้วย
+    const setBalance = (id: string, set: number, expected: number, token = adminToken) =>
+      call('POST', `/admin/customers/${id}/balance`, token, { set_satang: set, expected_satang: expected });
+    expect((await setBalance(boss.id, 9900, 0, boss.token)).body!.error!.code).toBe('self_balance');
+    expect((await setBalance(boss.id, 9900, 0)).status).toBe(200);
+    const owner = (
+      await db.query<{ id: string; balance: number }>(
+        "select id, balance_satang::int as balance from public.profiles where email = 'admin@test.local'",
+      )
+    ).rows[0]!;
+    expect((await setBalance(owner.id, owner.balance + 100, owner.balance)).status).toBe(200);
+    expect((await setBalance(owner.id, owner.balance, owner.balance + 100)).status).toBe(200);
 
     // ยอดเติมเงินรวมนับเฉพาะรายการเติมเงิน ไม่นับยอดที่แอดมินปรับ
     await db.query(

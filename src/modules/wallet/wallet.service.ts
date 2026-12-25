@@ -348,6 +348,9 @@ export const walletService = {
 
   async adjust(actor: Actor | null, userId: string, input: unknown) {
     const a = requireBalanceAccess(actor);
+    // ปรับยอดตัวเองได้เฉพาะเจ้าของร้าน (หน้าเว็บซ่อนปุ่มตามกติกาเดียวกัน: member-role.ts memberAccess)
+    if (a.userId === userId && !a.roles.includes('super_admin'))
+      throw errors.unprocessable('self_balance', 'ปรับยอดเงินของตัวเองไม่ได้ ให้เจ้าของร้านปรับให้');
     const data = balanceAdjust.parse(input);
     // แบบตั้งยอดใหม่ (หน้าลูกค้า balance-editor.tsx) → wallet_set คำนวณส่วนต่าง + กันยอดชนกัน
     if ('set_satang' in data) {
