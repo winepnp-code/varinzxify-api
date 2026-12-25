@@ -156,6 +156,16 @@ r.post('/customers/:id/ban', async (c) =>
 r.post('/customers/:id/unban', async (c) =>
   memberService.unban(await c.actor(), c.param('id')),
 );
+// ตั้งตำแหน่ง / ลบสมาชิก / ยอดเติมเงินรวม (แผงจัดการสมาชิกหน้า /admin/customers)
+r.put('/customers/:id/role', async (c) =>
+  memberService.setRole(await c.actor(), c.param('id'), await c.body()),
+);
+r.delete('/customers/:id', async (c) =>
+  memberService.remove(await c.actor(), c.param('id')),
+);
+r.get('/customers/:id/topups', async (c) =>
+  walletService.topupSummary(await c.actor(), c.param('id')),
+);
 // ตั้ง/ยกเลิกตัวแทน → ราคาตัวแทน + โควตาแอปพรีเมียม (users/member.service.ts setReseller)
 r.post('/customers/:id/reseller', async (c) =>
   memberService.setReseller(await c.actor(), c.param('id'), await c.body()),

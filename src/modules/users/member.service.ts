@@ -14,12 +14,30 @@ import {
   logProfileChanges,
   logProfileEvent,
 } from './profile-history';
-import { removeAvatar, usernameConflict, usernameTaken } from './user.service';
+import {
+  assertClosable,
+  eraseAccount,
+  isDeletedEmail,
+  removeAvatar,
+  usernameConflict,
+  usernameTaken,
+} from './user.service';
 
 export const memberPassword = z.object({ password: newPasswordRule });
 
 export const memberBan = z.object({
   reason: z.string().trim().min(3, 'กรุณาระบุเหตุผล').max(300),
+});
+
+/** ตำแหน่งที่ตั้งได้จากหน้าสมาชิก (super_admin ตั้งจากหน้าเว็บไม่ได้) · ชื่อไทยใช้ในประวัติบัญชี */
+const MEMBER_ROLE = {
+  customer: 'ลูกค้า',
+  reseller: 'ตัวแทน',
+  secretary: 'เลขา',
+  admin: 'แอดมิน',
+} as const;
+export const memberRole = z.object({
+  role: z.enum(['customer', 'reseller', 'secretary', 'admin']),
 });
 
 /** ระงับตลอด (ประมาณ 100 ปี) — ปลดด้วย "none" */
@@ -175,6 +193,86 @@ export const memberService = {
         .single(),
       'สมาชิก',
     );
+  },
+
+  /**
+   * PUT /admin/customers/:id/role { role } — ตั้งตำแหน่งเดียวให้สมาชิก (แทนตำแหน่งเดิม)
+   * ลูกค้า/ตัวแทน = สิทธิ์ customers.manage · เลขา/แอดมิน = ต้องมี staff.manage (Super Admin) เหมือนหน้า /admin/staff
+   * ถอนของเก่าก่อนแล้วค่อยให้ของใหม่ → ถ้าล้มกลางทาง จะเหลือสิทธิ์น้อยกว่า ไม่ใช่มากกว่า
+   */
+  async setRole(actor: Actor | null, id: string, input: unknown) {
+    const a = requirePermission(actor, 'customers.manage');
+    await assertCustomerOnly(a, id);
+    const { role } = memberRole.parse(input);
+    if (role === 'admin' || role === 'secretary')
+      requirePermission(actor, 'staff.manage');
+    const target = unwrap(
+      await db()
+        .from('profiles')
+        .select('email, user_roles!user_roles_user_id_fkey(role_code)')
+        .eq('id', id)
+        .single(),
+      'สมาชิก',
+    ) as unknown as {
+      email: string | null;
+      user_roles: { role_code: string }[];
+    };
+    if (isDeletedEmail(target.email))
+      throw errors.unprocessable('account_deleted', 'บัญชีนี้ถูกลบแล้ว');
+    const now = target.user_roles.map((r) => r.role_code);
+    if (now.includes('super_admin'))
+      throw errors.unprocessable('staff_account', 'เปลี่ยนตำแหน่ง Super Admin จากหน้านี้ไม่ได้');
+
+    const remove = now.filter((r) => r !== 'customer' && r !== role);
+    if (remove.length) {
+      const { error } = await db()
+        .from('user_roles')
+        .delete()
+        .eq('user_id', id)
+        .in('role_code', remove);
+      if (error) throw error;
+    }
+    if (!now.includes(role))
+      unwrap(
+        await db()
+          .from('user_roles')
+          .upsert({ user_id: id, role_code: role, granted_by: a.userId })
+          .select('user_id'),
+      );
+    if (remove.length || !now.includes(role))
+      await logProfileEvent(id, a.userId, 'admin', 'role', MEMBER_ROLE[role]);
+    return { role };
+  },
+
+  /**
+   * DELETE /admin/customers/:id — แอดมินลบสมาชิก (ใช้ขั้นตอนเดียวกับลูกค้าลบเอง: user.service.ts eraseAccount)
+   * ลบข้อมูลส่วนตัว + เข้าสู่ระบบไม่ได้ถาวร แต่คำสั่งซื้อ/ประวัติเงินยังอยู่ · บัญชีผู้ดูแลต้องถอนตำแหน่งก่อน
+   */
+  async remove(actor: Actor | null, id: string) {
+    const a = requirePermission(actor, 'customers.manage');
+    await assertCustomerOnly(a, id);
+    const profile = unwrap(
+      await db()
+        .from('profiles')
+        .select('email, user_roles!user_roles_user_id_fkey(role_code)')
+        .eq('id', id)
+        .single(),
+      'สมาชิก',
+    ) as unknown as {
+      email: string | null;
+      user_roles: { role_code: string }[];
+    };
+    if (isDeletedEmail(profile.email))
+      throw errors.unprocessable('account_deleted', 'บัญชีนี้ถูกลบแล้ว');
+    if (profile.user_roles.some((r) => r.role_code !== 'customer' && r.role_code !== 'reseller'))
+      throw errors.unprocessable('staff_account', 'บัญชีนี้เป็นผู้ดูแล เปลี่ยนตำแหน่งเป็นลูกค้าก่อนลบ');
+    const avatarPath = await assertClosable(id, true);
+    await eraseAccount(id, avatarPath, {
+      actorId: a.userId,
+      source: 'admin',
+      reason: 'แอดมินลบบัญชี',
+    });
+    return { ok: true };
   },
 
   /**

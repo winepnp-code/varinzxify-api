@@ -403,7 +403,7 @@ export const opsService = {
   /* ------------------------------ ลูกค้า */
   async customerDetail(actor: Actor | null, id: string) {
     requirePermission(actor, 'customers.read');
-    const [profile, orders, roles, membership, spent] = await Promise.all([
+    const [profile, orders, roles, membership, spent, coupons] = await Promise.all([
       db().from('profiles').select('*').eq('id', id).single(),
       db()
         .from('orders')
@@ -419,6 +419,12 @@ export const opsService = {
         .order('expires_at', { ascending: false, nullsFirst: true })
         .limit(1),
       spentByUser([id]),
+      db()
+        .from('coupon_usages')
+        .select('id, discount_satang, used_at, coupon:coupons(code)')
+        .eq('user_id', id)
+        .order('used_at', { ascending: false })
+        .limit(5),
     ]);
     return {
       profile: unwrap(profile, 'สมาชิก') as Record<string, unknown>,
@@ -437,6 +443,15 @@ export const opsService = {
         expires_at: string | null;
         plan: { name: string };
       } | null,
+      // คูปองที่ใช้ล่าสุด · null = โหลดไม่ได้ (หน้าเว็บบอกว่าโหลดไม่ได้ ไม่แสดงว่าไม่เคยใช้)
+      coupons: (coupons.error ? null : coupons.data) as unknown as
+        | {
+            id: string;
+            discount_satang: number;
+            used_at: string;
+            coupon: { code: string } | null;
+          }[]
+        | null,
     };
   },
 

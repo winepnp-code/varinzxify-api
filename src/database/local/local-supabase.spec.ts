@@ -3416,6 +3416,79 @@ describe('local supabase', () => {
     ).toMatchObject({ available: true });
   });
 
+  it('members list: role + delete from admin, permission rules, topup summary', async () => {
+    const db = await localDb();
+    const join = async (email: string) => {
+      const r = await browser().auth.signUp({ email, password: 'manage-pass-1' });
+      expect(r.error).toBeNull();
+      return { id: r.data.user!.id, token: r.data.session!.access_token };
+    };
+    const m = await join('manage-me@test.local');
+    const boss = await join('manage-boss@test.local');
+    const path = `/admin/customers/${m.id}`;
+    const setRole = (id: string, role: string, token = adminToken) =>
+      call('PUT', `/admin/customers/${id}/role`, token, { role });
+    const row = async (q = 'manage-me@') =>
+      (
+        (await call('GET', `/admin/customers?q=${q}`, adminToken)).body!.data as {
+          id: string;
+          roles: string[];
+        }[]
+      ).find((r) => r.id === m.id);
+
+    expect((await row())!.roles).toEqual(['customer']);
+    // ลูกค้าทั่วไปเรียกไม่ได้
+    expect((await setRole(m.id, 'admin', m.token)).status).toBe(403);
+    expect((await call('DELETE', path, m.token)).status).toBe(403);
+    expect((await call('GET', `${path}/topups`, m.token)).status).toBe(403);
+
+    // ตำแหน่งมีทีละอย่าง: ตัวแทน → เลขา → ลูกค้า
+    expect((await setRole(m.id, 'super_admin')).status).toBe(400);
+    expect((await setRole(m.id, 'reseller')).status).toBe(200);
+    expect((await row())!.roles.sort()).toEqual(['customer', 'reseller']);
+    expect((await setRole(m.id, 'secretary')).status).toBe(200);
+    expect((await row())!.roles.sort()).toEqual(['customer', 'secretary']);
+
+    // แอดมินธรรมดา: ตั้งตัวแทนได้ แต่ตั้งแอดมิน/แตะบัญชีผู้ดูแลไม่ได้
+    expect((await setRole(boss.id, 'admin')).status).toBe(200);
+    expect((await setRole(m.id, 'customer', boss.token)).status).toBe(403);
+    expect((await call('DELETE', path, adminToken)).body!.error!.code).toBe('staff_account');
+    expect((await setRole(m.id, 'customer')).status).toBe(200);
+    expect((await setRole(m.id, 'admin', boss.token)).status).toBe(403);
+    expect((await setRole(m.id, 'reseller', boss.token)).status).toBe(200);
+    // ตัวเองเปลี่ยนตำแหน่ง/ลบตัวเองไม่ได้
+    expect((await setRole(boss.id, 'customer', boss.token)).status).toBe(422);
+    expect((await call('DELETE', `/admin/customers/${boss.id}`, boss.token)).status).toBe(422);
+
+    // ยอดเติมเงินรวมนับเฉพาะรายการเติมเงิน ไม่นับยอดที่แอดมินปรับ
+    await db.query(
+      "insert into public.wallet_transactions (user_id, delta_satang, balance_after, reason) values ($1, 33000, 33000, 'topup'), ($1, 2300, 35300, 'topup'), ($1, 900, 36200, 'adjust')",
+      [m.id],
+    );
+    const top = (await call('GET', `${path}/topups`, adminToken)).body!.data as {
+      total_satang: number;
+      recent: unknown[];
+    };
+    expect(top.total_satang).toBe(35300);
+    expect(top.recent).toHaveLength(2);
+
+    // มีเงินเหลือ = ลบไม่ได้ · ปรับเป็น 0 แล้วลบได้ และหายจากรายชื่อ
+    const balance = (set: number, expected: number) =>
+      call('POST', `${path}/balance`, adminToken, { set_satang: set, expected_satang: expected });
+    expect((await balance(5000, 0)).status).toBe(200);
+    expect((await call('DELETE', path, adminToken)).body!.error!.code).toBe('balance_remaining');
+    expect((await balance(0, 5000)).status).toBe(200);
+    expect((await call('DELETE', path, adminToken)).status).toBeLessThan(300);
+    expect(await row()).toBeUndefined();
+    expect(await row('บัญชีที่ลบแล้ว')).toBeUndefined();
+    expect((await call('GET', path, adminToken)).status).toBe(200); // ประวัติยังเปิดดูได้
+    expect((await call('DELETE', path, adminToken)).body!.error!.code).toBe('account_deleted');
+    expect((await setRole(m.id, 'reseller')).body!.error!.code).toBe('account_deleted');
+    expect(
+      (await browser().auth.signInWithPassword({ email: 'manage-me@test.local', password: 'manage-pass-1' })).error,
+    ).not.toBeNull();
+  });
+
   it('username rules v2 + suggestions + login with username + set balance', async () => {
     // กติกาใหม่: ขึ้นต้นตัวอักษร · ห้าม _ หัว/ท้าย/ติดกัน · ห้ามคำต้องห้ามปนในชื่อ
     for (const bad of [

@@ -352,6 +352,30 @@ export const walletService = {
     return { balance_satang: Number(balance) };
   },
 
+  /** GET /admin/customers/:id/topups — ยอดเติมเงินทั้งหมด + 8 ครั้งล่าสุด (แผงจัดการสมาชิก) */
+  async topupSummary(actor: Actor | null, userId: string) {
+    requirePermission(actor, 'customers.read');
+    const STEP = 1000; // Supabase คืนได้ไม่เกิน 1000 แถวต่อครั้ง → อ่านทีละช่วงจนหมด
+    let total = 0;
+    let recent: { id: string; delta_satang: number; created_at: string }[] = [];
+    for (let from = 0; ; from += STEP) {
+      const { data, error } = await db()
+        .from('wallet_transactions')
+        .select('id, delta_satang, created_at')
+        .eq('user_id', userId)
+        .eq('reason', 'topup')
+        .order('created_at', { ascending: false })
+        .order('id')
+        .range(from, from + STEP - 1);
+      if (error) throw error;
+      const rows = (data ?? []) as typeof recent;
+      if (from === 0) recent = rows.slice(0, 8);
+      for (const r of rows) total += Number(r.delta_satang);
+      if (rows.length < STEP) break;
+    }
+    return { total_satang: total, recent };
+  },
+
   async history(
     actor: Actor | null,
     userId: string,

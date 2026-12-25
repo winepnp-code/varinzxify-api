@@ -161,6 +161,105 @@ export async function spentByUser(ids: string[]) {
   return out;
 }
 
+/** อีเมลปิดตายของบัญชีที่ลบแล้ว (ใช้ซ่อนออกจากรายชื่อสมาชิกด้วย) */
+const DELETED_DOMAIN = '@deleted.invalid';
+export const isDeletedEmail = (email: string | null | undefined) =>
+  Boolean(email?.endsWith(DELETED_DOMAIN));
+
+/**
+ * ตรวจว่าลบบัญชีนี้ได้ไหม: ต้องไม่มีเงินในกระเป๋า และไม่มีคำสั่งซื้อค้าง → คืน path รูปโปรไฟล์ไว้ลบต่อ
+ * เรียกจาก: deleteMe (ลูกค้าลบเอง) · member.service.ts remove (แอดมินลบ)
+ */
+export async function assertClosable(id: string, byAdmin = false) {
+  const profile = unwrap(
+    await db()
+      .from('profiles')
+      .select('balance_satang, avatar_path')
+      .eq('id', id)
+      .single(),
+    'สมาชิก',
+  ) as { balance_satang: number; avatar_path: string | null };
+  if (Number(profile.balance_satang) > 0)
+    throw errors.unprocessable(
+      'balance_remaining',
+      byAdmin
+        ? 'สมาชิกยังมีเงินคงเหลือในกระเป๋า ปรับยอดเงินเป็น 0 ก่อนลบ'
+        : 'ยังมีเงินคงเหลือในกระเป๋า กรุณาใช้ให้หมดหรือติดต่อร้านก่อนลบบัญชี',
+    );
+  const { count, error } = await db()
+    .from('orders')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', id)
+    .in('status', ['pending', 'paid', 'processing']);
+  if (error) throw error;
+  if (count)
+    throw errors.unprocessable(
+      'orders_open',
+      byAdmin
+        ? 'สมาชิกมีคำสั่งซื้อที่ยังไม่เสร็จ จัดการให้เสร็จก่อนลบ'
+        : 'มีคำสั่งซื้อที่ยังดำเนินการไม่เสร็จ กรุณารอให้เสร็จก่อนลบบัญชี',
+    );
+  return profile.avatar_path;
+}
+
+/** ลบข้อมูลส่วนตัว + ปิดการเข้าสู่ระบบถาวร (คำสั่งซื้อ/บัญชีการเงินยังอยู่) · ต้องผ่าน assertClosable ก่อน */
+export async function eraseAccount(
+  id: string,
+  avatarPath: string | null,
+  by: { actorId: string; source: 'self' | 'admin'; reason: string },
+) {
+  // 1) ปิดการเข้าสู่ระบบ + เปลี่ยนอีเมลเป็นที่อยู่ปิดตาย (อีเมลเดิมสมัครใหม่ได้)
+  const deletedEmail = `deleted-${id}${DELETED_DOMAIN}`;
+  const { error: authErr } = await db().auth.admin.updateUserById(id, {
+    email: deletedEmail,
+    email_confirm: true,
+    password: `${randomUUID()}${randomUUID()}`,
+    user_metadata: {},
+    ban_duration: '876000h',
+  });
+  if (authErr) throw authErr;
+
+  // 2) ล้างข้อมูลส่วนตัวในโปรไฟล์ (คำสั่งซื้อ/ยอดเงินเก็บไว้ตามบัญชีร้าน)
+  unwrap(
+    await db()
+      .from('profiles')
+      .update({
+        username: null,
+        display_name: 'บัญชีที่ลบแล้ว',
+        first_name: null,
+        last_name: null,
+        email: deletedEmail,
+        phone: null,
+        birth_date: null,
+        gender: null,
+        line_id: null,
+        facebook_url: null,
+        avatar_path: null,
+        marketing_consent: false,
+        banned_at: new Date().toISOString(),
+        ban_reason: by.reason,
+      })
+      .eq('id', id)
+      .select('id')
+      .single(),
+  );
+  await removeAvatar(avatarPath);
+
+  // 3) ลบข้อมูลที่เก็บค่าส่วนตัวเดิมไว้: ประวัติแก้ไข (มีอีเมล/เบอร์เก่า) · ข้อมูลภาษีที่บันทึก · ของที่ชอบ
+  for (const table of ['profile_history', 'tax_profiles', 'favorites']) {
+    const { error } = await db().from(table).delete().eq('user_id', id);
+    if (error) logger.warn('account_delete.cleanup_failed', { table, err: error });
+  }
+  await logProfileEvent(
+    id,
+    by.actorId,
+    by.source,
+    'deleted',
+    by.source === 'admin' ? 'ลบบัญชีโดยแอดมิน' : 'ลบบัญชีโดยเจ้าของบัญชี',
+  );
+  logger.info('account.deleted', { userId: id, actorId: by.actorId });
+}
+
 export const userService = {
   /** GET /me/profile — ข้อมูลบัญชีของตัวเอง + has_password (บัญชี Google ล้วนไม่มีรหัสผ่าน) */
   async me(actor: Actor | null): Promise<ProfileView> {
@@ -429,29 +528,7 @@ export const userService = {
         'บัญชีพนักงานลบเองไม่ได้ ให้ Super Admin ถอนสิทธิ์ก่อน',
       );
 
-    const profile = unwrap(
-      await db()
-        .from('profiles')
-        .select('balance_satang, avatar_path')
-        .eq('id', a.userId)
-        .single(),
-    ) as { balance_satang: number; avatar_path: string | null };
-    if (Number(profile.balance_satang) > 0)
-      throw errors.unprocessable(
-        'balance_remaining',
-        'ยังมีเงินคงเหลือในกระเป๋า กรุณาใช้ให้หมดหรือติดต่อร้านก่อนลบบัญชี',
-      );
-    const { count, error: orderErr } = await db()
-      .from('orders')
-      .select('id', { count: 'exact', head: true })
-      .eq('user_id', a.userId)
-      .in('status', ['pending', 'paid', 'processing']);
-    if (orderErr) throw orderErr;
-    if (count)
-      throw errors.unprocessable(
-        'orders_open',
-        'มีคำสั่งซื้อที่ยังดำเนินการไม่เสร็จ กรุณารอให้เสร็จก่อนลบบัญชี',
-      );
+    const avatarPath = await assertClosable(a.userId);
 
     // บัญชีที่มีรหัสผ่าน → ต้องใส่รหัสให้ถูก (ตรวจด้วย client แยกตัวแบบ changePassword)
     const { data: authUser } = await db().auth.admin.getUserById(a.userId);
@@ -468,56 +545,11 @@ export const userService = {
         throw new AppError(401, 'wrong_password', 'รหัสผ่านไม่ถูกต้อง');
     }
 
-    // 1) ปิดการเข้าสู่ระบบ + เปลี่ยนอีเมลเป็นที่อยู่ปิดตาย (อีเมลเดิมสมัครใหม่ได้)
-    const deletedEmail = `deleted-${a.userId}@deleted.invalid`;
-    const { error: authErr } = await db().auth.admin.updateUserById(a.userId, {
-      email: deletedEmail,
-      email_confirm: true,
-      password: `${randomUUID()}${randomUUID()}`,
-      user_metadata: {},
-      ban_duration: '876000h',
+    await eraseAccount(a.userId, avatarPath, {
+      actorId: a.userId,
+      source: 'self',
+      reason: 'ลูกค้าลบบัญชีเอง',
     });
-    if (authErr) throw authErr;
-
-    // 2) ล้างข้อมูลส่วนตัวในโปรไฟล์ (คำสั่งซื้อ/ยอดเงินเก็บไว้ตามบัญชีร้าน)
-    unwrap(
-      await db()
-        .from('profiles')
-        .update({
-          username: null,
-          display_name: 'บัญชีที่ลบแล้ว',
-          first_name: null,
-          last_name: null,
-          email: deletedEmail,
-          phone: null,
-          birth_date: null,
-          gender: null,
-          line_id: null,
-          facebook_url: null,
-          avatar_path: null,
-          marketing_consent: false,
-          banned_at: new Date().toISOString(),
-          ban_reason: 'ลูกค้าลบบัญชีเอง',
-        })
-        .eq('id', a.userId)
-        .select('id')
-        .single(),
-    );
-    await removeAvatar(profile.avatar_path);
-
-    // 3) ลบข้อมูลที่เก็บค่าส่วนตัวเดิมไว้: ประวัติแก้ไข (มีอีเมล/เบอร์เก่า) · ข้อมูลภาษีที่บันทึก · ของที่ชอบ
-    for (const table of ['profile_history', 'tax_profiles', 'favorites']) {
-      const { error } = await db().from(table).delete().eq('user_id', a.userId);
-      if (error) logger.warn('account_delete.cleanup_failed', { table, err: error });
-    }
-    await logProfileEvent(
-      a.userId,
-      a.userId,
-      'self',
-      'deleted',
-      'ลบบัญชีโดยเจ้าของบัญชี',
-    );
-    logger.info('account.deleted', { userId: a.userId });
     return { ok: true };
   },
 
@@ -552,7 +584,7 @@ export const userService = {
     let req = db()
       .from('profiles')
       .select(
-        'id, customer_code, username, display_name, email, phone, stars, balance_satang, banned_at, created_at',
+        'id, customer_code, username, display_name, email, phone, avatar_path, stars, balance_satang, banned_at, created_at, user_roles!user_roles_user_id_fkey(role_code)',
         { count: 'exact' },
       )
       .order('created_at', { ascending: false })
@@ -561,15 +593,21 @@ export const userService = {
       req = req.or(
         `customer_code.ilike.%${q}%,username.ilike.%${q}%,display_name.ilike.%${q}%,email.ilike.%${q}%,phone.ilike.%${q}%`,
       );
+    // บัญชีที่ลบแล้ว (eraseAccount) ไม่แสดงในรายชื่อ · ข้อมูลออเดอร์เก่ายังเปิดดูได้จากหน้าคำสั่งซื้อ
+    req = req.or(`email.is.null,email.not.like.*${DELETED_DOMAIN}`);
     if (params.status === 'banned') req = req.not('banned_at', 'is', null);
     if (params.status === 'active') req = req.is('banned_at', null);
     const { data, error, count } = await req;
     if (error) throw error;
-    const rows = (data ?? []) as { id: string }[];
+    const rows = (data ?? []) as unknown as {
+      id: string;
+      user_roles: { role_code: string }[];
+    }[];
     const spent = await spentByUser(rows.map((p) => p.id));
     return {
-      items: rows.map((p) => ({
+      items: rows.map(({ user_roles, ...p }) => ({
         ...p,
+        roles: user_roles.map((r) => r.role_code), // ตำแหน่ง (คอลัมน์ "ตำแหน่ง" หน้ารายชื่อ)
         total_spent_satang: spent.get(p.id)?.total ?? 0,
         order_count: spent.get(p.id)?.count ?? 0,
       })),
