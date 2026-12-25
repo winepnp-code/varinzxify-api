@@ -7,7 +7,7 @@
 update public.membership_plans
    set perks = array(select replace(p, 'ทุกออเดอร์', 'แอปพรีเมียมและฟอนต์') from unnest(perks) with ordinality as t(p, i) order by i)
  where array_to_string(perks, ' ') like '%ทุกออเดอร์%';
-update public.banners set title = 'VIP ลดเพิ่มแอปพรีเมียมและฟอนต์' where title = 'VIP ลดเพิ่มทุกออเดอร์';
+update public.banners set title = replace(title, 'ลดเพิ่มทุกออเดอร์', 'ลดเพิ่มแอปพรีเมียมและฟอนต์') where title like '%ลดเพิ่มทุกออเดอร์%';
 
 -- เหมือน 20270119000000_topup_agent_price.sql เปลี่ยนแค่บรรทัดงด VIP (จากมือถืออย่างเดียว เป็นทุกอย่างของ wePAY)
 create or replace function public.place_order(
