@@ -104,8 +104,8 @@ insert into public.site_sections (key, enabled, sort) values
 
 insert into public.membership_plans (code, name, price_satang, duration_days, discount_percent, star_multiplier, perks, sort) values
   ('regular', 'สมาชิกทั่วไป', 0, null, 0, 1.0, array['สะสมดาวทุกการสั่งซื้อ'], 1),
-  ('vip_monthly', 'VIP รายเดือน', 9900, 30, 5, 1.5, array['ส่วนลด 5% ทุกออเดอร์', 'ดาว x1.5', 'คูปองพิเศษรายเดือน'], 2),
-  ('vip_yearly', 'VIP รายปี', 99000, 365, 8, 2.0, array['ส่วนลด 8% ทุกออเดอร์', 'ดาว x2', 'คูปองพิเศษ', 'เคลมด่วน'], 3);
+  ('vip_monthly', 'VIP รายเดือน', 9900, 30, 5, 1.5, array['ส่วนลด 5% แอปพรีเมียมและฟอนต์', 'ดาว x1.5', 'คูปองพิเศษรายเดือน'], 2),
+  ('vip_yearly', 'VIP รายปี', 99000, 365, 8, 2.0, array['ส่วนลด 8% แอปพรีเมียมและฟอนต์', 'ดาว x2', 'คูปองพิเศษ', 'เคลมด่วน'], 3);
 
 insert into public.categories (slug, name, kind, icon, sort) values
   ('movies-series', 'Movies & Series', 'app', 'clapperboard', 1),
@@ -148,7 +148,7 @@ join public.products pr on pr.slug = v.product;
 insert into public.announcements (message) values ('เปิดให้บริการ 24 ชม. · ส่งอัตโนมัติภายในไม่กี่นาที');
 insert into public.banners (placement, title, subtitle, sort) values
   ('hero', 'แอปพรีเมียมครบ จบในร้านเดียว', 'ราคาน่ารัก ส่งไว มีประกันทุกแพ็กเกจ', 1),
-  ('promo', 'VIP ลดเพิ่มทุกออเดอร์', 'สมัครวันนี้รับดาว x2', 1);
+  ('promo', 'VIP ลดเพิ่มแอปพรีเมียมและฟอนต์', 'สมัครวันนี้รับดาว x2', 1);
 insert into public.promotions (slug, kind, title, description, discount_percent, starts_at, ends_at) values
   ('flash-sale', 'flash_sale', 'Flash Sale สุดสัปดาห์', 'ลดเฉพาะแพ็กเกจที่ร่วมรายการ', 15, now(), now() + interval '3 days');
 insert into public.faqs (question, answer, sort) values

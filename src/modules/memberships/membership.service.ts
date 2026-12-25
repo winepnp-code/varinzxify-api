@@ -36,9 +36,14 @@ export const membershipService = {
     } | null;
   },
 
-  /** สมัคร/ต่ออายุ VIP → สร้างคำสั่งซื้อชนิด membership แล้วเริ่มชำระเงิน */
+  /** สมัคร/ต่ออายุ VIP (เฉพาะลูกค้าปลีก ตัวแทนมีราคาส่งอยู่แล้ว) → สร้างคำสั่งซื้อชนิด membership แล้วเริ่มชำระเงิน */
   async purchase(actor: Actor | null, input: unknown) {
     const a = requireActor(actor);
+    if (a.roles.includes('reseller'))
+      throw errors.unprocessable(
+        'retail_only',
+        'สมาชิก VIP สมัครได้เฉพาะลูกค้าปลีก บัญชีตัวแทนใช้ราคาตัวแทนอยู่แล้ว',
+      );
     if (!a.email) throw errors.unprocessable('email_required', 'บัญชีนี้ยังไม่มีอีเมล');
     const data = buyMembershipInput.parse(input);
     const orderId = unwrap(

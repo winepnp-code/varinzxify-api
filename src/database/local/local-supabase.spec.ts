@@ -6045,7 +6045,7 @@ describe('local supabase', () => {
         pay_to_ref1: '0812345678',
       });
 
-      // ---- VIP: เติมมือถือจ่ายเต็ม · บัตรยังได้ส่วนลด VIP ตามเดิม ----
+      // ---- VIP: มือถือและบัตร (กำไรบาง) จ่ายเต็ม ไม่ลด VIP ----
       await database.query(
         `insert into public.user_memberships (user_id, plan_id, expires_at)
          select $1, id, now() + interval '30 days' from public.membership_plans
@@ -6058,7 +6058,7 @@ describe('local supabase', () => {
       const vipCard = (await detail('card-tmn')).packages[0]!;
       const afterMobile = await balance();
       expect((await buy(vipCard.variant_id)).status).toBe(201);
-      expect(afterMobile - (await balance())).toBeLessThan(vipCard.price_satang);
+      expect(afterMobile - (await balance())).toBe(vipCard.price_satang);
       await database.query(
         'delete from public.user_memberships where user_id = $1',
         [signup.user!.id],
@@ -6090,6 +6090,13 @@ describe('local supabase', () => {
         [signup.user!.id],
       );
       expect(await seenPrice(token)).toBe(980);
+      // ตัวแทนสมัคร VIP ไม่ได้ (เฉพาะลูกค้าปลีก)
+      const agentVip = await call('POST', '/memberships', token, {
+        plan_code: 'vip_monthly',
+        payment_method: 'promptpay',
+      });
+      expect(agentVip.status).toBe(422);
+      expect(agentVip.body?.error?.code).toBe('retail_only');
       expect(await seenPrice()).toBe(990); // คนทั่วไปไม่เห็นราคาตัวแทน
       const beforeAgent = await balance();
       const agentOrder = await buy(tenBaht.variant_id, '0812345678');

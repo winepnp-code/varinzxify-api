@@ -697,7 +697,7 @@ export const RESOURCES: Record<string, ResourceConfig> = {
       },
       {
         name: 'discount_percent',
-        label: 'ส่วนลดทุกออเดอร์ %',
+        label: 'ส่วนลด % (แอปพรีเมียมและฟอนต์)',
         type: 'number',
         list: true,
       },
