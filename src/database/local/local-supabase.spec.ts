@@ -6575,6 +6575,91 @@ describe('local supabase', () => {
         ),
       ).rejects.toThrow(/bill_amount_invalid/);
 
+      // ---- คูปอง + VIP กับการจ่ายบิล: ไม่ลดทั้งยอดบิลและค่าบริการ (20270121000000_coupon_skip_wepay.sql) ----
+      await database.query(
+        `insert into public.user_memberships (user_id, plan_id, expires_at)
+         select $1, id, now() + interval '30 days' from public.membership_plans
+          where discount_percent > 0 order by discount_percent desc limit 1`,
+        [signup.user!.id],
+      );
+      await database.query(
+        `insert into public.coupons (code, discount_percent, discount_satang, min_spend_satang) values
+          ('BILL10', 10, null, 0), ('BILLFLAT', null, 500, 0), ('BILLMIN', 10, null, 60000)`,
+      );
+      // บิลอย่างเดียว + คูปอง → 422 ไม่ตัดเงิน ไม่มีออเดอร์ ไม่ส่งไป wePAY
+      const sentBefore = paid.length;
+      for (const coupon_code of ['BILL10', 'BILLFLAT']) {
+        const refused = await pay({
+          bill_amount: 500,
+          bill_ref1: '012345678',
+          bill_ref2: '12345678901',
+          coupon_code,
+        });
+        expect(refused.status, JSON.stringify(refused.body)).toBe(422);
+        expect(refused.body?.error?.code).toBe('coupon_not_applicable');
+      }
+      expect(await balance()).toBe(100000);
+      expect(paid.length).toBe(sentBefore);
+      const { rows: noOrder } = await database.query(
+        'select id from public.orders where user_id = $1',
+        [signup.user!.id],
+      );
+      expect(noOrder).toHaveLength(0);
+
+      // สั่งตรงที่ฐานข้อมูล แล้วยกเลิกคืนสต๊อก → คืนยอดของออเดอร์
+      const app = (
+        await database.query<{ id: string; price: number; vip: number }>(
+          `select v.id, public.store_unit_price(v.id)::int as price, public.current_vip_discount($1) as vip
+             from public.product_variants v join public.products p on p.id = v.product_id
+            where v.active and p.status = 'active' and p.kind::text = 'app' and not p.requires_uid
+              and v.delivery_mode not in ('provider', 'inventory') and v.stock_counter is null
+              and public.store_unit_price(v.id) between 5000 and 59999 limit 1`,
+          [signup.user!.id],
+        )
+      ).rows[0]!;
+      const billLine = {
+        variant_id: variant,
+        player_uid: '012345678',
+        provider_live: 'true',
+        bill_amount_satang: 50000,
+      };
+      const place = async (items: object[], coupon: string | null) => {
+        const id = (
+          await database.query<{ id: string }>(
+            "select public.place_order($1, 'bill-buyer@test.local', $2::jsonb, 'wallet', $3) as id",
+            [signup.user!.id, JSON.stringify(items), coupon],
+          )
+        ).rows[0]!.id;
+        const row = (
+          await database.query<{ subtotal: number; discount: number; amount: number }>(
+            `select subtotal_satang::int as subtotal, discount_satang::int as discount,
+                    amount_satang::int as amount from public.orders where id = $1`,
+            [id],
+          )
+        ).rows[0]!;
+        await database.query("select public.release_order_stock($1, 'cancelled')", [id]);
+        return row;
+      };
+      // VIP จ่ายบิลเต็ม
+      expect(await place([billLine], null)).toEqual({ subtotal: 51600, discount: 0, amount: 51600 });
+      // ตะกร้าปน: ลด VIP + คูปองเฉพาะแอป · บิล 500 + ค่าบริการ 16 จ่ายเต็ม
+      const vipOff = Math.floor((app.price * app.vip) / 100);
+      expect(app.vip).toBeGreaterThan(0);
+      for (const [coupon, off] of [
+        ['BILL10', Math.floor((app.price - vipOff) / 10)],
+        ['BILLFLAT', 500],
+      ] as const)
+        expect(await place([{ variant_id: app.id, quantity: 1 }, billLine], coupon)).toEqual({
+          subtotal: app.price + 51600,
+          discount: vipOff + off,
+          amount: app.price - vipOff - off + 51600,
+        });
+      // ยอดบิลไม่ช่วยให้ถึงขั้นต่ำของคูปอง
+      await expect(
+        place([{ variant_id: app.id, quantity: 1 }, { ...billLine, bill_amount_satang: 100000 }], 'BILLMIN'),
+      ).rejects.toThrow(/coupon_min_spend/);
+      await database.query('delete from public.user_memberships where user_id = $1', [signup.user!.id]);
+
       // สำเร็จ: ตัด ยอดบิล + ค่าบริการ · ส่ง ref2 ให้ wePAY · ไม่ส่ง ref3
       const ok = await pay({
         bill_amount: 734.5,
