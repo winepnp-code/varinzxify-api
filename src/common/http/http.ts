@@ -63,6 +63,8 @@ const DB_ERRORS: Record<string, [number, string]> = {
   font_upgrade_invalid: [422, 'อัปเกรดใบอนุญาตนี้ไม่ได้ (ใบต้องเป็นของคุณ ยังใช้งานได้ และเป็นฟอนต์เดียวกัน)'],
   font_upgrade_lower: [422, 'เลือกได้เฉพาะประเภทสิทธิ์ที่สูงกว่าเดิม'],
   coupon_invalid: [422, 'ไม่พบคูปองนี้'],
+  // มีแต่สินค้า wePAY (migration 20270121000000_coupon_skip_wepay.sql)
+  coupon_not_applicable: [422, 'คูปองใช้กับเติมเกม เติมเงินมือถือ บัตร และจ่ายบิลไม่ได้'],
   coupon_expired: [422, 'คูปองหมดอายุแล้ว'],
   coupon_min_spend: [422, 'ยอดซื้อยังไม่ถึงขั้นต่ำของคูปอง'],
   coupon_used_up: [422, 'คูปองถูกใช้ครบแล้ว'],

@@ -433,7 +433,14 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     label: 'คูปองส่วนลด',
     permission: 'coupons.manage',
     fields: [
-      { name: 'code', label: 'โค้ด', type: 'text', required: true, list: true },
+      {
+        name: 'code',
+        label: 'โค้ด',
+        type: 'text',
+        required: true,
+        list: true,
+        help: 'คูปองไม่ลดสินค้า wePAY (เติมเกม เติมเงินมือถือ บัตร จ่ายบิล)',
+      },
       { name: 'description', label: 'คำอธิบาย', type: 'text' },
       {
         name: 'discount_percent',

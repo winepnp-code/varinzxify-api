@@ -6188,6 +6188,61 @@ describe('local supabase', () => {
       const afterMobile = await balance();
       expect((await buy(vipCard.variant_id)).status).toBe(201);
       expect(afterMobile - (await balance())).toBe(vipCard.price_satang);
+
+      // ---- คูปองไม่ลดสินค้า wePAY: มีแต่ของ wePAY = ใช้ไม่ได้ ไม่ตัดเงิน · ตะกร้าปน = ลดเฉพาะส่วนอื่น (หลังหัก VIP) ----
+      await database.query(
+        "insert into public.coupons (code, discount_percent, max_uses_per_user) values ('WEPAY10', 10, 99)",
+      );
+      const beforeCoupon = await balance();
+      for (const [variant, uid] of [
+        [tenBaht.variant_id, '0812345678'],
+        [vipCard.variant_id, undefined],
+      ] as const) {
+        const refused = await call('POST', '/game-topup/orders', token, {
+          variant_id: variant,
+          ...(uid ? { player_uid: uid } : {}),
+          coupon_code: 'WEPAY10',
+          idempotency_key: crypto.randomUUID(),
+        });
+        expect(refused.status, JSON.stringify(refused.body)).toBe(422);
+        expect(refused.body?.error?.code).toBe('coupon_not_applicable');
+      }
+      expect(await balance()).toBe(beforeCoupon);
+      const other = (
+        await database.query<{ id: string; price: number; vip: number }>(
+          `select v.id, public.store_unit_price(v.id)::int as price, public.current_vip_discount($1) as vip
+             from public.product_variants v join public.products p on p.id = v.product_id
+            where v.active and p.status = 'active' and p.kind::text = 'app' and not p.requires_uid
+              and v.delivery_mode not in ('provider', 'inventory') and v.stock_counter is null
+              and public.store_unit_price(v.id) >= 5000 limit 1`,
+          [signup.user!.id],
+        )
+      ).rows[0]!;
+      const mixed = (
+        await database.query<{ id: string }>(
+          "select public.place_order($1, 'mix@test.local', $2::jsonb, 'wallet', 'WEPAY10') as id",
+          [
+            signup.user!.id,
+            JSON.stringify([
+              { variant_id: other.id, quantity: 1 },
+              { variant_id: vipCard.variant_id, quantity: 1, player_uid: 'CARD', provider_live: true },
+            ]),
+          ],
+        )
+      ).rows[0]!;
+      const mixedOrder = (
+        await database.query<{ discount: number; amount: number }>(
+          'select discount_satang::int as discount, amount_satang::int as amount from public.orders where id = $1',
+          [mixed.id],
+        )
+      ).rows[0]!;
+      const vipOff = Math.floor((other.price * other.vip) / 100);
+      const couponOff = Math.floor((other.price - vipOff) / 10);
+      expect(mixedOrder.discount).toBe(vipOff + couponOff);
+      expect(mixedOrder.amount).toBe(
+        other.price + vipCard.price_satang - vipOff - couponOff,
+      );
+      await database.query("select public.release_order_stock($1, 'cancelled')", [mixed.id]);
       await database.query(
         'delete from public.user_memberships where user_id = $1',
         [signup.user!.id],
