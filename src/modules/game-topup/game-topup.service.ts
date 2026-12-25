@@ -516,7 +516,7 @@ export const gameTopupService = {
     const { data: existingRow } = await db()
       .from('game_topup_games')
       .select(
-        'product:products(id, category_id, slug, name, status, short_description)',
+        'product:products(id, category_id, slug, name, status, short_description, sort, is_featured, api_enabled)',
       )
       .eq('type', type)
       .eq('company_id', game.company_id)
@@ -530,6 +530,9 @@ export const gameTopupService = {
             slug: string;
             name: string;
             status: 'draft' | 'active' | 'out_of_stock' | 'archived';
+            sort: number;
+            is_featured: boolean;
+            api_enabled: boolean;
             short_description: string | null;
           } | null;
         } | null
@@ -600,6 +603,10 @@ export const gameTopupService = {
         kind: meta.kind,
         requires_uid: type !== 'cashcard',
         status,
+        // นำเข้าซ้ำ/อัปเดตราคา ต้องคงค่าที่แอดมินตั้งไว้ (ไม่ส่ง = ถูกรีเซ็ตเป็นค่าเริ่มต้น)
+        sort: existing?.sort ?? 0,
+        is_featured: existing?.is_featured ?? false,
+        api_enabled: existing?.api_enabled ?? false,
         variants,
       },
       existing?.id,
