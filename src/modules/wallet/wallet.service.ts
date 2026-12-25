@@ -95,6 +95,27 @@ async function assertBankTopupEnabled() {
   if (payment_info?.bank_transfer === false) throw errors.featureOff();
 }
 
+/** ช่องทางเติมเงิน: promptpay = สแกนจ่าย · bank = แนบสลิป · gift = ซองทรูมันนี่ · truemoney = จ่ายผ่านแอปทรูมันนี่ */
+type TopupMethod = 'promptpay' | 'truemoney' | 'bank' | 'gift';
+
+/**
+ * หาช่องทางจากรายการเติมเงินต้นทาง (ref_id ในประวัติเงิน) — ใช้ใน topupSummary
+ * ตารางไหนอ่านไม่ได้ก็ข้าม: ยอดเงินยังแสดงได้ แค่ไม่รู้ช่องทาง
+ */
+async function topupMethods(ids: string[]) {
+  const methods = new Map<string, TopupMethod>();
+  if (!ids.length) return methods;
+  const [manual, gateway] = await Promise.all([
+    db().from('wallet_topups').select('id, storage_path').in('id', ids),
+    db().from('wallet_gateway_topups').select('id, method').in('id', ids),
+  ]);
+  for (const r of (manual.data ?? []) as { id: string; storage_path: string | null }[])
+    methods.set(r.id, r.storage_path ? 'bank' : 'gift');
+  for (const r of (gateway.data ?? []) as { id: string; method: 'promptpay' | 'truemoney' }[])
+    methods.set(r.id, r.method);
+  return methods;
+}
+
 /**
  * กระเป๋าเงินลูกค้า: เติมเงินด้วยสลิป (แอดมินอนุมัติ) → ใช้ชำระคำสั่งซื้อ
  * ทุกการเปลี่ยนยอดผ่าน RPC wallet_apply (ล็อกแถว + บันทึกประวัติ) เท่านั้น
@@ -352,16 +373,16 @@ export const walletService = {
     return { balance_satang: Number(balance) };
   },
 
-  /** GET /admin/customers/:id/topups — ยอดเติมเงินทั้งหมด + 8 ครั้งล่าสุด (แผงจัดการสมาชิก) */
+  /** GET /admin/customers/:id/topups — ยอดเติมเงินทั้งหมด + 8 ครั้งล่าสุดพร้อมช่องทาง (แผงจัดการสมาชิก) */
   async topupSummary(actor: Actor | null, userId: string) {
     requirePermission(actor, 'customers.read');
     const STEP = 1000; // Supabase คืนได้ไม่เกิน 1000 แถวต่อครั้ง → อ่านทีละช่วงจนหมด
     let total = 0;
-    let recent: { id: string; delta_satang: number; created_at: string }[] = [];
+    let recent: { id: string; delta_satang: number; created_at: string; ref_id: string | null }[] = [];
     for (let from = 0; ; from += STEP) {
       const { data, error } = await db()
         .from('wallet_transactions')
-        .select('id, delta_satang, created_at')
+        .select('id, delta_satang, created_at, ref_id')
         .eq('user_id', userId)
         .eq('reason', 'topup')
         .order('created_at', { ascending: false })
@@ -373,7 +394,14 @@ export const walletService = {
       for (const r of rows) total += Number(r.delta_satang);
       if (rows.length < STEP) break;
     }
-    return { total_satang: total, recent };
+    const methods = await topupMethods(recent.flatMap((r) => r.ref_id ?? []));
+    return {
+      total_satang: total,
+      recent: recent.map(({ ref_id, ...row }) => ({
+        ...row,
+        method: (ref_id && methods.get(ref_id)) || null,
+      })),
+    };
   },
 
   async history(

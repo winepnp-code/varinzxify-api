@@ -3467,10 +3467,32 @@ describe('local supabase', () => {
     );
     const top = (await call('GET', `${path}/topups`, adminToken)).body!.data as {
       total_satang: number;
-      recent: unknown[];
+      recent: { delta_satang: number; method: string | null }[];
     };
     expect(top.total_satang).toBe(35300);
     expect(top.recent).toHaveLength(2);
+    expect(top.recent.every((r) => r.method === null)).toBe(true); // ไม่มีรายการต้นทาง = ไม่ทราบช่องทาง
+
+    // บอกช่องทางของแต่ละยอด: สแกนจ่าย · ทรูมันนี่ · แนบสลิป · ซองทรูมันนี่
+    const sources = (
+      await db.query<{ id: string; delta: number }>(
+        `with g as (insert into public.wallet_gateway_topups (user_id, amount_satang, method, status)
+             values ($1, 2100, 'promptpay', 'approved'), ($1, 2200, 'truemoney', 'approved') returning id, amount_satang),
+           t as (insert into public.wallet_topups (user_id, amount_satang, status, storage_path, gift_hash)
+             values ($1, 2300, 'approved', 'member-topup/slip.jpg', null), ($1, 2400, 'approved', null, 'member-topup-gift') returning id, amount_satang)
+         select id, amount_satang::int as delta from g union all select id, amount_satang::int from t`,
+        [m.id],
+      )
+    ).rows;
+    for (const s of sources)
+      await db.query(
+        "insert into public.wallet_transactions (user_id, delta_satang, balance_after, reason, ref_id, created_at) values ($1, $2, $2, 'topup', $3, now() + interval '1 minute')",
+        [m.id, s.delta, s.id],
+      );
+    const named = (await call('GET', `${path}/topups`, adminToken)).body!.data as typeof top;
+    expect(
+      Object.fromEntries(named.recent.filter((r) => r.method).map((r) => [r.delta_satang, r.method])),
+    ).toEqual({ 2100: 'promptpay', 2200: 'truemoney', 2300: 'bank', 2400: 'gift' });
 
     // มีเงินเหลือ = ลบไม่ได้ · ปรับเป็น 0 แล้วลบได้ และหายจากรายชื่อ
     const balance = (set: number, expected: number) =>
