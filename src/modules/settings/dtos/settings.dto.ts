@@ -563,7 +563,7 @@ export const settingSchemas = {
     on_paid_no_stock: z.boolean().default(true),
     on_report: z.boolean().default(true),
     on_tax_request: z.boolean().default(true), // คำขอใบกำกับภาษี (migration 20261224000000)
-    on_topup: z.boolean().default(true), // สลิปรอตรวจ + เงินเข้ากระเป๋า
+    on_topup: z.boolean().default(true), // สลิปรอตรวจ + เงินเข้ากระเป๋า + ทีมงานปรับยอดเงิน (wallet/topup-alerts.ts)
     on_system: z.boolean().default(true), // ระบบล่ม/กลับมาปกติ ส่งตรงจากงาน monitor (admin/system-monitor.ts) + กล่องข้อความผู้ดูแล
     on_storage: z.boolean().default(true), // พื้นที่เว็บใกล้เต็ม ≥ 80% (admin/storage.service.ts · migration 20261225000100)
     on_game_review: z.boolean().default(true), // งานเติมเกม/มือถือ/บัตรรอทีมงานตรวจ (migration 20270103000000)

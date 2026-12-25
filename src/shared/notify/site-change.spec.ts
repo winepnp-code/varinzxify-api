@@ -9,7 +9,9 @@ describe('describeSiteChange', () => {
     expect(describeSiteChange('PATCH', '/admin/products/:id', { id: 'x' })).toEqual({ group: 'products', text: 'แก้ไขสินค้า' });
     expect(describeSiteChange('POST', '/admin/r/:resource', { resource: 'coupons' })).toEqual({ group: 'r:coupons', text: 'เพิ่ม/ทำรายการคูปอง' });
     expect(describeSiteChange('DELETE', '/admin/r/:resource/:id', { resource: 'banners', id: '1' })!.text).toBe('ลบแบนเนอร์');
-    expect(describeSiteChange('POST', '/admin/customers/:id/balance', { id: 'u' })!.text).toBe('แก้ไขบัญชีลูกค้า: ปรับยอดเงิน');
+    expect(describeSiteChange('POST', '/admin/customers/:id/ban', { id: 'u' })!.text).toBe('แก้ไขบัญชีลูกค้า: แบน');
+    // ปรับยอดเงินแจ้งแยกพร้อมจำนวน (modules/wallet/topup-alerts.ts)
+    expect(describeSiteChange('POST', '/admin/customers/:id/balance', { id: 'u' })).toBeNull();
     expect(describeSiteChange('GET', '/admin/settings/:key', { key: 'store' })).toBeNull();
     expect(describeSiteChange('PUT', '/admin/settings/:key', { key: 'telegram' })).toBeNull();
     expect(describeSiteChange('POST', '/admin/payments/slips/review', {})).toBeNull();

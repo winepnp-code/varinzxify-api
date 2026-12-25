@@ -3,6 +3,7 @@ import { db } from '../../database/supabase.service';
 import { acceptSlip } from '../../shared/payments';
 import { getSlipVerifier } from '../../shared/payments/services/slip.service';
 import { creditQrFields, qrProviders, reconcileCreditQr, type CreditQr } from './credit-qr';
+import { sendTopupAlertsSoon } from './topup-alerts';
 
 type BankTopup = { id: string; storage_path: string; amount_satang: number; receiver_accounts: string[]; created_at: string };
 
@@ -22,7 +23,7 @@ async function checkBank(row: BankTopup, verifier: NonNullable<ReturnType<typeof
         p_id: row.id, p_approve: true, p_actor: null, p_note: `ตรวจยอดด้วย ${verifier.name}`,
         p_trans_ref: slip.transRef, p_verified_at: slip.transferredAt?.toISOString() ?? null,
       });
-      if (!approved.error) return;
+      if (!approved.error) return sendTopupAlertsSoon(); // แจ้งร้านทาง Telegram: เงินเข้ากระเป๋าแล้ว
       if (approved.error.code !== '23505') throw approved.error;
       reason = 'เลขธุรกรรมนี้ถูกใช้แล้ว';
     } else reason = accepted.reasons.join(' · ');

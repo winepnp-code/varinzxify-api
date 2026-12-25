@@ -8,6 +8,7 @@ import { db } from '../../database/supabase.service';
 import { createFeelFreePayQr, feelFreePayAmount, queryFeelFreePay } from '../payments/feelfreepay.client';
 import { feelFreePayQueryKey, feelFreePayWalletConfig } from '../payments/feelfreepay.config';
 import type { CreditRules } from './credit-rules';
+import { sendTopupAlertsSoon } from './topup-alerts';
 
 export const qrProviders = ['feelfreepay', 'feelfreepay_sandbox'] as const;
 type Provider = (typeof qrProviders)[number];
@@ -107,6 +108,7 @@ export async function reconcileCreditQr(row: CreditQr, external?: string) {
     p_id: row.id, p_reference: row.provider_charge_id, p_external: txn.ffpReferenceNo, p_amount: amount,
     p_paid_at: paidAt, p_issue: issue,
   })) as CreditQr['status'];
+  if (status === 'approved') sendTopupAlertsSoon(); // แจ้งร้านทาง Telegram: เงินเข้ากระเป๋าแล้ว
   return { ...row, status };
 }
 

@@ -24,6 +24,8 @@ const { localDb, useMemoryDb } = await import('./local-database');
 const { resetSchemaCache } = await import('./postgrest');
 const { handleLocalSupabase, localSupabaseUrl } = await import('./gateway');
 const { ROUTES, dispatch } = await import('../../app.module');
+const { outboxHandlers } = await import('../../modules/premium/premium.outbox');
+const { sendTopupAlerts } = await import('../../modules/wallet/topup-alerts');
 const { runGameDelivery } = await import('../../modules/orders/game-delivery');
 const { detectFontKind } = await import('../../modules/fonts/font-file');
 const { reconcileWalletCharge } =
@@ -9670,6 +9672,41 @@ describe('telegram alert feed', () => {
       const changes = await feed('site_change');
       expect(changes.length).toBe(1);
       expect(changes[0]).toMatch(/^\[อัปเดตเว็บ\]\nโดย: .+\(.{8}\)\nแก้ไขตั้งค่าร้าน: store\n/);
+
+      // ทีมงานปรับยอดเงิน (wallet/topup-alerts.ts): บอกชื่อ จำนวน ยอดคงเหลือ คนทำ · ไม่ส่งหมายเหตุ · แจ้งทุกครั้ง
+      const setBalance = (expected: number, set: number, credit = false) =>
+        call('POST', `/admin/customers/${user}/balance`, admin, { expected_satang: expected, set_satang: set, credit, note: 'โน้ตลับ' });
+      const count = (await feed('topup')).length;
+      expect((await setBalance(36000, 186000)).status).toBe(200);
+      expect((await setBalance(186000, 187000, true)).status).toBe(200);
+      expect((await setBalance(187000, 180000)).status).toBe(200);
+      expect((await setBalance(1, 5000)).status).toBe(409); // ยอดชนกัน = ไม่เปลี่ยน ไม่แจ้ง
+      const adjusted = (await feed('topup')).slice(count);
+      expect(adjusted).toHaveLength(3);
+      expect(adjusted[0]).toMatch(/^\[เพิ่มเงิน\]\nชื่อผู้ใช้: .+\nจำนวน: 1,500\.00 บาท\nยอดคงเหลือ: 1,860\.00 บาท\nโดยทีมงาน: .+\(.{8}\)$/);
+      expect(adjusted[0]).toContain(who);
+      expect(adjusted[1]).toMatch(/^\[คืนเครดิต\][^]+จำนวน: 10\.00 บาท/);
+      expect(adjusted[2]).toMatch(/^\[หักเงิน\][^]+จำนวน: 70\.00 บาท/);
+      expect(adjusted.join()).not.toContain('โน้ตลับ');
+      expect(await feed('site_change')).toHaveLength(1); // ไม่แจ้งซ้ำแบบ [อัปเดตเว็บ]
+
+      // ส่งทันที: เฉพาะเรื่องเงินที่เพิ่งเกิด · ของค้างเก่าและเรื่องอื่นไม่ถูกส่ง · เรียกซ้ำไม่ส่งซ้ำ
+      const sent: string[] = [];
+      const original = outboxHandlers.telegram!;
+      outboxHandlers.telegram = async (job) => { sent.push(String(job.payload?.text)); };
+      try {
+        await db.query("update public.outbox set created_at = now() - interval '1 hour' where kind = 'telegram' and payload ->> 'event' = 'topup' and payload ->> 'text' not like '[เพิ่มเงิน]%' and payload ->> 'text' not like '[หักเงิน]%'");
+        await sendTopupAlerts();
+        await sendTopupAlerts();
+      } finally {
+        outboxHandlers.telegram = original;
+      }
+      expect(sent.map((t) => t.split('\n')[0])).toEqual(['[เพิ่มเงิน]', '[หักเงิน]']);
+
+      // ปิดสวิตช์เติมเงิน = ไม่แจ้ง แต่ยังปรับยอดได้
+      await setTelegram({ on_topup: false });
+      expect((await setBalance(180000, 0)).status).toBe(200);
+      expect((await feed('topup')).length).toBe(count + 3);
     } finally {
       await db.query("update public.store_settings set value = $1::jsonb where key = 'telegram'", [JSON.stringify(saved!.value)]);
       await db.query("delete from public.outbox where kind = 'telegram' and id > $1", [before]);

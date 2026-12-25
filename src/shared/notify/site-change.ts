@@ -32,7 +32,7 @@ const RESOURCES: Record<string, string> = {
   faqs: 'คำถามที่พบบ่อย', rewards: 'ของรางวัล', membership_plans: 'แพ็กเกจสมาชิก',
 };
 const ACTIONS: Record<string, string> = {
-  balance: 'ปรับยอดเงิน', ban: 'แบน', unban: 'ปลดแบน', password: 'รีเซ็ตรหัสผ่าน', stars: 'ปรับดาว',
+  ban: 'แบน', unban: 'ปลดแบน', password: 'รีเซ็ตรหัสผ่าน', stars: 'ปรับดาว',
   reseller: 'ตั้งเป็นตัวแทน', status: 'เปลี่ยนสถานะ', toggle: 'เปิด/ปิด', 'stock-counter': 'ตัวนับสต๊อก',
   'void-stock': 'ยกเลิกสต๊อก', avatar: 'รูปโปรไฟล์', markup: 'กำไร', 'planned-price': 'ราคา', 'import-batch': 'นำเข้า',
 };
@@ -46,6 +46,8 @@ export function describeSiteChange(method: string, pattern: string, params: Reco
   const head = parts[1]!;
   const last = parts[parts.length - 1]!;
   if (DAILY_WORK.has(head) || READ_ONLY_ACTIONS.has(last)) return null;
+  // ปรับยอดเงินมีข้อความของตัวเองที่บอกชื่อและจำนวน (modules/wallet/topup-alerts.ts)
+  if (head === 'customers' && last === 'balance') return null;
   // ค่าตั้ง Telegram เอง/สถานะงานระบบ → ไม่แจ้ง (กันวน)
   if (head === 'settings' && ['telegram', 'monitor_state'].includes(params.key ?? '')) return null;
 

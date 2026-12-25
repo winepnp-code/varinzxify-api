@@ -9,6 +9,7 @@ import { getOmise } from '../../shared/payments/services/omise.service';
 import { settingsService } from '../settings';
 import { createCreditQr, creditQrFields, creditQrReady, creditQrView, qrProviders, reconcileCreditQr, type CreditQr } from './credit-qr';
 import { creditQuote, creditRules, walletTopupQrOnly } from './credit-rules';
+import { sendTopupAlertsSoon } from './topup-alerts';
 
 const startInput = z.object({
   method: z.enum(['promptpay', 'truemoney']),
@@ -92,6 +93,7 @@ export async function reconcileWalletCharge(charge: OmiseCharge) {
     p_status: status,
   });
   if (error) throw error;
+  if (data === 'approved') sendTopupAlertsSoon(); // แจ้งร้านทาง Telegram: เงินเข้ากระเป๋าแล้ว
   return { id: id.data, status: data as Status };
 }
 

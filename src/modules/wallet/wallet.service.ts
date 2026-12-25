@@ -24,6 +24,7 @@ import { SLIP_MIME } from '../payments/dtos/payment.dto';
 import { settingsService } from '../settings';
 import { isLocalSupabase } from '../../database/supabase-admin';
 import { creditQuote, creditRules } from './credit-rules';
+import { queueBalanceAlert, sendTopupAlertsSoon } from './topup-alerts';
 
 import {
   balanceAdjust,
@@ -213,6 +214,7 @@ export const walletService = {
       if (existing.data && existing.data.amount_satang === data.amount_satang) return existing.data;
       throw errors.conflict('topup_duplicate', 'รายการเติมเงินนี้ถูกส่งแล้ว');
     }
+    sendTopupAlertsSoon(); // แจ้งร้าน: สลิปรอตรวจ
     return unwrap(result);
   },
 
@@ -236,7 +238,9 @@ export const walletService = {
     });
     if (saved.error?.code === '23505')
       throw errors.conflict('gift_already_submitted', 'ซองนี้ถูกใช้แล้ว');
-    return { ...fees, id: unwrap(saved) as string, status: 'approved' as const };
+    const id = unwrap(saved) as string;
+    sendTopupAlertsSoon();
+    return { ...fees, id, status: 'approved' as const };
   },
 
   async quote(actor: Actor | null, input: unknown) {
@@ -343,6 +347,7 @@ export const walletService = {
     const changed = unwrap(result) as boolean;
     if (!changed)
       throw errors.conflict('already_reviewed', 'รายการนี้ถูกตรวจไปแล้ว');
+    if (data.decision === 'approve') sendTopupAlertsSoon(); // แจ้งร้าน: เงินเข้ากระเป๋าแล้ว
     return { ok: true };
   },
 
@@ -352,6 +357,12 @@ export const walletService = {
     if (a.userId === userId && !a.roles.includes('super_admin'))
       throw errors.unprocessable('self_balance', 'ปรับยอดเงินของตัวเองไม่ได้ ให้เจ้าของร้านปรับให้');
     const data = balanceAdjust.parse(input);
+    // แจ้ง Telegram ทุกครั้งที่ปรับสำเร็จ (topup-alerts.ts)
+    const done = async (balance: number, deltaSatang: number, refund: boolean) => {
+      await queueBalanceAlert({ actorId: a.userId, userId, deltaSatang, balanceSatang: balance, refund });
+      sendTopupAlertsSoon();
+      return { balance_satang: balance };
+    };
     // แบบตั้งยอดใหม่ (หน้าลูกค้า balance-editor.tsx) → wallet_set คำนวณส่วนต่าง + กันยอดชนกัน
     if ('set_satang' in data) {
       const balance = (await rpc('wallet_set', {
@@ -362,7 +373,7 @@ export const walletService = {
         p_note: data.note ?? null,
         p_actor: a.userId,
       })) as number;
-      return { balance_satang: Number(balance) };
+      return done(Number(balance), data.set_satang - data.expected_satang, data.credit);
     }
     // แบบเพิ่ม/หักเป็นส่วนต่าง (แบบเดิม)
     const balance = (await rpc('wallet_apply', {
@@ -373,7 +384,7 @@ export const walletService = {
       p_note: data.note ?? null, // หมายเหตุไม่บังคับ
       p_actor: a.userId,
     })) as number;
-    return { balance_satang: Number(balance) };
+    return done(Number(balance), data.delta_satang, data.kind === 'refund');
   },
 
   /** GET /admin/customers/:id/topups — ยอดเติมเงินทั้งหมด + 8 ครั้งล่าสุดพร้อมช่องทาง (แผงจัดการสมาชิก) */
