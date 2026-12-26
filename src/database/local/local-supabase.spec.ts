@@ -3121,6 +3121,77 @@ describe('local supabase', () => {
     await database.query("update public.products set status = 'archived' where id = $1", [product.id]);
   });
 
+  it('ตารางสต๊อกรายชิ้น: ลำดับตรงกับที่ขายจริง · ค้นหา · ดึงออกแล้วไม่ขายซ้ำ · ลบทั้งหมดไม่แตะของที่ขายแล้ว', async () => {
+    const database = await localDb();
+    const category = (await call('POST', '/admin/categories', adminToken, { name: 'ตารางสต๊อก', slug: 'items-fixture', parent_id: null }))
+      .body!.data as { id: string };
+    const product = (await call('POST', '/admin/products', adminToken, {
+      category_id: category.id, slug: 'items-fixture', name: 'Items fixture', status: 'active',
+      variants: [{
+        code: 'a', name: 'จอหาร', duration_days: 30, sale_price_satang: 1000, delivery_mode: 'inventory',
+        form_template_id: 'b8a44000-0000-4000-8000-000000000001', expiry_mode: 'fixed',
+      }],
+    })).body!.data as { id: string };
+    const { rows: [variant] } = await database.query<{ id: string }>('select id from public.product_variants where product_id = $1', [product.id]);
+    const id = variant!.id;
+    const form = (email: string, slots: number[], expires = '2030-01-31T23:59') => ({
+      client_key: crypto.randomUUID(), slots, values: { account_email: email, password: 'secret-pw', expires_at: expires },
+    });
+    const soon = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 16);
+    await call('POST', '/admin/premium/stock', adminToken, {
+      variant_id: id, receipt: { client_key: crypto.randomUUID() },
+      forms: [form('one@items.test', [3, 1, 2]), form('two@items.test', [1, 2]), form('soon@items.test', [1], soon)],
+    });
+    type Item = { id: string; ref: string; slot: number; status: string; text: string; too_soon: boolean };
+    type List = { items: Item[]; counts: Record<string, number>; meta: { total: number; totalPages: number } };
+    const list = async (query = '') =>
+      (await call('GET', `/admin/premium/stock-items?variant=${id}${query}`, adminToken)).body!.data as List;
+    const who = (i: Item) => `${/(\w+)@items/.exec(i.text)![1]}-${i.slot}`;
+
+    const all = await list();
+    expect(all.items.map(who)).toEqual(['one-1', 'one-2', 'one-3', 'two-1', 'two-2', 'soon-1']);
+    expect(all.items.map((i) => i.too_soon)).toEqual([false, false, false, false, false, true]);
+    expect(all.items[0]!.text).toContain('App: Items fixture · จอหาร');
+    expect(all.items[0]!.text).toContain('secret-pw');
+    expect((await list('&q=TWO@items')).items.map(who)).toEqual(['two-1', 'two-2']);
+    expect((await list(`&q=${all.items[2]!.ref}`)).items.map(who)).toEqual(['one-3']);
+    expect((await list('&sort=new')).items.map(who)).toEqual(['one-1', 'one-2', 'one-3', 'two-1', 'two-2', 'soon-1']);
+    const paged = await list('&size=4&page=2');
+    expect([paged.items.length, paged.meta]).toEqual([2, expect.objectContaining({ total: 6, totalPages: 2 })]);
+
+    const b = browser();
+    const su = await b.auth.signUp({ email: 'items-buyer@test.local', password: 'premium-pass-123', options: { data: { username: 'items_buyer' } } });
+    const token = su.data.session!.access_token;
+    await database.query('update public.profiles set balance_satang = 100000 where id = $1', [su.data.user!.id]);
+    const buy = async () => {
+      const order = (await call('POST', '/premium/buy', token, { variant_id: id, quantity: 1, inputs: {}, idempotency_key: crypto.randomUUID() }))
+        .body!.data as { order_id: string };
+      const { rows } = await database.query<{ id: string }>(
+        'select i.id from public.inventory i join public.order_items o on o.id = i.delivered_order_item_id where o.order_id = $1', [order.order_id]);
+      return rows[0]!.id;
+    };
+    // ซื้อได้ชิ้นแรกของตาราง → ดึงออก 3 ชิ้น → ซื้ออีกครั้งได้ชิ้นที่ 5
+    expect(await buy()).toBe(all.items[0]!.id);
+    for (const path of ['withdraw', 'clear'])
+      expect((await call('POST', `/admin/premium/variants/${id}/${path}`, token, { count: 1 })).status).toBe(403);
+    expect((await call('GET', `/admin/premium/stock-items?variant=${id}`, token)).status).toBe(403);
+    const out = (await call('POST', `/admin/premium/variants/${id}/withdraw`, adminToken, { count: 3 })).body!.data as { items: { ref: string; text: string }[] };
+    expect(out.items.map((i) => i.ref)).toEqual(all.items.slice(1, 4).map((i) => i.ref));
+    expect(out.items[0]!.text).toContain('secret-pw');
+    expect(await buy()).toBe(all.items[4]!.id);
+
+    // ลบทั้งหมด: เหลือเฉพาะที่ขายแล้ว · ที่ลบ/ดึงออกยังดูย้อนหลังได้
+    expect((await call('POST', `/admin/premium/variants/${id}/clear`, adminToken)).body!.data).toEqual({ removed: 1 });
+    const left = await list();
+    expect(left.items.map((i) => i.status)).toEqual(['delivered', 'delivered']);
+    expect(left.counts).toEqual({ delivered: 2, void: 4 });
+    expect((await list('&status=void')).items).toHaveLength(4);
+    expect((await call('POST', `/admin/premium/variants/${id}/withdraw`, adminToken, { count: 1 })).status).toBe(422);
+    // ย้อนวันออเดอร์ ไม่ให้เบียดอันดับขายดีของเทสต์อื่น
+    await database.query("update public.orders set created_at = now() - interval '60 days', paid_at = now() - interval '60 days' where user_id = $1", [su.data.user!.id]);
+    await database.query("update public.products set status = 'archived' where id = $1", [product.id]);
+  });
+
   it('members: admin edits info and password, bans and unbans', async () => {
     const b = browser();
     const su = await b.auth.signUp({

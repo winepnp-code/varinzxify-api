@@ -12,6 +12,7 @@ import {
 import { readSetting } from '../settings/read-setting';
 import { settingsService } from '../settings/settings.service';
 
+import { premiumItems } from './premium.items';
 import { premiumOps } from './premium.ops';
 import { providerService } from './premium.provider';
 import { premiumKinds, premiumService } from './premium.service';
@@ -126,6 +127,18 @@ r.get('/admin/premium/units', async (c) =>
     status: c.query.status,
     expires_before: c.query.expires_before,
   }),
+);
+// ตารางสต๊อกรายชิ้น: ดู/ค้นหา · ดึงออก · ลบทั้งหมด (premium.items.ts)
+r.get('/admin/premium/stock-items', async (c) => premiumItems.list(await c.actor(), c.query));
+r.post(
+  '/admin/premium/variants/:id/withdraw',
+  async (c) => premiumItems.withdraw(await c.actor(), c.param('id'), await c.body()),
+  { rate: 'write' },
+);
+r.post(
+  '/admin/premium/variants/:id/clear',
+  async (c) => premiumItems.clear(await c.actor(), c.param('id')),
+  { rate: 'write' },
 );
 r.get('/admin/premium/sets/:id', async (c) => premiumService.set(await c.actor(), c.param('id')));
 r.put(

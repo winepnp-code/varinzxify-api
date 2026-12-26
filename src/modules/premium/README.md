@@ -123,6 +123,9 @@
 | POST | `/api/v1/admin/premium/stock` | `inventory.manage` | เพิ่มสต๊อกหลายฟอร์ม (`dry_run: true` = ดูสรุป) |
 | GET | `/api/v1/admin/premium/receipts?variant=` | `inventory.manage` | รอบรับเข้า + โครงฟอร์มไว้คัดลอก (ไม่มีความลับ) |
 | GET | `/api/v1/admin/premium/units?variant=&receipt=&status=&expires_before=` | `inventory.manage` | ชุด + หน่วยรายจอ + จำนวนตามสถานะ |
+| GET | `/api/v1/admin/premium/stock-items?variant=&q=&status=&sort=&page=&size=` | `inventory.manage` | ตารางรายชิ้น (ถอดรหัส) เรียงตามลำดับขาย + `ref` รหัสอ้างอิง |
+| POST | `/api/v1/admin/premium/variants/:id/withdraw` | `inventory.manage` | `{ count }` ดึงชิ้นพร้อมขายออกไปใช้เอง → สถานะ `void` คืนข้อมูลที่ดึงได้ |
+| POST | `/api/v1/admin/premium/variants/:id/clear` | `inventory.manage` | ลบทุกชิ้นที่ยังไม่ขาย (`void`) ไม่แตะของที่ขายแล้ว |
 | GET/PUT | `/api/v1/admin/premium/sets/:id` | `inventory.manage` | ดู/แก้ข้อมูลชุด (เฉพาะหน่วยที่ยังไม่ขาย) |
 | POST | `/api/v1/admin/premium/sets/:id/pause` | `inventory.manage` | `{ paused }` พัก/เปิดขายทั้งชุด + ออเดอร์ที่ได้รับผลกระทบ |
 | POST | `/api/v1/admin/premium/products/:id/copy` | `products.manage` | คัดลอกสินค้าเป็นร่าง (ไม่รวมสต๊อก/รูป) |
