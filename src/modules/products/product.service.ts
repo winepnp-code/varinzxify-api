@@ -1,5 +1,6 @@
 import type { Actor } from '../../common/guards/actor.guard';
 import { errors, pageMeta } from '../../common/http/http';
+import { logger } from '../../common/logger/logger';
 import { cached, invalidate } from '../../shared/cache/cache';
 
 import {
@@ -15,6 +16,7 @@ import { z } from 'zod';
 import { storefrontClearance } from './clearance';
 import { productPermissions } from './product.permissions';
 import { productRepository } from './product.repository';
+import { isRemovedVariant } from './removed-variant';
 
 const TTL = 60;
 
@@ -132,6 +134,29 @@ export const productService = {
     productPermissions.manage(actor);
     await productRepository.resetOrder(productOrderReset.parse(input).category_id);
     await invalidate('catalog:v1:*');
+    return { ok: true };
+  },
+
+  /** ปุ่ม «ลบ» ของตัวเลือก (product-editor.tsx) → deleted = ลบถาวร · hidden = มีประวัติ จึงปิดขายและซ่อน */
+  async removeVariant(actor: Actor | null, id: string) {
+    const a = productPermissions.manage(actor);
+    const v = await productRepository.variantForRemoval(z.uuid().parse(id));
+    if (isRemovedVariant(v)) return { result: 'hidden' as const };
+    if (v.managed)
+      throw errors.unprocessable('variant_managed', 'ตัวเลือกนี้เชื่อมกับระบบอื่นอยู่ ลบไม่ได้ ให้ปิดขายแทน');
+    if (!v.others)
+      throw errors.unprocessable('last_variant', 'ต้องเหลือตัวเลือกอย่างน้อย 1 ตัว ถ้าไม่ขายแล้วให้เก็บถาวรทั้งสินค้า');
+    const result = await productRepository.removeVariant(v);
+    logger.info('product.variant_removed', { actor: a.userId, variant: id, result });
+    await invalidate('catalog:v1:*');
+    return { result };
+  },
+
+  async restoreVariant(actor: Actor | null, id: string) {
+    const a = productPermissions.manage(actor);
+    const v = await productRepository.variantForRemoval(z.uuid().parse(id));
+    if (isRemovedVariant(v)) await productRepository.restoreVariant(v);
+    logger.info('product.variant_restored', { actor: a.userId, variant: id });
     return { ok: true };
   },
 

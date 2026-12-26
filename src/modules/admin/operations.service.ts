@@ -13,6 +13,7 @@ import { db } from '../../database/supabase.service';
 import { invalidate } from '../../shared/cache/cache';
 import { sendOrderReceipt } from '../../shared/mail/email.service';
 import { oneGameDelivery } from '../orders/game-delivery';
+import { isRemovedVariant, REMOVED_PREFIX } from '../products/removed-variant';
 import { spentByUser } from '../users/user.service';
 
 import { toCsv } from './csv';
@@ -56,6 +57,7 @@ type ProductListRow = {
   images: { storage_path: string; sort: number }[];
   variants: {
     id: string;
+    code: string;
     name: string;
     sale_price_satang: number;
     active: boolean;
@@ -107,7 +109,7 @@ export const opsService = {
         `id, slug, name, kind, status, is_featured, sold_count, rating_avg, sort, updated_at,
         category:categories(name),
         images:product_images(storage_path, sort),
-        variants:product_variants(id, name, sale_price_satang, active, sort, delivery_mode, form_template_id)
+        variants:product_variants(id, code, name, sale_price_satang, active, sort, delivery_mode, form_template_id)
         ${wepay ? ', wepay:product_variants!inner(id)' : ''}`,
         { count: 'exact' },
       )
@@ -132,7 +134,8 @@ export const opsService = {
     const rows = (data ?? []) as unknown as ProductListRow[];
     const stock = await stockByVariant(rows);
     const items = rows.map(({ images, variants, ...r }) => {
-      const list = [...variants]
+      const list = variants
+        .filter((v) => !isRemovedVariant(v))
         .sort((a, b) => a.sort - b.sort)
         // available: null = ไม่นับสต๊อก (ส่งเอง/wePAY)
         .map((v) => ({ ...v, available: stock.get(v.id) ?? null }));
@@ -167,23 +170,34 @@ export const opsService = {
 
   async productDetail(actor: Actor | null, id: string) {
     requirePermission(actor, 'products.manage');
-    return unwrap(
-      await db()
+    const [found, stock] = await Promise.all([
+      db()
         .from('products')
         .select(
           '*, variants:product_variants(*), images:product_images(id, storage_path, alt, sort)',
         )
         .eq('id', id)
         .single(),
-      'สินค้า',
-    ) as Record<string, unknown> & {
-      variants: Record<string, unknown>[];
+      db().from('variant_stock').select('variant_id, available').eq('product_id', id),
+    ]);
+    const product = unwrap(found, 'สินค้า') as Record<string, unknown> & {
+      variants: (Record<string, unknown> & { id: string; sort: number })[];
       images: {
         id: string;
         storage_path: string;
         alt: string | null;
         sort: number;
       }[];
+    };
+    const available = new Map(
+      ((stock.data ?? []) as { variant_id: string; available: number | null }[]).map((s) => [s.variant_id, s.available]),
+    );
+    return {
+      ...product,
+      // เรียงตามลำดับที่แอดมินลากไว้ + จำนวนพร้อมขาย (null = ไม่นับสต๊อก) · removed = ลบแล้วแต่มีประวัติ
+      variants: product.variants
+        .sort((a, b) => a.sort - b.sort)
+        .map((v): Record<string, unknown> => ({ ...v, available: available.get(v.id) ?? null, removed: isRemovedVariant(v) })),
     };
   },
 
@@ -267,6 +281,8 @@ export const opsService = {
         .from('product_variants')
         .update({ active: z.boolean().parse(active) })
         .eq('id', id)
+        // ตัวที่ลบแล้วต้องกู้คืนก่อน (product.service.ts restoreVariant)
+        .not('code', 'like', `${REMOVED_PREFIX}%`)
         .select('id, active')
         .single(),
       'แพ็กเกจ',

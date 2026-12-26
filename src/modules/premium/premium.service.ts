@@ -15,6 +15,7 @@ import {
 } from '../../shared/security/services/crypto.service';
 import { afterOrderPaid } from '../orders/order.fulfillment';
 import { paymentRepository } from '../payments/payment.repository';
+import { isRemovedVariant, REMOVED_PREFIX } from '../products/removed-variant';
 import { readSetting } from '../settings/read-setting';
 
 import {
@@ -546,16 +547,18 @@ export const premiumService = {
     const rows = unwrap(
       await db()
         .from('product_variants')
-        .select('id, name, product_id, delivery_mode, sale_type, form_template_id, sale_price_satang, active, product:products(name, status)')
+        .select('id, code, name, product_id, delivery_mode, sale_type, form_template_id, duration_days, sale_price_satang, active, product:products(name, status)')
         .order('product_id')
         .order('sort'),
     ) as unknown as {
       id: string;
+      code: string;
       name: string;
       product_id: string;
       delivery_mode: string;
       sale_type: string;
       form_template_id: string | null;
+      duration_days: number | null;
       sale_price_satang: number;
       active: boolean;
       product: { name: string; status: string } | null;
@@ -563,7 +566,7 @@ export const premiumService = {
     const { data: stock } = await db().from('variant_stock').select('variant_id, available');
     const avail = new Map(((stock ?? []) as { variant_id: string; available: number }[]).map((r) => [r.variant_id, r.available]));
     return rows
-      .filter((r) => r.product?.status !== 'archived')
+      .filter((r) => r.product?.status !== 'archived' && !isRemovedVariant(r))
       .map((r) => ({
         id: r.id,
         name: r.name,
@@ -572,6 +575,8 @@ export const premiumService = {
         delivery_mode: r.delivery_mode,
         sale_type: r.sale_type,
         premium: Boolean(r.form_template_id),
+        form_template_id: r.form_template_id,
+        duration_days: r.duration_days,
         price_satang: r.sale_price_satang,
         active: r.active,
         available: avail.get(r.id) ?? 0,
@@ -938,7 +943,8 @@ export const premiumService = {
       await db()
         .from('product_variants')
         .select('code, name, account_type, duration_days, original_price_satang, sale_price_satang, cost_price_satang, delivery_mode, low_stock_threshold, devices, warranty, warranty_days, renewable, active, sort, sale_type, lead_days_min, lead_days_max, form_template_id, rule_set_ids, expiry_mode, claim_days, reseller_price_satang, reseller_quota, reseller_quota_period, provider_connector_id')
-        .eq('product_id', productId),
+        .eq('product_id', productId)
+        .not('code', 'like', `${REMOVED_PREFIX}%`),
     ) as Record<string, unknown>[];
     if (variants.length)
       unwrap(

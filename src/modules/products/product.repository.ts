@@ -7,6 +7,7 @@ import { providerSellable } from '../game-topup/game-topup.rules';
 import { categoryService } from '../categories/category.service';
 
 import { applyClearance, storefrontClearance } from './clearance';
+import { isRemovedVariant, REMOVED_PREFIX } from './removed-variant';
 
 import type { ProductListQuery, ProductUpsert } from './dtos/product.dto';
 import type {
@@ -125,6 +126,10 @@ function byFeaturedOrder<T extends { id: string }>(items: T[], ids: string[]): T
   const rank = new Map(ids.map((id, i) => [id, i]));
   return [...items].sort((a, b) => (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1));
 }
+
+/** รหัส error ของ Postgres: มีตารางอื่นอ้างถึง (23503 · รุ่น 18 ขึ้นไปใช้ 23001 กับ on delete restrict) · ค่าซ้ำ */
+const PG_REFERENCED = ['23503', '23001'];
+const PG_UNIQUE = '23505';
 
 export const productRepository = {
   /**
@@ -445,6 +450,64 @@ export const productRepository = {
       ? db().from('products').update({ sort: 0 }).eq('category_id', categoryId).neq('sort', 0)
       : db().from('store_settings').delete().eq('key', FEATURED_ORDER_KEY));
     if (error) throw error;
+  },
+
+  /** ตัวเลือก 1 ตัว + ข้อมูลที่ใช้ตัดสินว่าลบได้ไหม */
+  async variantForRemoval(id: string) {
+    const v = unwrap(
+      await db()
+        .from('product_variants')
+        .select('id, product_id, code, delivery_mode, product:products(kind)')
+        .eq('id', id)
+        .maybeSingle(),
+      'ตัวเลือกสินค้า',
+    ) as unknown as {
+      id: string;
+      product_id: string;
+      code: string;
+      delivery_mode: string;
+      product: { kind: string } | null;
+    };
+    const [siblings, line, discord] = await Promise.all([
+      db().from('product_variants').select('id, code').eq('product_id', v.product_id),
+      db().from('line_sticker_catalog').select('variant_id').eq('variant_id', id),
+      db().from('discord_gift_catalog').select('variant_id').eq('variant_id', id),
+    ]);
+    return {
+      ...v,
+      // ตัวเลือกที่ระบบอื่นผูกไว้ (wePAY · ฟอนต์ · สติกเกอร์ LINE · Discord) ลบจากหน้านี้ไม่ได้
+      managed:
+        v.delivery_mode === 'provider' ||
+        v.product?.kind === 'font' ||
+        unwrap(line).length > 0 ||
+        unwrap(discord).length > 0,
+      others: (unwrap(siblings) as { id: string; code: string }[]).filter((s) => s.id !== id && !isRemovedVariant(s))
+        .length,
+    };
+  },
+
+  /** ลบถาวรถ้าไม่มีอะไรอ้างถึง · มีประวัติ (ฐานข้อมูลไม่ยอมให้ลบ) = ปิดขายและซ่อน */
+  async removeVariant(v: { id: string; code: string }): Promise<'deleted' | 'hidden'> {
+    const { error } = await db().from('product_variants').delete().eq('id', v.id);
+    if (!error) return 'deleted';
+    if (!PG_REFERENCED.includes(error.code)) throw error;
+    await this.renameVariant(v.id, `${REMOVED_PREFIX}${v.code}`);
+    return 'hidden';
+  },
+
+  /** กู้คืน: กลับมาแบบปิดขาย ให้แอดมินตรวจก่อนเปิดเอง */
+  async restoreVariant(v: { id: string; code: string }) {
+    await this.renameVariant(v.id, v.code.slice(REMOVED_PREFIX.length));
+  },
+
+  /** เปลี่ยน code + ปิดขายในคำสั่งเดียว · ยาวเกิน 40 หรือซ้ำในสินค้าเดียวกัน = เติมท้ายสุ่ม */
+  async renameVariant(id: string, code: string) {
+    const unique = () => `${code.slice(0, 33)}_${crypto.randomUUID().slice(0, 6)}`;
+    const save = (next: string) =>
+      db().from('product_variants').update({ code: next, active: false }).eq('id', id).select('id').single();
+    let res = await save(code.length > 40 ? unique() : code);
+    if (res.error?.code === PG_UNIQUE) res = await save(unique());
+    unwrap(res, 'ตัวเลือกสินค้า');
   },
 
   async archive(id: string) {

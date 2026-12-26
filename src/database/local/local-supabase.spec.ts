@@ -3007,6 +3007,52 @@ describe('local supabase', () => {
     await (await localDb()).query("update public.products set status = 'archived', is_featured = false where slug like 'order-_'");
   });
 
+  it('ลบตัวเลือกสินค้า: ไม่เคยใช้ = ลบถาวร · มีประวัติ = ซ่อน กู้คืนได้', async () => {
+    const database = await localDb();
+    const category = (await call('POST', '/admin/categories', adminToken, { name: 'ลบตัวเลือก', slug: 'remove-fixture', parent_id: null }))
+      .body!.data as { id: string };
+    const product = (await call('POST', '/admin/products', adminToken, {
+      category_id: category.id, slug: 'remove-fixture', name: 'Remove fixture', status: 'active',
+      variants: ['keep', 'used', 'fresh'].map((code, sort) => ({ ...VARIANT, code, name: code, sort })),
+    })).body!.data as { id: string };
+    type V = { id: string; code: string; name: string; active: boolean; removed: boolean };
+    const variants = async () =>
+      ((await call('GET', `/admin/products/${product.id}`, adminToken)).body!.data as { variants: V[] }).variants;
+    const [keep, used, fresh] = await variants();
+    expect([keep!.name, used!.name, fresh!.name]).toEqual(['keep', 'used', 'fresh']);
+    await database.query("insert into public.inventory (variant_id, secret_ciphertext) values ($1, 'x')", [used!.id]);
+    const remove = (id: string, token: string | undefined = adminToken) => call('DELETE', `/admin/variants/${id}`, token);
+
+    expect((await call('DELETE', `/admin/variants/${fresh!.id}`)).status).toBe(401);
+    expect((await remove(fresh!.id)).body!.data).toEqual({ result: 'deleted' });
+    expect((await remove(used!.id)).body!.data).toEqual({ result: 'hidden' });
+    expect((await remove(used!.id)).body!.data).toEqual({ result: 'hidden' }); // กดซ้ำ ไม่เติมคำซ้ำ
+    expect((await variants()).map((v) => [v.code, v.active, v.removed])).toEqual([
+      ['keep', keep!.active, false],
+      ['removed_used', false, true],
+    ]);
+    // ตัวที่ซ่อนไม่นับเป็นตัวที่เหลือ → ลบตัวสุดท้ายไม่ได้ · เปิดขายตรงๆ ไม่ได้ · ไม่ขึ้นในรายการ
+    expect((await remove(keep!.id)).body?.error?.code).toBe('last_variant');
+    expect((await call('PATCH', `/admin/variants/${used!.id}`, adminToken, { active: true })).status).toBe(404);
+    const row = ((await call('GET', '/admin/products?q=Remove fixture', adminToken)).body!.data as { variants: V[] }[])[0]!;
+    expect(row.variants.map((v) => v.name)).toEqual(['keep']);
+    const packs = (await call('GET', '/admin/premium/variants', adminToken)).body!.data as { id: string }[];
+    expect(packs.some((p) => p.id === used!.id)).toBe(false);
+
+    // กู้คืนตอนที่มีตัวใหม่ใช้ code เดิมแล้ว → ได้ code ใหม่ กลับมาแบบปิดขาย
+    await database.query(
+      "insert into public.product_variants (product_id, code, name, sale_price_satang) values ($1, 'used', 'ใหม่', 100)", [product.id]);
+    expect((await call('POST', `/admin/variants/${used!.id}/restore`, adminToken)).status).toBeLessThan(300);
+    const back = (await variants()).find((v) => v.id === used!.id)!;
+    expect(back).toMatchObject({ active: false, removed: false, code: expect.stringMatching(/^used_/) });
+    expect((await call('PATCH', `/admin/variants/${used!.id}`, adminToken, { active: true })).status).toBe(200);
+
+    // ตัวเลือกที่ผูกระบบอื่น (wePAY) → ให้ปิดขายแทน
+    await database.query("update public.product_variants set delivery_mode = 'provider' where id = $1", [used!.id]);
+    expect((await remove(used!.id)).body?.error?.code).toBe('variant_managed');
+    await database.query("update public.products set status = 'archived' where id = $1", [product.id]);
+  });
+
   it('members: admin edits info and password, bans and unbans', async () => {
     const b = browser();
     const su = await b.auth.signUp({

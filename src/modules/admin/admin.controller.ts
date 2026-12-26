@@ -290,6 +290,12 @@ r.patch('/products/:id/status', async (c) =>
     (await c.body<Body>()).status,
   ),
 );
+r.delete('/variants/:id', async (c) =>
+  productService.removeVariant(await c.actor(), c.param('id')),
+);
+r.post('/variants/:id/restore', async (c) =>
+  productService.restoreVariant(await c.actor(), c.param('id')),
+);
 r.patch('/variants/:id', async (c) =>
   opsService.setVariantActive(
     await c.actor(),
