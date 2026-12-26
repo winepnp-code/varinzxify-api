@@ -366,12 +366,10 @@ export const productRepository = {
     ) as { id: string };
     const rows = variants.map((v) => ({ ...v, product_id: saved.id,
       ...(syncPrices ? {wepay_synced_satang:syncPrices.get(v.code)} : {}) }));
-    unwrap(
-      await db()
-        .from('product_variants')
-        .upsert(rows, { onConflict: 'product_id,code' })
-        .select('id'),
-    );
+    // แยกตัวเลือกเดิม (มี id) กับตัวใหม่ (ไม่มี id): ส่งปนกัน Supabase จริงจะใส่ id ของตัวใหม่เป็น null แล้วบันทึกไม่ผ่าน
+    for (const group of [rows.filter((r) => r.id), rows.filter((r) => !r.id)])
+      if (group.length)
+        unwrap(await db().from('product_variants').upsert(group, { onConflict: 'product_id,code' }).select('id'));
     return saved.id;
   },
 
