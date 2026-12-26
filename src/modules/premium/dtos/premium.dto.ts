@@ -114,6 +114,8 @@ export const stockFormInput = z
 /** POST /admin/premium/stock — เพิ่มสต๊อกหลายฟอร์มในรอบรับเข้าเดียว (dry_run = ดูสรุปก่อนบันทึก) */
 export const stockSaveInput = z.object({
   variant_id: z.uuid(),
+  /** แบบฟอร์มที่กรอกมา ใช้เฉพาะแพ็กเกจที่ยังไม่เคยเลือกแม่แบบ → ตั้งให้ตอนบันทึกครั้งแรก */
+  form_template_id: z.uuid().optional(),
   dry_run: z.boolean().default(false),
   receipt: z.object({
     client_key: clientKey,

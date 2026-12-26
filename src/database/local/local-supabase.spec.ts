@@ -3121,6 +3121,64 @@ describe('local supabase', () => {
     await database.query("update public.products set status = 'archived' where id = $1", [product.id]);
   });
 
+  it('ลงสต๊อกครั้งแรกโดยไม่ต้องเลือกแม่แบบก่อน: ของเดิมไม่หาย ยังขายได้ และไม่ถูกย้ายซ้ำ', async () => {
+    const database = await localDb();
+    const category = (await call('POST', '/admin/categories', adminToken, { name: 'ของเดิม', slug: 'old-stock', parent_id: null }))
+      .body!.data as { id: string };
+    const template = 'b8a44000-0000-4000-8000-000000000001';
+    const product = (await call('POST', '/admin/products', adminToken, {
+      category_id: category.id, slug: 'old-stock', name: 'Old stock', status: 'active',
+      variants: [{ code: 'w', name: '7 วัน', duration_days: 7, sale_price_satang: 1000, delivery_mode: 'inventory' }],
+    })).body!.data as { id: string };
+    const { rows: [variant] } = await database.query<{ id: string }>(
+      'select id from public.product_variants where product_id = $1', [product.id]);
+    const id = variant!.id;
+    const imported = await call('POST', '/admin/inventory', adminToken, {
+      variant_id: id,
+      rows: [{ secret: 'old1@shop.test / pw1', account_expires_at: '2030-01-31' }, { secret: 'old2@shop.test / pw2' }],
+    });
+    expect(imported.status).toBeLessThan(300);
+
+    const body = (dry_run: boolean, slots: number[], form_template_id?: string) => ({
+      variant_id: id, form_template_id, dry_run, receipt: { client_key: crypto.randomUUID() },
+      forms: [{ client_key: crypto.randomUUID(), slots, values: { account_email: `new${slots[0]}@shop.test`, password: 'pw', expires_at: '2030-01-31T23:59' } }],
+    });
+    const state = async () => (await database.query<{ t: string | null; old: number; total: number }>(
+      `select v.form_template_id as t, count(*) filter (where i.set_id is null)::int as old, count(*)::int as total
+         from public.product_variants v join public.inventory i on i.variant_id = v.id where v.id = $1 group by 1`, [id])).rows[0];
+    // ไม่บอกแบบฟอร์ม = ไม่รับ · ดูสรุปอย่างเดียว = ยังไม่เปลี่ยนอะไร
+    expect((await call('POST', '/admin/premium/stock', adminToken, body(false, [1]))).body?.error?.code).toBe('no_template');
+    expect((await call('POST', '/admin/premium/stock', adminToken, body(true, [1, 2], template))).body!.data)
+      .toMatchObject({ summary: { units: 2, ready: 2 } });
+    expect(await state()).toEqual({ t: null, old: 2, total: 2 });
+
+    expect((await call('POST', '/admin/premium/stock', adminToken, body(false, [1, 2], template))).body!.data)
+      .toMatchObject({ saved: { units_created: 2 } });
+    expect(await state()).toEqual({ t: template, old: 0, total: 4 });
+    await call('POST', '/admin/premium/stock', adminToken, body(false, [3], template));
+    expect(await state()).toEqual({ t: template, old: 0, total: 5 });
+
+    // ลูกค้าซื้อครบทุกชิ้นได้ ทั้งของเดิมและของใหม่ + วันหมดอายุเดิมยังอยู่
+    const b = browser();
+    const su = await b.auth.signUp({ email: 'old-buyer@test.local', password: 'premium-pass-123', options: { data: { username: 'old_buyer' } } });
+    const token = su.data.session!.access_token;
+    await database.query('update public.profiles set balance_satang = 100000 where id = $1', [su.data.user!.id]);
+    const order = (await call('POST', '/premium/buy', token, { variant_id: id, quantity: 5, inputs: {}, idempotency_key: crypto.randomUUID() }))
+      .body!.data as { order_id: string };
+    const items = ((await call('GET', `/premium/orders/${order.order_id}/delivery`, token)).body!.data as {
+      items: { units: { account_expires_at: string | null; fields: { key: string; value: string; secret: boolean }[] }[] }[];
+    }).items;
+    const old = items[0]!.units.flatMap((u) => u.fields.filter((f) => f.key === 'old_text').map((f) => ({ ...f, until: u.account_expires_at })));
+    expect(items[0]!.units).toHaveLength(5);
+    expect(old.map((f) => f.value).sort()).toEqual(['old1@shop.test / pw1', 'old2@shop.test / pw2']);
+    expect(old.every((f) => f.secret)).toBe(true);
+    expect(old.find((f) => f.value.startsWith('old1'))!.until).toMatch(/^2030-01-31/);
+    expect(old.find((f) => f.value.startsWith('old2'))!.until).toBeNull();
+    // ไม่ให้ยอดขายของเทสต์นี้ไปดันอันดับขายดีในเทสต์อื่น
+    await database.query('update public.orders set is_test = true where id = $1', [order.order_id]);
+    await database.query("update public.products set status = 'archived' where id = $1", [product.id]);
+  });
+
   it('ตารางสต๊อกรายชิ้น: ลำดับตรงกับที่ขายจริง · ค้นหา · ดึงออกแล้วไม่ขายซ้ำ · ลบทั้งหมดไม่แตะของที่ขายแล้ว', async () => {
     const database = await localDb();
     const category = (await call('POST', '/admin/categories', adminToken, { name: 'ตารางสต๊อก', slug: 'items-fixture', parent_id: null }))

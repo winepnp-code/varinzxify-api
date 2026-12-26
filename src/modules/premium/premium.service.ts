@@ -39,6 +39,7 @@ import {
   USAGE_RULE_KEY,
   variantSetupInput,
 } from './dtos/premium.dto';
+import { adoptOldStock } from './premium.old-stock';
 import { runOutbox } from './premium.outbox';
 import { buildUnits, identityOf, isDateKind, type StockForm } from './premium.stock';
 
@@ -641,6 +642,8 @@ export const premiumService = {
       throw errors.unprocessable('sale_type', 'แพ็กเกจแบบพรีเมียมต้องเป็นแบบ "พร้อมส่ง" หรือ "พรีออเดอร์"');
     if ((await rulesFor(data.rule_set_ids)).length !== new Set(data.rule_set_ids).size)
       throw errors.badRequest('ชุดกฎบางรายการถูกลบหรือปิดใช้งาน กรุณาเลือกใหม่');
+    // ของที่ลงไว้ก่อนใช้ระบบรายจอ → ย้ายเข้าตารางใหม่ก่อนเปลี่ยน จะได้ขายต่อได้ (premium.old-stock.ts)
+    if (data.form_template_id) await adoptOldStock(variantId, a.userId);
     unwrap(
       await db().from('product_variants').update(data).eq('id', variantId).select('id'),
     );
@@ -663,9 +666,10 @@ export const premiumService = {
     const a = requirePermission(actor, 'inventory.manage');
     const data = stockSaveInput.parse(input);
     const v = await variantById(data.variant_id);
-    if (!v.form_template_id)
+    const templateId = v.form_template_id ?? data.form_template_id;
+    if (!templateId)
       throw errors.unprocessable('no_template', 'แพ็กเกจนี้ยังไม่ได้เลือกแม่แบบฟอร์ม');
-    const fields = await templateFields(v.form_template_id);
+    const fields = await templateFields(templateId);
 
     // สรุปทุกฟอร์ม: กี่หน่วย พร้อมขายกี่หน่วย แถวไหนขาดอะไร
     const built = data.forms.map((f, i) => ({
@@ -693,6 +697,18 @@ export const premiumService = {
       throw new AppError(409, 'duplicate_stock', `พบรายการซ้ำ ${duplicates.length} รายการ กรุณาตรวจสรุปก่อนบันทึก`, {
         duplicates,
       });
+
+    if (!v.form_template_id)
+      // ลงของครั้งแรก: จำแบบฟอร์มไว้กับแพ็กเกจ (ต้องมีสิทธิ์ products.manage) + ย้ายของเดิมเข้าตารางใหม่
+      await this.saveVariantSetup(actor, v.id, {
+        form_template_id: templateId,
+        rule_set_ids: (await rulesFor(v.rule_set_ids)).map((r) => r.id),
+        // มีช่องวันหมดอายุ → ลูกค้าใช้ได้ถึงวันที่กรอกต่อบัญชี
+        expiry_mode: fields.some((f) => f.audience === 'stock' && f.kind === 'expires_at') ? 'fixed' : v.expiry_mode,
+        claim_days: v.claim_days,
+      });
+    // ของเดิมที่เคยติดอยู่ในตะกร้าแล้วถูกปล่อยกลับมาทีหลัง → เก็บเข้าตารางใหม่ด้วย
+    else await adoptOldStock(v.id, a.userId);
 
     const sets = built.map((b) => ({
       client_key: b.form.client_key,
