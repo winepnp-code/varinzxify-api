@@ -64,13 +64,14 @@ async function rowsInSaleOrder(variant: string, durationDays: number | null) {
         .order('id')
         .range(from, from + PAGE - 1),
     ) as unknown as Row[];
-    rows.push(...part);
+    // ชุดถูกพักทั้งชุด = จอในชุดยังไม่ขาย จึงแสดงเป็น «พักขาย» ให้ตรงกับที่ร้านขายจริง
+    rows.push(...part.map((r) => (r.status === 'available' && r.set.status === 'paused' ? { ...r, status: 'paused' } : r)));
     if (part.length < PAGE) break;
   }
   // หมดอายุก่อนครบจำนวนวันที่ขาย = ระบบไม่หยิบไปขาย ถึงสถานะจะว่าง
   const until = Date.now() + (durationDays ?? 0) * 86_400_000;
   const time = (v: string | null) => (v ? Date.parse(v) : Infinity);
-  const sellable = (r: Row) => r.status === 'available' && r.set.status === 'active' && time(r.set.expires_at) >= until;
+  const sellable = (r: Row) => r.status === 'available' && time(r.set.expires_at) >= until;
   const rank = (r: Row) =>
     sellable(r) ? 0 : 1 + ['available', 'draft', 'paused', 'reserved', 'review', 'expired', 'delivered', 'void'].indexOf(r.status);
   const by = (a: number, b: number) => (a === b ? 0 : a < b ? -1 : 1);

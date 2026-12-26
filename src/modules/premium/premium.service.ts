@@ -1297,10 +1297,12 @@ export const premiumService = {
     const data = unitsBulkInput.parse(input);
     const ids = [...new Set(data.ids)];
     const [rows, pend] = await Promise.all([
-      db().from('inventory').select('id, set_id, status, missing_fields').in('id', ids),
+      db().from('inventory').select('id, set_id, status, missing_fields, set:stock_sets(status)').in('id', ids),
       db().from('premium_claims').select('unit_id').in('unit_id', ids).eq('status', 'pending'),
     ]);
-    const units = (unwrap(rows) ?? []) as { id: string; set_id: string | null; status: string; missing_fields: string[] | null }[];
+    const units = (unwrap(rows) ?? []) as unknown as {
+      id: string; set_id: string | null; status: string; missing_fields: string[] | null; set: { status: string } | null;
+    }[];
     const pending = new Set(((unwrap(pend) ?? []) as { unit_id: string }[]).map((r) => r.unit_id));
     // จอเดิมที่รอตรวจและไม่มีเคลมค้าง (ถูกเปลี่ยนให้ลูกค้าแล้ว) จัดการต่อได้
     const reviewDone = (u: (typeof units)[number]) => u.status === 'review' && !pending.has(u.id);
@@ -1309,7 +1311,7 @@ export const premiumService = {
         case 'pause':
           return ['available', 'draft'].includes(u.status) ? [{ u, to: 'paused', kind: 'paused', clear: false }] : [];
         case 'resume':
-          return u.status === 'paused'
+          return u.status === 'paused' || (u.status === 'available' && u.set?.status === 'paused')
             ? [{ u, to: u.missing_fields?.length ? 'draft' : 'available', kind: 'resumed', clear: false }]
             : [];
         case 'reviewed':
@@ -1320,6 +1322,10 @@ export const premiumService = {
             : [];
       }
     });
+    // ชุดที่ถูกพักทั้งชุด (หน้างานค้าง) ต้องกลับมาเปิดด้วย ไม่งั้น buy_now ข้ามทั้งชุดถึงจอจะพร้อมขาย
+    const resumed = [...new Set(plan.flatMap((p) => (p.kind === 'resumed' && p.u.set_id ? [p.u.set_id] : [])))];
+    if (resumed.length)
+      unwrap(await db().from('stock_sets').update({ status: 'active' }).in('id', resumed).eq('status', 'paused').select('id'));
     // อัปเดตทีละกลุ่ม (สถานะปลายทางเดียวกัน) + เช็กสถานะเดิมซ้ำกันแย่งกับการซื้อ
     const groups = new Map<string, typeof plan>();
     for (const p of plan) groups.set(`${p.to}|${p.u.status}|${p.clear}`, [...(groups.get(`${p.to}|${p.u.status}|${p.clear}`) ?? []), p]);

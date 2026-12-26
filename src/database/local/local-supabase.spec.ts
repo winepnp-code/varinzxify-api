@@ -3187,6 +3187,17 @@ describe('local supabase', () => {
     expect(left.counts).toEqual({ delivered: 2, void: 4 });
     expect((await list('&status=void')).items).toHaveLength(4);
     expect((await call('POST', `/admin/premium/variants/${id}/withdraw`, adminToken, { count: 1 })).status).toBe(422);
+
+    // พักทั้งชุดแล้วกดเปิดขายรายจอ = ชุดกลับมาขายได้จริง
+    await call('POST', '/admin/premium/stock', adminToken, {
+      variant_id: id, receipt: { client_key: crypto.randomUUID() }, forms: [form('pause@items.test', [1, 2])],
+    });
+    const [first] = (await list()).items as (Item & { set_id: string })[];
+    await call('POST', `/admin/premium/sets/${first!.set_id}/pause`, adminToken, { paused: true });
+    expect((await list('&status=paused')).items).toHaveLength(2);
+    await call('POST', '/admin/premium/units/bulk', adminToken, { ids: [first!.id], action: 'resume' });
+    expect((await list()).counts).toMatchObject({ available: 1, paused: 1 });
+    expect(await buy()).toBe(first!.id);
     // ย้อนวันออเดอร์ ไม่ให้เบียดอันดับขายดีของเทสต์อื่น
     await database.query("update public.orders set created_at = now() - interval '60 days', paid_at = now() - interval '60 days' where user_id = $1", [su.data.user!.id]);
     await database.query("update public.products set status = 'archived' where id = $1", [product.id]);
