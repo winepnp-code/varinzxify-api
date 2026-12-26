@@ -6,6 +6,7 @@ import {
   type ProductListQuery,
   productListQuery,
   type ProductUpsert,
+  productOrderReset,
   productReorder,
   productUpsert,
 } from './dtos/product.dto';
@@ -123,6 +124,14 @@ export const productService = {
     } finally {
       await invalidate('catalog:v1:*'); // บันทึกได้บางส่วนก็ต้องล้างแคช หน้าร้านจะได้ตรงกับฐานข้อมูล
     }
+    return { ok: true };
+  },
+
+  /** กลับไปเรียงตามยอดขาย: ล้างลำดับที่จัดเองของกลุ่มเดียว */
+  async resetOrder(actor: Actor | null, input: unknown) {
+    productPermissions.manage(actor);
+    await productRepository.resetOrder(productOrderReset.parse(input).category_id);
+    await invalidate('catalog:v1:*');
     return { ok: true };
   },
 

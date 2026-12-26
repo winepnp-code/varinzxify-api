@@ -269,6 +269,9 @@ r.get('/products/order', async (c) =>
 r.post('/products/reorder', async (c) =>
   productService.reorder(await c.actor(), await c.body()),
 );
+r.post('/products/order/reset', async (c) =>
+  productService.resetOrder(await c.actor(), await c.body()),
+);
 r.get('/products/:id', async (c) =>
   opsService.productDetail(await c.actor(), c.param('id')),
 );

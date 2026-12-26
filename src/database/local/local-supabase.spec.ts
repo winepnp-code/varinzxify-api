@@ -2990,6 +2990,20 @@ describe('local supabase', () => {
     expect((await save([c, x], category_id)).body?.error?.code).toBe('product_mixed_groups');
     expect(await shop(manual)).toEqual([b, a, c]);
     expect((await call('POST', '/admin/products/reorder', undefined, { ids: [a], category_id })).status).toBe(401);
+
+    // กลับไปเรียงตามยอดขาย: ล้างทีละกลุ่ม อีกกลุ่มต้องไม่หาย
+    const reset = (body: unknown, token: string | undefined = adminToken) =>
+      call('POST', '/admin/products/order/reset', token, body);
+    const starred = async () => (await shop('featured=1&sort=manual&pageSize=60')).filter((id) => mine.has(id));
+    expect((await call('POST', '/admin/products/order/reset', undefined, { category_id })).status).toBe(401);
+    expect((await reset({})).status).toBeGreaterThanOrEqual(400);
+    expect((await reset({ category_id })).status).toBe(200);
+    expect((await shop(manual))[0]).toBe(c);
+    expect(await starred()).toEqual([x, c, a, b]);
+    expect((await save([b, a, c], category_id)).status).toBe(200);
+    expect((await reset({ category_id: null })).status).toBe(200);
+    expect((await starred())[0]).toBe(c);
+    expect(await shop(manual)).toEqual([b, a, c]);
     await (await localDb()).query("update public.products set status = 'archived', is_featured = false where slug like 'order-_'");
   });
 

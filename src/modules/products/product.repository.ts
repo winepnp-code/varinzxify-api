@@ -439,6 +439,14 @@ export const productRepository = {
     }
   },
 
+  /** ล้างลำดับที่จัดเอง → หน้าร้านเรียงตามยอดขาย (หมวด: sort = 0 ทั้งหมด · สินค้าแนะนำ: ลบ featured_order) */
+  async resetOrder(categoryId: string | null) {
+    const { error } = await (categoryId
+      ? db().from('products').update({ sort: 0 }).eq('category_id', categoryId).neq('sort', 0)
+      : db().from('store_settings').delete().eq('key', FEATURED_ORDER_KEY));
+    if (error) throw error;
+  },
+
   async archive(id: string) {
     unwrap(
       await db()

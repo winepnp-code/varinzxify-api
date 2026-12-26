@@ -125,3 +125,5 @@ export const productReorder = z.object({
   category_id: z.uuid().nullable(),
   ids: z.array(z.uuid()).min(1).max(500),
 });
+/** ยกเลิกลำดับที่จัดเองของกลุ่ม (ต้องส่ง category_id เสมอ กันลืมแล้วไปล้างสินค้าแนะนำ) */
+export const productOrderReset = productReorder.pick({ category_id: true });
