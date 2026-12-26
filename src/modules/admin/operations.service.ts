@@ -192,13 +192,12 @@ export const opsService = {
     const available = new Map(
       ((stock.data ?? []) as { variant_id: string; available: number | null }[]).map((s) => [s.variant_id, s.available]),
     );
-    return {
-      ...product,
+    return Object.assign(product, {
       // เรียงตามลำดับที่แอดมินลากไว้ + จำนวนพร้อมขาย (null = ไม่นับสต๊อก) · removed = ลบแล้วแต่มีประวัติ
       variants: product.variants
         .sort((a, b) => a.sort - b.sort)
         .map((v): Record<string, unknown> => ({ ...v, available: available.get(v.id) ?? null, removed: isRemovedVariant(v) })),
-    };
+    });
   },
 
   async productImageUpload(
