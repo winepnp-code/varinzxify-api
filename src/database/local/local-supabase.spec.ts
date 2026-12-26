@@ -3053,6 +3053,74 @@ describe('local supabase', () => {
     await database.query("update public.products set status = 'archived' where id = $1", [product.id]);
   });
 
+  it('ลงสต๊อกพร้อมหมายเหตุ: ขายเรียงฟอร์มและจอ · กฎในหมายเหตุถึงลูกค้าแทนกฎเดิม · ซ่อนตัวเลือกแล้วลูกค้าเก่ายังดูได้', async () => {
+    const database = await localDb();
+    const category = (await call('POST', '/admin/categories', adminToken, { name: 'หมายเหตุ', slug: 'note-fixture', parent_id: null }))
+      .body!.data as { id: string };
+    const rule = (await call('POST', '/admin/r/rule_sets', adminToken, { title: 'กฎเดิม', body: 'กฎของแพ็กเกจ', phase: 'both', active: true }))
+      .body!.data as { id: string };
+    const template = 'b8a44000-0000-4000-8000-000000000001'; // Netflix (อีเมล รหัสผ่าน จอ PIN หมดอายุ)
+    const product = (await call('POST', '/admin/products', adminToken, {
+      category_id: category.id, slug: 'note-fixture', name: 'Note fixture', status: 'active',
+      variants: ['a', 'b'].map((code) => ({
+        code, name: code, duration_days: 30, sale_price_satang: 1000, delivery_mode: 'inventory',
+        form_template_id: template, rule_set_ids: [rule.id], expiry_mode: 'fixed',
+      })),
+    })).body!.data as { id: string };
+    const { rows: [variant] } = await database.query<{ id: string }>(
+      "select id from public.product_variants where product_id = $1 and code = 'a'", [product.id]);
+    const form = (email: string, slots: number[], note?: string) => ({
+      client_key: crypto.randomUUID(), slots, note,
+      values: { account_email: email, password: 'pw', expires_at: '2030-01-31T23:59' },
+    });
+    const all = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const body = {
+      variant_id: variant!.id,
+      receipt: { client_key: crypto.randomUUID() },
+      forms: [form('one@note.test', all, 'ห้ามใช้บนทีวี'), form('two@note.test', all)],
+    };
+    const saved = await call('POST', '/admin/premium/stock', adminToken, body);
+    expect((saved.body!.data as { saved: unknown }).saved).toMatchObject({ sets_created: 2, units_created: 20, ready: 20 });
+    const again = await call('POST', '/admin/premium/stock', adminToken, body);
+    expect((again.body!.data as { saved: unknown }).saved).toMatchObject({ units_created: 0 });
+
+    // แก้ข้อมูลชุดโดยไม่ส่งหมายเหตุ → หมายเหตุเดิมต้องอยู่
+    const { rows: sets } = await database.query<{ id: string; form_no: number }>(
+      'select id, form_no from public.stock_sets where variant_id = $1 order by created_at', [variant!.id]);
+    expect(sets.map((s) => s.form_no)).toEqual([1, 2]);
+    expect((await call('PUT', `/admin/premium/sets/${sets[0]!.id}`, adminToken, {
+      values: { ...body.forms[0]!.values, password: 'pw-new' },
+    })).body!.data).toMatchObject({ changed: 10 });
+
+    const b = browser();
+    const su = await b.auth.signUp({ email: 'note-buyer@test.local', password: 'premium-pass-123', options: { data: { username: 'note_buyer' } } });
+    const token = su.data.session!.access_token;
+    await database.query('update public.profiles set balance_satang = 100000 where id = $1', [su.data.user!.id]);
+    const buy = async (quantity: number) => {
+      const order = (await call('POST', '/premium/buy', token, {
+        variant_id: variant!.id, quantity, inputs: {}, idempotency_key: crypto.randomUUID(),
+      })).body!.data as { order_id: string };
+      type Item = { rules: { body: string }[]; units: { slot: number; fields: { key: string; value: string }[] }[] };
+      const get = async () =>
+        ((await call('GET', `/premium/orders/${order.order_id}/delivery`, token)).body!.data as { items: Item[] }).items[0]!;
+      return { get, item: await get() };
+    };
+    const value = (u: { fields: { key: string; value: string }[] }, key: string) => u.fields.find((f) => f.key === key)?.value;
+    const first = await buy(1);
+    expect(first.item.units.map((u) => [u.slot, value(u, 'account_email'), value(u, 'password'), value(u, 'usage_rule')]))
+      .toEqual([[1, 'one@note.test', 'pw-new', 'ห้ามใช้บนทีวี']]);
+    expect(first.item.rules).toEqual([]);
+    expect((await buy(9)).item.units.map((u) => u.slot)).toEqual(all.slice(1));
+    // ฟอร์ม 1 หมด → ต่อฟอร์ม 2 จอ 1 · ไม่มีหมายเหตุ = เห็นกฎของแพ็กเกจตามเดิม
+    const second = await buy(1);
+    expect(second.item.units.map((u) => [u.slot, value(u, 'account_email')])).toEqual([[1, 'two@note.test']]);
+    expect(second.item.rules.map((r) => r.body)).toEqual(['กฎของแพ็กเกจ']);
+
+    expect((await call('DELETE', `/admin/variants/${variant!.id}`, adminToken)).body!.data).toEqual({ result: 'hidden' });
+    expect(value((await first.get()).units[0]!, 'password')).toBe('pw-new');
+    await database.query("update public.products set status = 'archived' where id = $1", [product.id]);
+  });
+
   it('members: admin edits info and password, bans and unbans', async () => {
     const b = browser();
     const su = await b.auth.signUp({

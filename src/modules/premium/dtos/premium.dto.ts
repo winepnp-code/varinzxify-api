@@ -89,6 +89,11 @@ export const variantSetupInput = z.object({
   provider_connector_id: z.uuid().nullable().optional(),
 });
 
+/** หมายเหตุ/กฎการใช้งานของฟอร์ม (คัดลอกจากคลังกฎ แล้วแก้ได้) → ลูกค้าเห็นหลังซื้อ แทนกฎของแพ็กเกจ */
+const usageNote = z.string().trim().max(5000);
+/** คีย์ของช่องหมายเหตุในข้อมูลที่ส่งให้ลูกค้า (premium.stock.ts → premium.service.ts delivery) */
+export const USAGE_RULE_KEY = 'usage_rule';
+
 const slotNo = z.number().int().min(1).max(10);
 const clientKey = z.string().min(8).max(100);
 
@@ -99,6 +104,7 @@ export const stockFormInput = z
     values: z.record(z.string(), z.string().max(2000)).default({}),
     slots: z.array(slotNo).max(10).default([]),
     pins: z.record(z.string(), z.string().max(60)).default({}),
+    note: usageNote.optional(),
   })
   .refine((f) => new Set(f.slots).size === f.slots.length, {
     message: 'เลือกจอซ้ำในฟอร์มเดียวกัน',
@@ -127,6 +133,8 @@ export type StockSaveInput = z.input<typeof stockSaveInput>;
 export const setUpdateInput = z.object({
   values: z.record(z.string(), z.string().max(2000)).default({}),
   pins: z.record(z.string(), z.string().max(60)).default({}),
+  /** ไม่ส่ง = คงของเดิม · ส่งว่าง = ลบหมายเหตุ */
+  note: usageNote.optional(),
 });
 
 /** POST /admin/premium/sets/:id/pause — พักขาย/เปิดขายทั้งชุด */

@@ -4,12 +4,14 @@
  *   ช่องบังคับที่ว่าง → หน่วยนั้นเป็น "ร่าง" (ยังไม่ขาย) พร้อมรายชื่อช่องที่ขาด
  * เรียกจาก premium.service.ts (saveStock, updateSet)
  */
-import { FIELD_KINDS, type PremiumUnitPayload, type TemplateField } from './dtos/premium.dto';
+import { FIELD_KINDS, USAGE_RULE_KEY, type PremiumUnitPayload, type TemplateField } from './dtos/premium.dto';
 
 export type StockForm = {
   values: Record<string, string>;
   slots: number[];
   pins: Record<string, string>;
+  /** หมายเหตุ/กฎการใช้งานของฟอร์มนี้ */
+  note?: string;
 };
 
 /** "2026-12-31T23:59" (เวลาไทยจากช่อง datetime-local) หรือ ISO → Date · ไม่ถูกต้อง = null */
@@ -68,6 +70,8 @@ export function buildUnits(
         missing.push(f.kind === 'pin' && f.per_slot && slot ? `${f.label} จอ ${slot}` : f.label);
       if (f.deliver && value) out.push({ key: f.key, kind: f.kind, label: f.label, value });
     }
+    if (form.note?.trim())
+      out.push({ key: USAGE_RULE_KEY, kind: 'note', label: 'กฎการใช้งาน', value: form.note.trim() });
     if (customerNote?.trim())
       out.push({ key: 'receipt_note', kind: 'note', label: 'ข้อความจากร้าน', value: customerNote.trim() });
     const payload: PremiumUnitPayload = {

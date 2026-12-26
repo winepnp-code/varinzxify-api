@@ -36,6 +36,7 @@ import {
   type TemplateField,
   unitClaimInput,
   unitsBulkInput,
+  USAGE_RULE_KEY,
   variantSetupInput,
 } from './dtos/premium.dto';
 import { runOutbox } from './premium.outbox';
@@ -146,6 +147,27 @@ type Duplicate = { form_no: number; slot: number | null; label: string; value: s
  *   batch = ในชุดที่ส่งมาเอง (บัญชีเดียวกัน + จอเดียวกัน) · stock = ซ้ำกับสต๊อกเดิมของแพ็กเกจ (ยกเว้นจอที่ยกเลิกแล้ว)
  *   ชุดที่ client_key ตรงกับที่ส่งมา = การกดบันทึกซ้ำ ไม่นับว่าซ้ำ
  */
+/**
+ * ฟอร์มที่บันทึกพร้อมกันได้เวลาสร้างเท่ากัน → ขยับเวลาตามเลขฟอร์ม (มิลลิวินาที)
+ *   ฐานข้อมูลจึงขายฟอร์ม 1 ให้หมดก่อนแล้วค่อยฟอร์ม 2 (premium_allocate / buy_now เรียงด้วย created_at)
+ *   บันทึกซ้ำไม่ขยับเพิ่ม เพราะคิดจากเวลาของรอบรับเข้า
+ */
+async function keepFormOrder(receiptId: string) {
+  const { data } = await db()
+    .from('stock_sets')
+    .select('id, form_no, receipt:stock_receipts(created_at)')
+    .eq('receipt_id', receiptId);
+  const rows = (data ?? []) as unknown as { id: string; form_no: number; receipt: { created_at: string } }[];
+  await Promise.all(
+    rows.map((s) =>
+      db()
+        .from('stock_sets')
+        .update({ created_at: new Date(Date.parse(s.receipt.created_at) + s.form_no).toISOString() })
+        .eq('id', s.id),
+    ),
+  );
+}
+
 async function findDuplicates(
   variantId: string,
   fields: TemplateField[],
@@ -591,7 +613,7 @@ export const premiumService = {
     if (!staff.permissions.has('products.manage') && !staff.permissions.has('inventory.manage')) throw errors.forbidden();
     const v = await variantById(variantId);
     const [rules, templates] = await Promise.all([
-      db().from('rule_sets').select('id, title, phase, active, version').order('sort').order('title'),
+      db().from('rule_sets').select('id, title, body, phase, active, version').order('sort').order('title'),
       db().from('form_templates').select('id, name, fields').order('name'),
     ]);
     const { data: product } = await db()
@@ -677,7 +699,7 @@ export const premiumService = {
       form_no: b.form_no,
       fields,
       data_ciphertext: encryptSecret(
-        JSON.stringify({ values: b.form.values, slots: b.form.slots, pins: b.form.pins }),
+        JSON.stringify({ values: b.form.values, slots: b.form.slots, pins: b.form.pins, note: b.form.note }),
         key(),
       ),
       expires_at: b.expiresAt?.toISOString() ?? null,
@@ -691,6 +713,7 @@ export const premiumService = {
         p_sets: sets,
       }),
     ) as Record<string, unknown>;
+    if (sets.length > 1) await keepFormOrder(String(saved.receipt_id));
     logger.info('premium.stock_saved', { actor: a.userId, variant: data.variant_id, ...saved });
     // เติมของแล้ว → ส่งให้รายการที่จ่ายแล้วแต่ของไม่พอ (จ่ายตรง QR/บัตร) ทันที ตามลำดับเวลาจ่าย
     const fulfilled = await fulfilWaiting(data.variant_id);
@@ -704,13 +727,13 @@ export const premiumService = {
     const rows = unwrap(
       await db()
         .from('stock_receipts')
-        .select('id, received_at, source, cost_satang, note, customer_note, created_at, sets:stock_sets(id, data_ciphertext)')
+        .select('id, received_at, source, cost_satang, note, customer_note, created_at, sets:stock_sets(id, form_no, data_ciphertext)')
         .eq('variant_id', variantId)
         .order('created_at', { ascending: false })
         .limit(100),
     ) as {
       id: string;
-      sets: { id: string; data_ciphertext: string }[];
+      sets: { id: string; form_no: number; data_ciphertext: string }[];
       [k: string]: unknown;
     }[];
     // คัดลอกรอบรับเข้า: ส่งเฉพาะโครง (จอที่ติ๊ก + ช่องที่ไม่ใช่ความลับ) ไม่ส่งรหัสผ่าน PIN โค้ด ลิงก์
@@ -718,10 +741,11 @@ export const premiumService = {
     const fields = await templateFields(v.form_template_id);
     return rows.map(({ sets, ...r }) => ({
       ...r,
-      forms: sets.map((s) => {
+      forms: sets.sort((x, y) => x.form_no - y.form_no).map((s) => {
         const d = JSON.parse(decryptSecret(s.data_ciphertext, key())) as StockForm;
         return {
           slots: d.slots,
+          note: d.note,
           values: Object.fromEntries(
             Object.entries(d.values).filter(([k]) => {
               const f = fields.find((x) => x.key === k);
@@ -802,7 +826,12 @@ export const premiumService = {
       receipt: { customer_note: string | null };
     };
     const old = JSON.parse(decryptSecret(s.data_ciphertext, key())) as StockForm;
-    const form: StockForm = { slots: old.slots, values: data.values, pins: data.pins };
+    const form: StockForm = {
+      slots: old.slots,
+      values: data.values,
+      pins: data.pins,
+      note: data.note ?? old.note,
+    };
     const built = buildUnits(s.fields, form, s.receipt?.customer_note);
     const { data: units } = await db()
       .from('inventory')
@@ -1594,6 +1623,48 @@ export const premiumService = {
                 .in('id', [...new Set((units as { set_id: string | null }[]).map((u) => u.set_id).filter(Boolean))])).data ?? [])
             : [];
           const setOf = new Map((setRows as { id: string; status: string; expires_at: string | null }[]).map((x) => [x.id, x]));
+          // หน่วยที่ใช้งานได้ก่อน · หน่วยที่แจ้งเคลมแล้ว (review) ไว้ท้าย ไม่แสดงค่าเดิม
+          const shown = (
+            (units ?? []) as { id: string; slot: number | null; status: string; secret_ciphertext: string; account_expires_at: string | null; set_id: string | null; delivered_at: string | null }[]
+          )
+            .filter((u) => !replacedOld.has(u.id))
+            .sort((x, y) => Number(x.status === 'review') - Number(y.status === 'review'))
+            .map((u, n) => {
+              const review = u.status === 'review';
+              const p = review
+                ? { fields: [] as { key?: string; kind?: string; label: string; value: string }[] }
+                : premiumUnitPayload.parse(JSON.parse(decryptSecret(u.secret_ciphertext, key())));
+              const seenClaims = new Set<string>();
+              let current = u.id;
+              while (priorClaims.has(current) && !seenClaims.has(current)) {
+                seenClaims.add(current);
+                current = priorClaims.get(current)!;
+              }
+              const actualExpiry = Date.parse(p.fields.find(f => f.kind === 'link_expires_at')?.value ?? '');
+              const acceptBy = it.snapshot.invite_accept_hours && u.delivered_at && p.fields.some(f => f.kind === 'invite_link')
+                ? Date.parse(u.delivered_at) + it.snapshot.invite_accept_hours * 3_600_000 : null;
+              return {
+                unit_id: u.id,
+                no: n + 1,
+                slot: u.slot,
+                under_review: review,
+                // ชิ้นที่ทีมงานส่งแทนชิ้นที่แจ้งเคลม
+                replacement: replacements.has(u.id),
+                claim_limit_reached: it.snapshot.claim_replacement_limit != null && seenClaims.size >= it.snapshot.claim_replacement_limit,
+                invite_accept_by: acceptBy === null ? null : new Date(Number.isFinite(actualExpiry) ? Math.min(acceptBy, actualExpiry) : acceptBy).toISOString(),
+                account_expires_at: u.account_expires_at,
+                renew: review ? null : renewOption(rc, u, u.set_id ? setOf.get(u.set_id) : undefined),
+                fields: p.fields.map((f) => ({
+                  key: f.key ?? '',
+                  kind: f.kind ?? 'text',
+                  label: f.label,
+                  value: f.value,
+                  secret: secretKeys.has(f.key ?? '') || isSecretKind(f.kind ?? ''),
+                })),
+              };
+            });
+          const usable = shown.filter((u) => !u.under_review);
+          const ownRules = usable.length > 0 && usable.every((u) => u.fields.some((f) => f.key === USAGE_RULE_KEY));
           return {
             order_item_id: it.id,
             // รอส่ง: paid_no_stock (จ่ายตรงแล้วของไม่พอ) · provider_pending (รอผู้ให้บริการ) · refunded (คืนเงินแล้ว)
@@ -1615,7 +1686,8 @@ export const premiumService = {
               it.snapshot.claim_days && order.paid_at
                 ? new Date(new Date(order.paid_at).getTime() + it.snapshot.claim_days * 86_400_000).toISOString()
                 : null,
-            rules: it.snapshot.rules.filter((r) => r.phase === 'after' || r.phase === 'both'),
+            // ทุกจอที่ได้มีกฎของตัวเอง (หมายเหตุตอนลงสต๊อก) → ใช้แทนกฎของแพ็กเกจ
+            rules: ownRules ? [] : it.snapshot.rules.filter((r) => r.phase === 'after' || r.phase === 'both'),
             claims: claims.map((c) => ({
               status: c.status,
               reason: c.reason,
@@ -1630,46 +1702,7 @@ export const premiumService = {
               it.snapshot.claim_days && order.paid_at &&
                 new Date(order.paid_at).getTime() + it.snapshot.claim_days * 86_400_000 > Date.now(),
             ),
-            // หน่วยที่ใช้งานได้ก่อน · หน่วยที่แจ้งเคลมแล้ว (review) ไว้ท้าย ไม่แสดงค่าเดิม
-            units: (
-              (units ?? []) as { id: string; slot: number | null; status: string; secret_ciphertext: string; account_expires_at: string | null; set_id: string | null; delivered_at: string | null }[]
-            )
-              .filter((u) => !replacedOld.has(u.id))
-              .sort((x, y) => Number(x.status === 'review') - Number(y.status === 'review'))
-              .map((u, n) => {
-                const review = u.status === 'review';
-                const p = review
-                  ? { fields: [] as { key?: string; kind?: string; label: string; value: string }[] }
-                  : premiumUnitPayload.parse(JSON.parse(decryptSecret(u.secret_ciphertext, key())));
-                const seenClaims = new Set<string>();
-                let current = u.id;
-                while (priorClaims.has(current) && !seenClaims.has(current)) {
-                  seenClaims.add(current);
-                  current = priorClaims.get(current)!;
-                }
-                const actualExpiry = Date.parse(p.fields.find(f => f.kind === 'link_expires_at')?.value ?? '');
-                const acceptBy = it.snapshot.invite_accept_hours && u.delivered_at && p.fields.some(f => f.kind === 'invite_link')
-                  ? Date.parse(u.delivered_at) + it.snapshot.invite_accept_hours * 3_600_000 : null;
-                return {
-                  unit_id: u.id,
-                  no: n + 1,
-                  slot: u.slot,
-                  under_review: review,
-                  // ชิ้นที่ทีมงานส่งแทนชิ้นที่แจ้งเคลม
-                  replacement: replacements.has(u.id),
-                  claim_limit_reached: it.snapshot.claim_replacement_limit != null && seenClaims.size >= it.snapshot.claim_replacement_limit,
-                  invite_accept_by: acceptBy === null ? null : new Date(Number.isFinite(actualExpiry) ? Math.min(acceptBy, actualExpiry) : acceptBy).toISOString(),
-                  account_expires_at: u.account_expires_at,
-                  renew: review ? null : renewOption(rc, u, u.set_id ? setOf.get(u.set_id) : undefined),
-                  fields: p.fields.map((f) => ({
-                    key: f.key ?? '',
-                    kind: f.kind ?? 'text',
-                    label: f.label,
-                    value: f.value,
-                    secret: secretKeys.has(f.key ?? '') || isSecretKind(f.kind ?? ''),
-                  })),
-                };
-              }),
+            units: shown,
           };
         }),
       ),

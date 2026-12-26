@@ -497,17 +497,17 @@ export const productRepository = {
 
   /** กู้คืน: กลับมาแบบปิดขาย ให้แอดมินตรวจก่อนเปิดเอง */
   async restoreVariant(v: { id: string; code: string }) {
-    await this.renameVariant(v.id, v.code.slice(REMOVED_PREFIX.length));
+    return this.renameVariant(v.id, v.code.slice(REMOVED_PREFIX.length));
   },
 
   /** เปลี่ยน code + ปิดขายในคำสั่งเดียว · ยาวเกิน 40 หรือซ้ำในสินค้าเดียวกัน = เติมท้ายสุ่ม */
   async renameVariant(id: string, code: string) {
     const unique = () => `${code.slice(0, 33)}_${crypto.randomUUID().slice(0, 6)}`;
     const save = (next: string) =>
-      db().from('product_variants').update({ code: next, active: false }).eq('id', id).select('id').single();
+      db().from('product_variants').update({ code: next, active: false }).eq('id', id).select('code').single();
     let res = await save(code.length > 40 ? unique() : code);
     if (res.error?.code === PG_UNIQUE) res = await save(unique());
-    unwrap(res, 'ตัวเลือกสินค้า');
+    return (unwrap(res, 'ตัวเลือกสินค้า') as { code: string }).code;
   },
 
   async archive(id: string) {

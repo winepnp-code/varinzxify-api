@@ -155,9 +155,10 @@ export const productService = {
   async restoreVariant(actor: Actor | null, id: string) {
     const a = productPermissions.manage(actor);
     const v = await productRepository.variantForRemoval(z.uuid().parse(id));
-    if (isRemovedVariant(v)) await productRepository.restoreVariant(v);
+    // ส่ง code ปัจจุบันกลับไป (อาจถูกเติมท้ายเพราะซ้ำ) → หน้าแก้ไขสินค้าใช้ตอนบันทึก
+    const code = isRemovedVariant(v) ? await productRepository.restoreVariant(v) : v.code;
     logger.info('product.variant_restored', { actor: a.userId, variant: id });
-    return { ok: true };
+    return { code };
   },
 
   async archive(actor: Actor | null, id: string) {
